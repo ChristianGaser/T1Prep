@@ -53,6 +53,19 @@ _MECHANISM_KEYS = (
 )
 _FRAME_KEYS = ("module", "function", "lineno", "in_app")
 
+# What sentry_sdk itself may collect: no user data, local variables or source
+# lines.  sentry-sdk 3 replaced send_default_pii, include_local_variables and
+# include_source_context by data_collection and rejects the old names, 2.x
+# before data_collection knows only those (see _privacy_options).
+_DATA_COLLECTION = {
+    "user_info": False, "stack_frame_variables": False,
+    "frame_context_lines": 0,
+}
+_LEGACY_PRIVACY = {
+    "send_default_pii": False, "include_local_variables": False,
+    "include_source_context": False,
+}
+
 
 def telemetry_enabled(environ: Optional[Mapping[str, str]] = None) -> bool:
     """Return ``False`` when ``T1PREP_NO_TRACK`` or ``DO_NOT_TRACK`` opts out.
@@ -96,6 +109,18 @@ def _scrub_event(event: dict, hint: Any = None) -> Optional[dict]:
     return scrubbed
 
 
+def _privacy_options(known: Iterable[str]) -> dict:
+    """The privacy options for the ``sentry_sdk.init`` that knows ``known``.
+
+    ``data_collection`` where it exists (2.x accepts both, it wins there and
+    the old names raise a deprecation warning), otherwise the old names.
+    """
+    known = set(known)
+    if "data_collection" in known:
+        return {"data_collection": dict(_DATA_COLLECTION)}
+    return {k: v for k, v in _LEGACY_PRIVACY.items() if k in known}
+
+
 def init_crash_reporting() -> bool:
     """Report an unhandled exception of this process to the T1Prep developers.
 
@@ -107,6 +132,7 @@ def init_crash_reporting() -> bool:
         return False
     try:
         import sentry_sdk
+        from sentry_sdk.consts import DEFAULT_OPTIONS
         from sentry_sdk.integrations.atexit import AtexitIntegration
         from sentry_sdk.integrations.excepthook import ExcepthookIntegration
 
@@ -122,9 +148,9 @@ def init_crash_reporting() -> bool:
             default_integrations=False,
             auto_enabling_integrations=False,
             integrations=[ExcepthookIntegration(), AtexitIntegration()],
-            send_default_pii=False,
-            include_local_variables=False,
-            include_source_context=False,
+            # An unknown option makes init raise, and the except below
+            # would switch reporting off without a word
+            **_privacy_options(DEFAULT_OPTIONS),
             max_breadcrumbs=0,
             server_name="",
             before_send=_scrub_event,

@@ -71,6 +71,34 @@ class TestTheOptOut(unittest.TestCase):
         fake.init.assert_not_called()
 
 
+class TestThePrivacyOptions(unittest.TestCase):
+    """sentry-sdk 3 renamed them; both generations must switch collection off."""
+
+    def test_data_collection_where_sentry_knows_it(self):
+        known = {"dsn", "data_collection", "send_default_pii"}
+        self.assertEqual(_telemetry._privacy_options(known), {
+            "data_collection": {"user_info": False,
+                                "stack_frame_variables": False,
+                                "frame_context_lines": 0},
+        })
+
+    def test_the_old_names_otherwise(self):
+        known = {"dsn", "send_default_pii", "include_local_variables",
+                 "include_source_context"}
+        self.assertEqual(_telemetry._privacy_options(known), {
+            "send_default_pii": False, "include_local_variables": False,
+            "include_source_context": False,
+        })
+
+    @unittest.skipIf(sentry_sdk is None, "sentry-sdk not installed")
+    def test_the_installed_sentry_knows_every_option_passed(self):
+        from sentry_sdk.consts import DEFAULT_OPTIONS
+
+        options = _telemetry._privacy_options(DEFAULT_OPTIONS)
+        self.assertTrue(options)
+        self.assertLessEqual(set(options), set(DEFAULT_OPTIONS))
+
+
 class TestTheScrubber(unittest.TestCase):
     """``_scrub_event`` keeps an allow-list; everything else is dropped."""
 
@@ -175,14 +203,26 @@ _CRASH = textwrap.dedent("""
 
     sentry_sdk.init = init
 
+    # What sentry_sdk collected before the scrubber, to check the init options
+    raw = []
+
     @atexit.register
     def dump():
         with open(sys.argv[1], "w") as f:
-            json.dump(sent, f)
+            json.dump({"sent": sent, "raw": raw}, f)
 
-    from t1prep._telemetry import init_crash_reporting
+    from t1prep import _telemetry
 
-    print("active" if init_crash_reporting() else "inactive", flush=True)
+    scrub = _telemetry._scrub_event
+
+    def record_and_scrub(event, hint=None):
+        raw.append(json.loads(json.dumps(event, default=repr)))
+        return scrub(event, hint)
+
+    _telemetry._scrub_event = record_and_scrub
+
+    print("active" if _telemetry.init_crash_reporting() else "inactive",
+          flush=True)
 
     def load(filename):
         raise FileNotFoundError(2, "No such file or directory", filename)
@@ -216,11 +256,14 @@ class TestACrashReport(unittest.TestCase):
             cwd=self.tmp,
         )
         self.assertEqual(done.returncode, 1, done.stderr)
-        return done, json.loads(out.read_text())
+        dumped = json.loads(out.read_text())
+        return done, dumped["sent"], dumped["raw"]
 
     def test_it_names_the_exception_and_where_but_not_the_subject(self):
-        done, sent = self.crash()
-        self.assertEqual(done.stdout.strip(), "active")
+        done, sent, _ = self.crash()
+        # "inactive" here means sentry_sdk.init raised: sentry-sdk 3 rejects
+        # the 2.x privacy options, and reporting was silently off
+        self.assertEqual(done.stdout.strip(), "active", done.stderr)
         self.assertEqual(len(sent), 1)
         text = sent[0]["text"]
         self.assertNotIn(SUBJECT, text)
@@ -240,10 +283,25 @@ class TestACrashReport(unittest.TestCase):
                 set(frame), {"module", "function", "lineno", "in_app"}
             )
 
+    def test_sentry_collects_no_variables_source_or_user(self):
+        # The scrubber drops them anyway; this holds the init options to the
+        # installed sentry_sdk, whose option names changed in 3.0
+        done, _, raw = self.crash()
+        self.assertEqual(done.stdout.strip(), "active", done.stderr)
+        (event,) = raw
+        self.assertNotIn("user", event)
+        frames = [frame for exc in event["exception"]["values"]
+                  for frame in exc["stacktrace"]["frames"]]
+        self.assertTrue(frames)
+        for frame in frames:
+            for key in ("vars", "context_line", "pre_context", "post_context"):
+                self.assertNotIn(key, frame)
+
     def test_the_opt_out_sends_nothing(self):
-        done, sent = self.crash(DO_NOT_TRACK="1")
+        done, sent, raw = self.crash(DO_NOT_TRACK="1")
         self.assertEqual(done.stdout.strip(), "inactive")
         self.assertEqual(sent, [])
+        self.assertEqual(raw, [])
 
 
 class TestTheEntryPointsPassTheChoiceOn(unittest.TestCase):
