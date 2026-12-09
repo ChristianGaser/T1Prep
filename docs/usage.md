@@ -264,11 +264,22 @@ network weights are not needed.
 
 It runs in two passes:
 
-1. The affine registration to MNI152NLin2009cAsym, on the scan as it came.
+1. The affine registration to MNI152NLin2009cAsym, on the scan as it came
+   (class-weighted, to the second template of the series), and the decision
+   whether the scan is skull-stripped: if it holds data in fewer than half
+   of the voxels where the registered templates have bone or soft tissue,
+   it is registered a second time as a brain alone, and segmented with the
+   brain classes alone where it holds data.
 2. The segmentation, on the scan denoised by T1Prep's SANLM filter (at the
    resolution of the scan) and resampled onto the 0.5 mm grid on which the
    networks segment, with the parameters estimated on voxels 2 mm apart and
-   a bias field of 30 mm FWHM; everything else keeps cat-surf's defaults.
+   a bias field of 30 mm FWHM, cat-surf's cleanup level 3, the intensity of
+   pure grey matter as the middle of three estimates, and the MRF of the
+   partial volume model weighted by the noise (a weight of 0 on the eight
+   SANLM-filtered scans measured, so it did nothing there). cat-surf's own denoising
+   (ORNLM, and noise added for the estimation) stays off: on the resampled
+   scan both made the label less accurate on the phantom below. Everything
+   else keeps cat-surf's defaults (`t1prep.unified_seg.UNIFIED_SETTINGS`).
 
 The brain mask is where the posteriors of GM, WM and CSF add up to at least
 0.5 (the largest component, its holes filled). Everything after the
@@ -279,12 +290,15 @@ the unified segmentation instead of the network's, as CAT12 starts it from
 SPM's. The report records the method, its settings and the volumes of all
 six classes under `software.segmentation`.
 
-It needs cat-surf 1.1.9 or newer and the six-class templates
+It needs cat-surf 1.2.2 or newer and the six-class templates
 `Template_{0..4}_GS_6class.nii.gz` in `templates_MNI152NLin2009cAsym` (44 MB,
 stored as uint16 like CAT12's shooting templates). The templates are not in
 the PyPI package yet, so the option needs a source checkout. From Python,
 `t1prep.unified_seg.segment(..., template_dir=DIR)` takes them from another
 folder.
+
+The measurements below were taken before the settings of the two passes
+were last changed (cat-surf 1.1.9, T1Prep 0.9.x).
 
 Measured on an M2 MacBook Air (volume pipeline only). On the simulated
 HR075 with a known ground truth (`evaluation/data/phantom`, SNR 25, bias
