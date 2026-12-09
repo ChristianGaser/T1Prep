@@ -1,7 +1,7 @@
 """Unified segmentation in place of deepbet, the affine fit and deepmriprep's networks.
 
 ``--unified-seg`` hands the first stages of the volume pipeline to
-``cat_surf.vol_unified_seg`` (cat-surf >= 1.1.9): SPM's unified segmentation
+``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.2): SPM's unified segmentation
 -- a mixture of Gaussians per class, a smooth bias field and tissue priors --
 whose priors, a series of shooting templates with six classes (GM, WM, CSF,
 bone, soft tissue, air), are deformed onto the image by geodesic shooting.
@@ -15,12 +15,14 @@ The model covers the whole head, so it replaces three stages:
 The segmentation is computed on the 0.5 mm working grid, where deepmriprep's
 networks segment, not at the resolution of the scan.  That takes two passes:
 
-1. The affine registration, on the unfiltered scan as it is.
-   ``vol_unified_seg`` registers first and from the unfiltered image on
-   sampling lattices of its own, so the settings of :data:`AFFINE_PASS`
-   change nothing of the affine (it came out bit-identical); they only make
-   the rest of this pass, which is discarded, as short as the library allows
-   (10.5 s instead of 39.5 s on IXI199, the affine itself 2.7 s).
+1. The affine registration, on the unfiltered scan as it is, and the
+   decision whether the scan is skull-stripped.  ``vol_unified_seg``
+   registers first, on sampling lattices of its own, so the sampling and
+   iteration settings of :data:`AFFINE_PASS` change nothing of the affine
+   (it came out bit-identical); they only make the rest of this pass, which
+   is discarded, as short as the library allows (10.5 s instead of 39.5 s on
+   IXI199, the affine itself 2.7 s).  The options of the registration itself
+   are named there.
 2. The segmentation, on the scan denoised by T1Prep's initial SANLM filter
    and resampled onto the working grid through that affine (quadratic
    B-spline, as the affine registration resamples the brain), with the
@@ -30,8 +32,21 @@ networks segment, not at the resolution of the scan.  That takes two passes:
 The second pass runs with :data:`UNIFIED_SETTINGS`; everything else keeps
 cat-surf's defaults (``cat_surf.vol_unified_seg_defaults()``).
 
+A skull-stripped scan is recognised in the first pass, on the scan as it
+came: where the registered templates have bone or soft tissue, it holds data
+in few voxels.  The library then registers it a second time as a brain
+alone, and the second pass segments it with the brain classes alone where
+it holds data and none outside.  The second pass is told the decision
+rather than making it again on the resampled scan.  Voxels without data in
+the scan stay without data on the working grid: the B-spline runs out over a
+voxel and a half beside the last voxel with data, and the SANLM filter
+fills voxels at that edge as well, which on a stripped scan left a rim of
+113 ml darker than CSF that pulled the intensities of the tissues with it.
+
 The SANLM filter runs on the scan at its own resolution, before the
-resampling, and the library's own filter is off.  On the resampled scan the
+resampling, and neither of the library's filters runs (cat-surf denoises by
+ORNLM by default and adds noise of 4% of white matter to the estimation;
+both are off here).  On the resampled scan the
 noise is no longer white: the library estimated it at 0.19% of the range on
 IXI199 instead of 2.06%, its filter hardly filtered, and the GM/WM boundary
 of the label map, which follows the intensity of every voxel through the
@@ -42,7 +57,11 @@ estimated from the filtered image, which CAT-Surface found to narrow the
 Gaussian of white matter; adding the scan's own noise back for the
 estimation (``noise``) did not help: a better label RMSE on two of three
 images, but more defects on two, and worse in every measure on the phantom
-below.
+below.  Adding noise for the estimation, as cat-surf does by default
+(``est_noise`` 0.04), was worse on that phantom (label RMSE 0.204 against
+0.183, soft Dice of GM/WM 0.937/0.951 against 0.954/0.966) and gave more
+topology defects; cat-surf's ORNLM filter in place of SANLM gave more defects
+in six of eight images (HR075 6214 against 4681).
 
 A segmentation at the resolution of the scan, its label map resampled
 onto the working grid by B-spline, had fewer defects still (136/216 on
@@ -73,20 +92,41 @@ from .utils import bspline_grid_sample, reoriented_nifti
 #: MNI152NLin2009cAsym) and hold GM, WM, CSF, bone, soft tissue and air.
 UNIFIED_TEMPLATES = tuple(f"Template_{k}_GS_6class" for k in range(5))
 
-#: T1Prep's setting of the segmentation: estimate the parameters on voxels
-#: 2 mm apart (cat-surf: 3 mm) and allow a bias field as fine as 30 mm FWHM
-#: (cat-surf: 60 mm), which 7 T images need.  The image is denoised by
-#: T1Prep's initial SANLM filter before, at the resolution of the scan, so
-#: the library's filter stays off.
-UNIFIED_SETTINGS = {"sanlm": False, "samp": 2.0, "biasfwhm": 30.0}
+#: T1Prep's setting of the segmentation (the second pass).  Every option
+#: whose default cat-surf has changed, or may change, is named here: T1Prep's
+#: results must not move with the version of the library.
+#:
+#: - ``samp``, ``biasfwhm``: estimate the parameters on voxels 2 mm apart
+#:   (cat-surf: 3 mm) and allow a bias field as fine as 30 mm FWHM (cat-surf:
+#:   60 mm), which 7 T images need.
+#: - ``sanlm``, ``ornlm``, ``est_noise``: the image is denoised by T1Prep's
+#:   initial SANLM filter before, at the resolution of the scan, so neither
+#:   filter of the library runs, and no noise is added for the estimation
+#:   (see the module notes).
+#: - ``cleanup`` 3: SPM's light cleanup of the brain classes followed by
+#:   CAT-SPM's ``cleanup_brain``.
+#: - ``pve_gm_vote``: the intensity of pure grey matter is the middle one of
+#:   three estimates, which corrects atrophic brains.
+#: - ``pve_mrf`` -1: the Markov random field inside the partial volume model,
+#:   with its weight from the noise of the image.  On the SANLM-filtered
+#:   scans measured (eight) the weight came out 0, so it changed nothing
+#:   there; it costs some 6 s and 28 bytes per voxel of the working grid.
+UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 30.0,
+                    "sanlm": False, "ornlm": False, "est_noise": 0.0,
+                    "cleanup": 3, "pve_gm_vote": True, "pve_mrf": -1.0}
 
-#: The first pass, of which only the affine is kept (see the module notes).
-#: ``nits`` below 5 is refused by the library.
-AFFINE_PASS = {"sanlm": False, "samp": 8.0, "lowres": 6.0, "biasfwhm": 0.0,
-               "tol": 1e-2, "nits": 10}
+#: The first pass, of which only the affine and the decision whether the scan
+#: is skull-stripped are kept (see the module notes).  ``nits`` below 5 is
+#: refused by the library.  The registration is cat-surf's class-weighted one
+#: on template 1 (``affine_weight``, ``tpl_affine``), from the unfiltered scan
+#: (``ornlm`` off); ``skullstripped`` -1 lets the library find out whether
+#: the scan holds a brain alone, which it then registers a second time.
+AFFINE_PASS = {"sanlm": False, "ornlm": False, "samp": 8.0, "lowres": 6.0,
+               "biasfwhm": 0.0, "tol": 1e-2, "nits": 10,
+               "affine_weight": True, "tpl_affine": 1, "skullstripped": -1}
 
-#: The first cat-surf release with ``vol_unified_seg``.
-MIN_CAT_SURF = "1.1.9"
+#: The first cat-surf release that knows every option above.
+MIN_CAT_SURF = "1.2.2"
 
 #: Posterior of the brain (GM + WM + CSF) at which a voxel joins the mask.
 BRAIN_THRESHOLD = 0.5
@@ -105,6 +145,20 @@ def _template_file(name: str, template_dir=None) -> str:
     return path
 
 
+def _unknown_options() -> list:
+    """The options T1Prep passes that the installed cat-surf does not know.
+
+    ``cat_surf.vol_unified_seg_defaults()`` lists every option of the
+    library; an older cat-surf would refuse the call with a TypeError only
+    after the first pass had started.
+    """
+    try:
+        known = set(cat_surf.vol_unified_seg_defaults())
+    except Exception:       # no such function, or not one that reports options
+        return sorted({*AFFINE_PASS, *UNIFIED_SETTINGS})
+    return sorted({*AFFINE_PASS, *UNIFIED_SETTINGS} - known)
+
+
 def check_available(template_dir=None) -> None:
     """Raise if the unified segmentation cannot run: cat-surf too old, templates missing.
 
@@ -112,7 +166,7 @@ def check_available(template_dir=None) -> None:
         template_dir: Folder with the six-class templates; default: T1Prep's
             template folder.
     """
-    if not hasattr(cat_surf, "vol_unified_seg"):
+    if not hasattr(cat_surf, "vol_unified_seg") or _unknown_options():
         raise RuntimeError(
             f"--unified-seg needs cat-surf >= {MIN_CAT_SURF}, but "
             f"{getattr(cat_surf, '__version__', 'an older version')} is installed: "
@@ -204,6 +258,17 @@ def _sampling_grid(affine: np.ndarray, shape) -> torch.Tensor:
         [1, 3, *shape[:3]],
         align_corners=True,
     )
+
+
+def _on_grid_nearest(mask: np.ndarray, grid: torch.Tensor) -> np.ndarray:
+    """A boolean volume at the positions of *grid*: the value of the nearest voxel.
+
+    Positions outside the volume are False.
+    """
+    return F.grid_sample(
+        torch.from_numpy(mask.astype(np.float32))[None, None],
+        grid, mode="nearest", padding_mode="zeros", align_corners=True,
+    )[0, 0].numpy() > 0.5
 
 
 def affine_registration(data, mat, templates, template_mat, verbose=False):
@@ -312,25 +377,37 @@ def segment(t1: nib.Nifti1Image, t1_raw: nib.Nifti1Image,
         world, affine_params = affine_registration(
             data, image.affine, templates, template_mat, verbose=verbose
         )
+        # the first pass has seen the whole scan and, for a brain alone,
+        # registered it a second time: its decision holds for the second
+        skullstripped = int(bool(affine_params.get("skullstripped", False)))
     else:
         world, affine_params = _checked_world(world), None
+        skullstripped = -1      # the library decides, from the scan on the grid
     affine = grid_affine(world, image.affine, data.shape, grid_img.affine, shape)
     if on_step is not None:
         on_step("segmentation")
 
-    # The denoised scan on the working grid.  Background that is exactly 0
-    # (defaced, stripped or zero-filled) stays 0, which the library reads as
-    # no data.
+    # The denoised scan on the working grid.  Background that is exactly 0 in
+    # the scan as it came (defaced, stripped or zero-filled) is 0 there, which
+    # the library reads as no data.
+    grid = _sampling_grid(affine, shape)
+    has_data = _on_grid_nearest(data != 0, grid)
     del data
     data = np.nan_to_num(denoised.get_fdata(dtype=np.float32))
     on_grid = bspline_grid_sample(
         torch.from_numpy(data)[None, None],
-        _sampling_grid(affine, shape),
+        grid,
         align_corners=True,
         prefilter=True,
         mask_value=0,
     )[0, 0].numpy()
-    del data
+    # The spline runs out over a voxel and a half beside the last voxel with
+    # data, and the SANLM filter fills voxels at that edge too.  For a
+    # skull-stripped scan, where whatever holds data is brain, that rim was
+    # 113 ml of CSF darker than CSF, which took the tissue intensities with
+    # it (see the module notes).
+    on_grid[~has_data] = 0.0
+    del data, grid, has_data
     result = cat_surf.vol_unified_seg(
         on_grid,
         templates,
@@ -344,6 +421,7 @@ def segment(t1: nib.Nifti1Image, t1_raw: nib.Nifti1Image,
         deformation=bool(deformation),
         inverse=bool(deformation),
         verbose=int(verbose),
+        skullstripped=skullstripped,
         **UNIFIED_SETTINGS,
     )
     del templates, on_grid
@@ -466,6 +544,15 @@ def report_entry(params: dict, affine_params: dict = None, world=None) -> dict:
             template space; they are scaled to the scan with it.  Bone, soft
             tissue and air are counted inside the box of the working grid
             only.
+
+    Returns:
+        The entry: method, templates, resolution, denoising, ``settings``
+        (:data:`UNIFIED_SETTINGS`), ``skullstripped`` (whether the scan was
+        segmented as a brain alone) with ``head_coverage`` (the share of the
+        templates' bone and soft tissue in which the scan holds data, from
+        the first pass), the mutual information of the affine registration,
+        the log-likelihood, the estimated noise, the volumes of the classes
+        in the scan, the shooting iterations and the run time.
     """
     shooting = params.get("shooting", {})
     affine_params = affine_params or {}
@@ -479,6 +566,8 @@ def report_entry(params: dict, affine_params: dict = None, world=None) -> dict:
         "resolution_mm": 0.5,
         "denoising": "SANLM at the resolution of the scan, before resampling",
         "settings": dict(UNIFIED_SETTINGS),
+        "skullstripped": params.get("skullstripped"),
+        "head_coverage": affine_params.get("head_coverage"),
         "affine_mutual_information": affine_params.get("affine_mutual_information"),
         "log_likelihood": params.get("ll"),
         "noise_estimated": affine_params.get("noise_estimated"),
