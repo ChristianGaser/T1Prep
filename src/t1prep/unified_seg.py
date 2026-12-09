@@ -166,10 +166,14 @@ def check_available(template_dir=None) -> None:
         template_dir: Folder with the six-class templates; default: T1Prep's
             template folder.
     """
-    if not hasattr(cat_surf, "vol_unified_seg") or _unknown_options():
+    unknown = _unknown_options() if hasattr(cat_surf, "vol_unified_seg") else []
+    if not hasattr(cat_surf, "vol_unified_seg") or unknown:
+        # a build that carries the right version can still lack an option (a
+        # checkout between releases), so the options are named as well
+        lacks = f" and does not know {', '.join(unknown)}" if unknown else ""
         raise RuntimeError(
             f"--unified-seg needs cat-surf >= {MIN_CAT_SURF}, but "
-            f"{getattr(cat_surf, '__version__', 'an older version')} is installed: "
+            f"{getattr(cat_surf, '__version__', 'an older version')} is installed{lacks}: "
             "pip install --upgrade cat-surf"
         )
     for name in UNIFIED_TEMPLATES:

@@ -320,7 +320,8 @@ class TestAvailability(unittest.TestCase):
         with mock.patch.object(useg, "cat_surf",
                                _current_cat_surf(vol_unified_seg_defaults=lambda: known,
                                                  __version__="1.2.1")):
-            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.2.*1\.2\.1"):
+            with self.assertRaisesRegex(RuntimeError,
+                                        r"cat-surf >= 1\.2\.2.*1\.2\.1.*not know skullstripped"):
                 useg.check_available()
 
     def test_missing_templates_are_named(self):
