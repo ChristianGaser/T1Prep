@@ -133,15 +133,16 @@ class TestTwoPasses(unittest.TestCase):
     segmentation from a second one on the denoised scan on the working grid,
     with that affine fixed."""
 
-    def run_segment(self, data, world, denoised=None):
+    def run_segment(self, data, world, denoised=None, first=None):
         calls = []
 
         def fit(src, templates, mat, template_mat, **kwargs):
             calls.append(dict(src=np.array(src), mat=np.array(mat), kwargs=kwargs))
             shape = np.shape(src)
+            params = ({"affine": world, **(first or {})} if len(calls) == 1
+                      else {"affine": np.eye(4)})
             return {"prob": np.zeros(shape + (6,), np.uint8), "label": np.array(src),
-                    "corrected": np.array(src),
-                    "params": {"affine": world if len(calls) == 1 else np.eye(4)}}
+                    "corrected": np.array(src), "params": params}
 
         grid = nib.Nifti1Image(np.zeros((9, 11, 13), np.float32),
                                np.diag([0.5, 0.5, 0.5, 1.0]))
@@ -182,6 +183,28 @@ class TestTwoPasses(unittest.TestCase):
         self.assertFalse(second["kwargs"]["sanlm"])     # denoised already
         self.assertEqual(seg["label"].shape, grid.shape)
 
+    def test_the_first_pass_decides_whether_the_scan_is_stripped(self):
+        data = np.ones((4, 5, 6), np.float32)
+        for first, expected in (({"skullstripped": True}, 1),
+                                ({"skullstripped": False}, 0), ({}, 0)):
+            _, calls, _ = self.run_segment(data, np.eye(4), first=first)
+            self.assertEqual(calls[0]["kwargs"]["skullstripped"], -1)   # it detects
+            self.assertEqual(calls[1]["kwargs"]["skullstripped"], expected)
+
+    def test_voxels_without_data_stay_without_data(self):
+        # the denoised scan has filled the background; the scan as it came had none
+        data = np.ones((4, 5, 6), np.float32)
+        data[:, :, 3:] = 0.0
+        seg, calls, grid = self.run_segment(data, np.eye(4), denoised=3 * np.ones_like(data))
+        second = calls[1]["src"]
+        has_data = useg._on_grid_nearest(
+            np.ones_like(data) > 0, useg._sampling_grid(seg["affine"], grid.shape))
+        held = useg._on_grid_nearest(
+            data != 0, useg._sampling_grid(seg["affine"], grid.shape))
+        self.assertTrue(held.any() and (has_data & ~held).any())
+        self.assertTrue((second[~held] == 0).all())
+        self.assertTrue((second[held] > 0).all())
+
     def test_a_given_registration_skips_the_first_pass(self):
         data = np.ones((4, 5, 6), np.float32)
         world = np.diag([1.1, 1.1, 1.1, 1.0])
@@ -200,6 +223,7 @@ class TestTwoPasses(unittest.TestCase):
             seg = useg.segment(_las_image(data), _las_image(data), grid, world=world)
         self.assertEqual(len(calls), 1)                     # the segmentation alone
         self.assertEqual(calls[0]["kwargs"]["affine_mode"], "fixed")
+        self.assertEqual(calls[0]["kwargs"]["skullstripped"], -1)   # decided there
         np.testing.assert_array_equal(seg["world"], world)
         self.assertIsNone(seg["affine_params"])
         canonical = nib.as_closest_canonical(_las_image(data))
@@ -277,21 +301,37 @@ class TestMasksBetweenTheGrids(unittest.TestCase):
         self.assertEqual(brain_large.get_data_dtype(), np.float32)
 
 
+def _current_cat_surf(**kw):
+    """A cat-surf that knows every option T1Prep passes."""
+    known = {k: None for k in {*useg.AFFINE_PASS, *useg.UNIFIED_SETTINGS}}
+    return mock.Mock(**{"vol_unified_seg": None,
+                        "vol_unified_seg_defaults": lambda: known, **kw})
+
+
 class TestAvailability(unittest.TestCase):
     def test_an_old_cat_surf_is_named(self):
         with mock.patch.object(useg, "cat_surf", mock.Mock(spec=[], __version__="1.1.8")):
-            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.1\.9.*1\.1\.8"):
+            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.2.*1\.1\.8"):
+                useg.check_available()
+
+    def test_a_cat_surf_without_an_option_is_named(self):
+        known = {k: None for k in {*useg.AFFINE_PASS, *useg.UNIFIED_SETTINGS}
+                 if k != "skullstripped"}
+        with mock.patch.object(useg, "cat_surf",
+                               _current_cat_surf(vol_unified_seg_defaults=lambda: known,
+                                                 __version__="1.2.1")):
+            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.2.*1\.2\.1"):
                 useg.check_available()
 
     def test_missing_templates_are_named(self):
-        with mock.patch.object(useg, "cat_surf", mock.Mock(vol_unified_seg=None)), \
+        with mock.patch.object(useg, "cat_surf", _current_cat_surf()), \
              mock.patch.object(useg, "resolve_template_file", side_effect=FileNotFoundError):
             with self.assertRaisesRegex(RuntimeError, "six-class"):
                 useg.check_available()
 
     def test_a_folder_without_the_templates_is_named(self):
         with tempfile.TemporaryDirectory() as folder, \
-             mock.patch.object(useg, "cat_surf", mock.Mock(vol_unified_seg=None)):
+             mock.patch.object(useg, "cat_surf", _current_cat_surf()):
             with self.assertRaisesRegex(RuntimeError, "six-class.*" + re.escape(folder)):
                 useg.check_available(folder)
 
