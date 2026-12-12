@@ -14,7 +14,7 @@
 # - check_python_cmd: Finds and validates the Python interpreter (3.9-3.14).
 # - activate_t1prep_env: Interpreter, PYTHONPATH and venv for the wrapper scripts.
 # - check_python_module: Checks for python modules.
-# - logo: The start-up banner (T1Prep or PyCAT).
+# - logo: The start-up banner (T1Prep or PyCAT), with the pixel cat beside it.
 # - get_pattern: Get the pattern from the desired column in namefile
 # - substitute_pattern: Substitute variables in the pattern
 # - check_venv_prerequisites: Whether the interpreter can create a venv.
@@ -566,9 +566,150 @@ check_python_module() {
 # Logo
 # ----------------------------------------------------------------------
 
+# The PyCAT cat (src/t1prep/data/CAT_logo.svg) as pixel art, one character
+# per pixel, two pixels per character cell (see _logo_render_cat), so the
+# number of rows must stay even and all rows equally long.  Colours are in
+# _logo_pixel_color.
+_LOGO_CAT_PIXELS=(
+'......o........o.........'
+'.....oho......oho........'
+'....oh#ho....oh#ho.......'
+'....oheko....oheko.......'
+'...oh#eehoooohee#ho......'
+'...oh#ee#hhhh#ee#ko......'
+'..oh##############ho.....'
+'..oh##############ko.....'
+'.oh################ko....'
+'.oh#####Y####Y#####ko....'
+'.oh####YPW##YPW####ko....'
+'.oh####YPY##YPY####ko....'
+'oh#####YPY##YPY#####ho...'
+'oh######y####y######ko...'
+'oh########nn########ko...'
+'.oh#################ho...'
+'.oh##################ho..'
+'.oh#################c#ho.'
+'.oh####k######k#####cc#ho'
+'.oh####k######k#####cc#ho'
+'..ohk##k######k####cc#ho.'
+'...oohkkkkkkkkk##cc##ho..'
+'.....oooooooooo####hoo...'
+'...............ooooo.....'
+)
+
+# 256-colour index of one pixel character in _logo_px (empty: transparent).
+# A global instead of $(...), which would fork once per pixel.
+_logo_pixel_color() {
+    case "$1" in
+        o)   _logo_px=248 ;;   # outline, light grey: visible on dark and light
+        h)   _logo_px=238 ;;   # fur, rim light
+        '#') _logo_px=235 ;;   # fur
+        k)   _logo_px=233 ;;   # fur, shade and the lines between the legs
+        c)   _logo_px=232 ;;   # crease between body and tail
+        e)   _logo_px=95 ;;    # inner ears
+        Y)   _logo_px=220 ;;   # eyes
+        y)   _logo_px=178 ;;   # eyes, lower rim
+        P)   _logo_px=16 ;;    # pupils
+        W)   _logo_px=231 ;;   # glints
+        n)   _logo_px=137 ;;   # nose
+        *)   _logo_px= ;;
+    esac
+}
+
+# Render _LOGO_CAT_PIXELS into _LOGO_CAT_LINES, one string per terminal row.
+# Every cell resets its colours, so the lines can be printed next to text.
+#
+# The upper pixel of a cell is its background colour and the lower one a ▄
+# in the foreground colour; neither █ nor ▀ is used.  A background fills the
+# whole cell, but terminals that draw block glyphs from the font (Terminal.app)
+# leave the part of the line the glyph does not reach empty: Menlo's █ and ▀
+# end 14 % of the line below its top, which striped every row of the cat,
+# while its ▄ reaches down past the bottom of the cell.  A cell whose lower
+# pixel is transparent therefore draws the ▄ in the terminal's own background
+# colour, by reverse video.
+_logo_render_cat() {
+    local esc=$'\033' r c up lo top bot line
+    _LOGO_CAT_LINES=()
+    for ((r = 0; r < ${#_LOGO_CAT_PIXELS[@]}; r += 2)); do
+        up=${_LOGO_CAT_PIXELS[r]}
+        lo=${_LOGO_CAT_PIXELS[r + 1]:-}
+        line=
+        for ((c = 0; c < ${#up}; c++)); do
+            _logo_pixel_color "${up:c:1}"; top=$_logo_px
+            _logo_pixel_color "${lo:c:1}"; bot=$_logo_px
+            if [ "$top" = "$bot" ]; then
+                if [ -z "$top" ]; then
+                    line+=' '
+                else
+                    line+="${esc}[48;5;${top}m ${esc}[49m"
+                fi
+            elif [ -z "$bot" ]; then
+                line+="${esc}[7;38;5;${top}m▄${esc}[27;39m"
+            elif [ -z "$top" ]; then
+                line+="${esc}[38;5;${bot}m▄${esc}[39m"
+            else
+                line+="${esc}[48;5;${top};38;5;${bot}m▄${esc}[39;49m"
+            fi
+        done
+        _LOGO_CAT_LINES+=("$line")
+    done
+}
+
+# Whether to draw the cat: colours on (a terminal, not the log mode of
+# parallelize), 256 colours, and at least $1 columns, so nothing wraps.
+_logo_cat_ok() {
+    local colors cols size
+    [ -n "${NC:-}" ] || return 1
+    case "${COLORTERM:-}" in
+        truecolor|24bit) ;;
+        *) colors=$(tput colors 2>/dev/null) || return 1
+           [ "${colors:-0}" -ge 256 ] 2>/dev/null || return 1 ;;
+    esac
+    # The width of the terminal the banner goes to (fd 1, passed in as fd 3):
+    # inside $(...) a plain tput or stty sees the pipe instead, and tput then
+    # answers terminfo's 80 whatever the window.
+    { size=$(stty size <&3 2>/dev/null); } 3>&1
+    cols=${size#* }
+    [ -n "$cols" ] || cols=${COLUMNS:-80}
+    [ "${cols:-0}" -ge "$1" ] 2>/dev/null
+}
+
+_LOGO_GAP='   '    # between cat and wordmark
+
+# Print the cat with the multi-line wordmark $1 (text colour $2) beside it, the
+# shorter of the two centred vertically on the other.  The IFS split also
+# drops empty lines, such as the first one of $art.
+_logo_beside_cat() {
+    local text=$1 color=$2 wm=() blank i k n_cat n_wm rows cat_off=0 wm_off=0
+    IFS=$'\n' read -r -d '' -a wm <<< "$text" || true
+    _logo_render_cat
+    printf -v blank '%*s' "${#_LOGO_CAT_PIXELS[0]}" ''
+    n_cat=${#_LOGO_CAT_LINES[@]}
+    n_wm=${#wm[@]}
+    if [ "$n_cat" -ge "$n_wm" ]; then
+        rows=$n_cat; wm_off=$(( (n_cat - n_wm) / 2 ))
+    else
+        rows=$n_wm; cat_off=$(( (n_wm - n_cat) / 2 ))
+    fi
+    printf '\n'
+    for ((i = 0; i < rows; i++)); do
+        k=$(( i - cat_off ))
+        if [ "$k" -ge 0 ] && [ "$k" -lt "$n_cat" ]; then
+            printf '%s' "${_LOGO_CAT_LINES[k]}"
+        else
+            printf '%s' "$blank"
+        fi
+        k=$(( i - wm_off ))
+        if [ "$k" -ge 0 ] && [ "$k" -lt "$n_wm" ]; then
+            printf '%s%b%s%b' "$_LOGO_GAP" "$color" "${wm[k]}" "$NC"
+        fi
+        printf '\n'
+    done
+}
+
 logo() {
     local TEXT_COLOR="$GRAY"    # colour for every other character
-    local art banner_width
+    local art banner_width art_width block_bg
 
     # The PyCAT symlink (scripts/PyCAT -> T1Prep) runs this very same
     # orchestrator, so only the banner differs: pick it from the name the user
@@ -577,8 +718,9 @@ logo() {
     if [ "$(basename -- "$0")" = "PyCAT" ]; then
         # Padded out to the banner width below, because this art's last row
         # holds only the descender of the "y".
-        BLOCK_COLOR="$GREEN"    # colour for the █ glyphs
+        block_bg=42    # SGR background of the █ blocks: green
         banner_width=41
+        art_width=41
         art='
 ██████╗          ██████╗ █████╗ ████████╗
 ██╔══██╗██╗  ██╗██╔════╝██╔══██╗╚══██╔══╝
@@ -589,8 +731,9 @@ logo() {
          ╚════╝
 '
     else
-        BLOCK_COLOR="$BLUE"    # colour for the █ glyphs
+        block_bg=44    # SGR background of the █ blocks: blue
         banner_width=0
+        art_width=46
         art='
 ████████╗ ██╗ ██████╗ ██████╗ ███████╗██████╗ 
 ╚══██╔══╝███║ ██╔══██╗██╔══██╗██╔════╝██╔══██╗
@@ -607,25 +750,58 @@ logo() {
     # split into head (everything up to last newline) and last line
     local last="${art##*$'\n'}"
     local head="${art%"$last"}"
+    local version="version ${T1PREP_VERSION}" pad
 
-    # Pad the final row out to the banner width so "version ..." stays flush
-    # right.  Under a non-UTF-8 locale ${#last} counts bytes rather than glyphs,
-    # which just yields no padding instead of a broken banner.
+    # With colours, each █ becomes a space in the background colour, which
+    # fills the whole cell; the font's █ leaves a stripe at the top of every
+    # row in Terminal.app (see _logo_render_cat).  Runs of blocks share one
+    # escape pair.  Without colours (log files) the █ stay.
+    local on='' off='' blk='█'
+    if [ -n "${NC:-}" ]; then
+        on=$'\033['"${block_bg}m"
+        off=$'\033[49m'
+        blk="${on} ${off}"
+    fi
+
+    # With the cat, where the terminal allows it (see _logo_cat_ok), the
+    # version stays within the wordmark's width so that both banners fit 80
+    # columns: flush right on the last row where there is room (PyCAT), else
+    # on a row of its own (T1Prep).  Under a non-UTF-8 locale ${#last} counts
+    # bytes, which just moves the version to its own row.
+    if _logo_cat_ok "$(( ${#_LOGO_CAT_PIXELS[0]} + ${#_LOGO_GAP} + art_width ))"; then
+        if [ $(( ${#last} + 1 + ${#version} )) -le "${art_width}" ]; then
+            printf -v pad '%*s' "$(( art_width - ${#last} - ${#version} ))" ''
+            last+="${pad}${version}"
+        else
+            printf -v pad '%*s' "$(( art_width > ${#version} ? art_width - ${#version} : 0 ))" ''
+            last+=$'\n'"${pad}${version}"
+        fi
+        art=${head}${last}
+        art=${art//█/${blk}}
+        art=${art//"${off}${on}"/}
+        _logo_beside_cat "$art" "$TEXT_COLOR"
+        return
+    fi
+
+    # Wordmark alone (log files, terminals without 256 colours, narrow
+    # windows).  Pad the final row out to the banner width so "version ..."
+    # stays flush right.  Under a non-UTF-8 locale ${#last} counts bytes rather
+    # than glyphs, which just yields no padding instead of a broken banner.
     if [ "${banner_width}" -gt 0 ]; then
-        local pad
         printf -v pad '%*s' "${banner_width}" ''
         last+="${pad:${#last}}"
     fi
 
     # append version to the last line (stay in TEXT_COLOR)
-    last+="${TEXT_COLOR} version ${T1PREP_VERSION}"
+    last+="${TEXT_COLOR} ${version}"
 
-    # Parameter substitution: colourise each █, keep rest in TEXT_COLOR
-    head=${head//█/${BLOCK_COLOR}█${TEXT_COLOR}}
-    last=${last//█/${BLOCK_COLOR}█${TEXT_COLOR}}
+    # Blocks as above; every other character stays in TEXT_COLOR
+    art=${head}${last}
+    art=${art//█/${blk}}
+    [ -n "$on" ] && art=${art//"${off}${on}"/}
 
     # print
-    printf "%b%s%b\n" "$TEXT_COLOR" "$head$last" "$NC"
+    printf "%b%s%b\n" "$TEXT_COLOR" "$art" "$NC"
 }
 
 # ----------------------------------------------------------------------
