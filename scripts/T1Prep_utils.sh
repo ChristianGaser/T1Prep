@@ -718,7 +718,7 @@ logo() {
     if [ "$(basename -- "$0")" = "PyCAT" ]; then
         # Padded out to the banner width below, because this art's last row
         # holds only the descender of the "y".
-        block_bg=42    # SGR background of the █ blocks: green
+        block_bg=46    # SGR background of the █ blocks: green
         banner_width=41
         art_width=41
         art='
@@ -729,6 +729,7 @@ logo() {
 ██║      ╚═══██║╚██████╗██║  ██║   ██║
 ╚═╝      █████╔╝ ╚═════╝╚═╝  ╚═╝   ╚═╝
          ╚════╝
+aka T1Prep
 '
     else
         block_bg=44    # SGR background of the █ blocks: blue
@@ -741,6 +742,7 @@ logo() {
    ██║    ██║ ██╔═══╝ ██╔══██╗██╔══╝  ██╔═══╝ 
    ██║    ██║ ██║     ██║  ██║███████╗██║     
    ╚═╝    ╚═╝ ╚═╝     ╚═╝  ╚═╝╚══════╝╚═╝   
+aka as PyCat
 '
     fi
 
