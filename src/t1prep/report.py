@@ -214,8 +214,9 @@ def merge_surface_measures(report_dir: str, bname: str) -> None:
     """Fold the per-hemisphere surface QA sidecars into the report JSON.
 
     The sidecars carry the glued-sulcus measure, the shape of the thickness
-    distribution (see :mod:`t1prep.thickness_qa`) and the reference the
-    sulcal-barrier gate of PBT was derived from.
+    distribution (see :mod:`t1prep.thickness_qa`), the reference the
+    sulcal-barrier gate of PBT was derived from and, where the spherical
+    inflation failed, the degree of the sphere it produced.
     ``surface_estimation`` runs the two hemispheres as concurrent subprocesses
     that both resolve the same ``Report_file``, so each writes its own sidecar
     and the merge happens here, once both have finished.  Purely additive: a
@@ -299,6 +300,19 @@ def merge_surface_measures(report_dir: str, bname: str) -> None:
                             "Reference thickness in mm the sulcal-barrier "
                             "gate of this hemisphere is derived from (trimmed "
                             "mean of dist_WM + dist_CSF in the cortical band)"
+                        ),
+                    }
+                if data.get("sphere_map_degree") is not None:
+                    qa[f"sphere_map_{hemi}"] = {
+                        "value": round(data["sphere_map_degree"], 4),
+                        "desc": (
+                            "How often the sphere of the failed spherical "
+                            "inflation covers itself (a spherical map covers "
+                            "it once; "
+                            f"{100.0 * (data.get('sphere_map_folded') or 0):.1f}"
+                            "% of its triangles flipped): spherical "
+                            "registration, atlas labels and fsLR spheres of "
+                            "this hemisphere were skipped"
                         ),
                     }
                 if data.get("barrier_reference_shared") is not None:

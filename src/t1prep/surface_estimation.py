@@ -191,6 +191,56 @@ def _fix_self_intersect(vertices, faces, reference=None, verbose=False):
         return cat_surf.fix_self_intersect(vertices, faces, verbose=verbose)
 
 
+def _inflate_to_sphere(vertices, faces, log, verbose=False):
+    """Relaxed spherical map of the central surface, or None if there is none.
+
+    The inflation of cat-surf can fail on a valid genus-0 surface: it folds the
+    surface back onto itself, so the "sphere" covers a cap twice in opposite
+    directions and about half of its triangles are flipped (seen on a
+    lesion-masked, a motion-corrupted and an MP2RAGE scan).  From cat-surf
+    1.2.4 on, ``surf_to_sphere`` checks the map and then makes the sphere
+    again by flowing the surface to a sphere, which handles a brain with a
+    large lesion cavity.  Only if that fails too -- seen on surfaces that are
+    no longer brain-shaped, with gaps from a failed segmentation -- does it
+    raise ``SphereMapError``, a ``RuntimeError``; such a sphere cannot be
+    registered, and both methods are deterministic, so it is not retried.
+    Older versions write the sphere, and the registration then runs on NaN.
+
+    Any other ``RuntimeError`` is the fold removal of cat-surf <= 1.1.6, which
+    aborts on the first patch around a handle (see the genus-0 check)
+    instead of leaving its folds.  Folds are what the registration unfolds
+    anyway, so the sphere keeps them rather than the hemisphere being lost.
+
+    Returns:
+        ``(sphere, failure)``: ``sphere`` is ``(vertices, faces)`` or None;
+        ``failure`` is None, or a dict with the map degree and the share of
+        flipped triangles of the failed sphere.
+    """
+    map_error = getattr(cat_surf, "SphereMapError", None)
+
+    def failed(exc):
+        log.warning("Spherical inflation failed, no spherical registration "
+                    "for this hemisphere: %s", exc)
+        return None, {"degree": getattr(exc, "degree", None),
+                      "folded": getattr(exc, "folded", None)}
+
+    try:
+        return cat_surf.surf_to_sphere(vertices, faces, stop_at=6, relax=True,
+                                       verbose=verbose), None
+    except RuntimeError as exc:
+        if map_error is not None and isinstance(exc, map_error):
+            return failed(exc)
+        log.warning("%s: the sphere keeps its folds", exc)
+    try:
+        return cat_surf.surf_to_sphere(vertices, faces, stop_at=6, relax=True,
+                                       remove_folds=False,
+                                       verbose=verbose), None
+    except RuntimeError as exc:
+        if map_error is not None and isinstance(exc, map_error):
+            return failed(exc)
+        raise
+
+
 def _euler_characteristic(vertices, faces) -> int:
     """Euler characteristic of a closed triangle mesh: 2 for genus 0.
 
@@ -717,6 +767,8 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
     # 10) Spherical inflation + Spherical Demons registration + atlas
     #     resampling
     # =====================================================================
+    sphere_failure = None
+    registered = False
     if estimate_spherereg:
         bar.step("Spherical inflation")
         with _run_step(log, "CAT_Surf2Sphere -relax stop_at=6",
@@ -730,20 +782,29 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
             # subject better and the right middle/inferior temporal gyri
             # most (+0.23/+0.18), for ~9 s more per hemisphere.
             v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-            try:
-                sv, sf = cat_surf.surf_to_sphere(v, fcs, stop_at=6, relax=True,
-                                                 verbose=verbose)
-            except RuntimeError as exc:
-                # The fold removal of cat-surf <= 1.1.6 aborts on the first
-                # patch around a handle (see the genus-0 check above) instead
-                # of leaving its folds.  Folds are what the registration
-                # unfolds anyway, so keep them rather than lose the hemisphere.
-                log.warning("%s: the sphere keeps its folds", exc)
-                sv, sf = cat_surf.surf_to_sphere(v, fcs, stop_at=6, relax=True,
-                                                 remove_folds=False,
-                                                 verbose=verbose)
-            cat_surf.write_surface(p(surf, "Sphere_surface"), sv, sf)
+            sphere, sphere_failure = _inflate_to_sphere(v, fcs, log,
+                                                        verbose=verbose)
+            if sphere is not None:
+                cat_surf.write_surface(p(surf, "Sphere_surface"), *sphere)
 
+    atlas_names = [a.strip().strip("'") for a in (atlas_surf or "").split(",")
+                   if a.strip()]
+    atlas_files = [os.path.join(surf, names.substitute(
+                       "ATLAS_label", name_columns, bname=bname, hemi=hemi,
+                       atlas=atl, nii_ext=nii_ext)) for atl in atlas_names]
+
+    if estimate_spherereg and sphere_failure is not None:
+        # Everything below that maps through the registration is skipped;
+        # files of an earlier run would not belong to this surface.
+        bar.step("Spherical registration (skipped)")
+        for stale in [p(surf, "Sphere_surface"), p(surf, "Spherereg_surface"),
+                      p(surf, "SphereregFsLR_surface"),
+                      p(surf, "SphereregMSM_surface"),
+                      p(surf, "Mask_label")] + atlas_files:
+            if os.path.exists(stale):
+                log.warning("Removing %s of an earlier run", stale)
+                os.remove(stale)
+    elif estimate_spherereg:
         bar.step("Spherical registration")
         with _run_step(log, "CAT_SurfSphericalDemon -unfold", verbose=verbose):
             cs_cli.surf_spherical_demon(
@@ -755,12 +816,10 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
                 unfold=True,
                 verbose=verbose,
             )
+        registered = True
 
         # Atlas annot resampling — in-process via cs_cli.
-        for atl in [a.strip().strip("'") for a in atlas_surf.split(",") if a.strip()]:
-            value = names.substitute("ATLAS_label", name_columns,
-                                     bname=bname, hemi=hemi,
-                                     atlas=atl, nii_ext=nii_ext)
+        for atl, atlas_file in zip(atlas_names, atlas_files):
             # The shipped annots are named lh./rh., so the template lookup
             # uses ``fshemi``; ``hemi`` is L/R under --bids and only belongs in
             # the output filename.  Getting this wrong is not a caught error:
@@ -773,7 +832,7 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
                     source_sphere_file=Fsavgsphere,
                     target_sphere_file=p(surf, "Spherereg_surface"),
                     annot_in_file=annot_in,
-                    annot_out_file=os.path.join(surf, value),
+                    annot_out_file=atlas_file,
                 )
 
     # =====================================================================
@@ -823,28 +882,34 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
                 stop_at=2,
                 verbose=verbose,
             )
-        with _run_step(log, "CAT_SurfResample -label Fsavgmask", verbose=verbose):
-            # Fsavgmask is a per-vertex label file (not .annot) -- routed
-            # through the values resampler with label_interpolation=True.
-            cs_cli.surf_resample(
-                surface_file_or_None=Fsavg,
-                sphere_file_or_None=Fsavgsphere,
-                target_sphere_file=p(surf, "Spherereg_surface"),
-                output_surface_file_or_None="NULL",
-                input_values_file=Fsavgmask,
-                output_values_file=p(surf, "Mask_label"),
-                label=True,
+        # The cortex mask is resampled through the registration, so a
+        # hemisphere whose inflation failed has none.
+        if registered:
+            with _run_step(log, "CAT_SurfResample -label Fsavgmask",
+                           verbose=verbose):
+                # Fsavgmask is a per-vertex label file (not .annot) -- routed
+                # through the values resampler with label_interpolation=True.
+                cs_cli.surf_resample(
+                    surface_file_or_None=Fsavg,
+                    sphere_file_or_None=Fsavgsphere,
+                    target_sphere_file=p(surf, "Spherereg_surface"),
+                    output_surface_file_or_None="NULL",
+                    input_values_file=Fsavgmask,
+                    output_values_file=p(surf, "Mask_label"),
+                    label=True,
+                )
+            write_sidecar(
+                p(surf, "Mask_label"),
+                Type="ROI",
+                Sources=[os.path.abspath(p(surf, "Mid_surface"))],
             )
-        write_sidecar(
-            p(surf, "Mask_label"),
-            Type="ROI",
-            Sources=[os.path.abspath(p(surf, "Mid_surface"))],
-        )
 
         # fsLR spheres.  fMRIPrep skips both its own fsLR registration and
         # MSMSulc when it finds these, so they have to carry the exact BIDS
         # entities -- see t1prep.fslr for what each one is.
-        if estimate_spherereg:
+        if estimate_spherereg and not registered:
+            bar.step("fsLR registration (skipped)")
+        if registered:
             fslr_dir = fslr_templates_dir or os.path.join(
                 os.path.dirname(surf_templates_dir), "templates_surfaces_fsLR"
             )
@@ -884,6 +949,11 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
     }
     qa_base = len(qa_record)
     qa_record.update(barrier_refs)
+    if sphere_failure is not None:
+        qa_record.update({
+            "sphere_map_degree": sphere_failure["degree"],
+            "sphere_map_folded": sphere_failure["folded"],
+        })
     try:
         with _run_step(log, "Glued-sulcus QA", verbose=verbose):
             v_qa, f_qa = cat_surf.read_surface(p(surf, "Mid_surface"))
