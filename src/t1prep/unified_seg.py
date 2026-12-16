@@ -111,9 +111,16 @@ UNIFIED_TEMPLATES = tuple(f"Template_{k}_GS_6class" for k in range(5))
 #:   with its weight from the noise of the image.  On the SANLM-filtered
 #:   scans measured (eight) the weight came out 0, so it changed nothing
 #:   there; it costs some 6 s and 28 bytes per voxel of the working grid.
+#: - ``regstr`` 1: the shooting that deforms the priors runs every scheduled
+#:   iteration instead of leaving a level early (cat-surf: 0.5).  With the
+#:   early switch the template's CSF stayed in the narrow sulci of young
+#:   brains, and 40-83 ml of their grey matter became CSF (9 of 60 adults of
+#:   ds005270).  This is the deformation of the segmentation only; the one
+#:   for VBM is :data:`t1prep._shoot.SHOOT_SETTINGS` and stays at 0.5.
 UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 30.0,
                     "sanlm": False, "ornlm": False, "est_noise": 0.0,
-                    "cleanup": 3, "pve_gm_vote": True, "pve_mrf": -1.0}
+                    "cleanup": 3, "pve_gm_vote": True, "pve_mrf": -1.0,
+                    "regstr": 1.0}
 
 #: The first pass, of which only the affine and the decision whether the scan
 #: is skull-stripped are kept (see the module notes).  ``nits`` below 5 is
