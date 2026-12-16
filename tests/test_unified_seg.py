@@ -311,7 +311,7 @@ def _current_cat_surf(**kw):
 class TestAvailability(unittest.TestCase):
     def test_an_old_cat_surf_is_named(self):
         with mock.patch.object(useg, "cat_surf", mock.Mock(spec=[], __version__="1.1.8")):
-            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.2.*1\.1\.8"):
+            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.4.*1\.1\.8"):
                 useg.check_available()
 
     def test_a_cat_surf_without_an_option_is_named(self):
@@ -321,7 +321,17 @@ class TestAvailability(unittest.TestCase):
                                _current_cat_surf(vol_unified_seg_defaults=lambda: known,
                                                  __version__="1.2.1")):
             with self.assertRaisesRegex(RuntimeError,
-                                        r"cat-surf >= 1\.2\.2.*1\.2\.1.*not know skullstripped"):
+                                        r"cat-surf >= 1\.2\.4.*1\.2\.1.*not know skullstripped"):
+                useg.check_available()
+
+    def test_a_cat_surf_without_step_control_is_refused(self):
+        # cat-surf 1.2.3: its shooting can run away at regstr 1
+        known = {k: None for k in {*useg.AFFINE_PASS, *useg.UNIFIED_SETTINGS}
+                 if k != "step_control"}
+        with mock.patch.object(useg, "cat_surf",
+                               _current_cat_surf(vol_unified_seg_defaults=lambda: known,
+                                                 __version__="1.2.3")):
+            with self.assertRaisesRegex(RuntimeError, "not know step_control"):
                 useg.check_available()
 
     def test_missing_templates_are_named(self):
@@ -469,6 +479,61 @@ class TestCommandLines(unittest.TestCase):
         with mock.patch.object(sys, "argv", argv):
             args = segment.parse_arguments()
         self.assertTrue(args.unified_seg and args.amap)
+
+
+class TestShootingQA(unittest.TestCase):
+    # cat-surf's summaries of two runs of T1Prep's setting on NKI scans
+    HEALTHY = {"iterations": 62, "det_min": 0.111, "det_max": 3.76,
+               "hotspot_corrections": 0, "step_halvings": 11, "steps_reverted": 2}
+    RUNAWAY = {"iterations": 54, "det_min": -148.7, "det_max": 1637.8,
+               "hotspot_corrections": 7}
+
+    def test_a_healthy_deformation_is_not_flagged(self):
+        self.assertEqual(useg.shooting_qa({"shooting": self.HEALTHY}), [])
+
+    def test_a_deformation_that_ran_away_is_flagged(self):
+        reasons = useg.shooting_qa({"shooting": self.RUNAWAY})
+        self.assertEqual(len(reasons), 3)
+        self.assertIn("1.64e+03", reasons[0])
+        self.assertIn("folded", reasons[1])
+        self.assertIn("7 corrections", reasons[2])
+
+    def test_each_sign_alone_flags(self):
+        for key, value in (("det_max", useg.SHOOTING_DET_MAX + 1), ("det_min", 0.0),
+                           ("hotspot_corrections", 1)):
+            self.assertEqual(len(useg.shooting_qa({"shooting": {**self.HEALTHY, key: value}})),
+                             1, key)
+
+    def test_no_summary_no_flag(self):
+        self.assertEqual(useg.shooting_qa({}), [])
+        self.assertEqual(useg.shooting_qa({"shooting": {"iterations": 22}}), [])
+
+    def test_the_report_carries_the_flag(self):
+        import tempfile
+
+        for shooting, flag in ((self.HEALTHY, 0), (self.RUNAWAY, 1)):
+            entry = useg.report_entry({"shooting": shooting})
+            self.assertEqual(entry["shooting"]["det_max"], shooting["det_max"])
+            self.assertEqual(entry["shooting"].get("steps_reverted"), shooting.get("steps_reverted"))
+            with tempfile.TemporaryDirectory() as tmp:
+                names = get_filenames(False, "sub01", "", "", "", "")
+                Path(tmp, names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
+                report.write_t1prep_report(tmp, "sub01", False, str(Path(tmp, "sub01.nii")),
+                                           segmentation=entry)
+                qa = json.loads(Path(tmp, names["Report_file"]).read_text())["qualitymeasures"]
+            self.assertEqual(qa["unified_shooting"]["value"], flag)
+            if flag:
+                self.assertIn("folded", qa["unified_shooting"]["desc"])
+
+    def test_networks_leave_no_flag(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            names = get_filenames(False, "sub01", "", "", "", "")
+            Path(tmp, names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
+            report.write_t1prep_report(tmp, "sub01", False, str(Path(tmp, "sub01.nii")))
+            qa = json.loads(Path(tmp, names["Report_file"]).read_text()).get("qualitymeasures", {})
+        self.assertNotIn("unified_shooting", qa)
 
 
 class TestReport(unittest.TestCase):
