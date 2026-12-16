@@ -428,6 +428,11 @@ def unified_segmentation(
     brain, mask_img = unified_seg.native_brain(t1, mask)
     affine, brain_large, p0_large = unified_seg.working_grid_maps(seg, mask_large)
     info = unified_seg.report_entry(seg["params"], seg["affine_params"], seg["world"])
+    if info["shooting_qa"]:
+        print(
+            "Warning: the deformation of the unified segmentation may have run "
+            f"away ({'; '.join(info['shooting_qa'])}): check the segmentation."
+        )
     return brain, mask_img, affine, brain_large, p0_large, info, count
 
 

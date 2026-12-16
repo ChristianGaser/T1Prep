@@ -117,10 +117,16 @@ UNIFIED_TEMPLATES = tuple(f"Template_{k}_GS_6class" for k in range(5))
 #:   brains, and 40-83 ml of their grey matter became CSF (9 of 60 adults of
 #:   ds005270).  This is the deformation of the segmentation only; the one
 #:   for VBM is :data:`t1prep._shoot.SHOOT_SETTINGS` and stays at 0.5.
+#: - ``step_control``: a step of that shooting is kept only if it does not
+#:   lower the penalised likelihood of the scan.  Without it, at ``regstr``
+#:   1, the deformation of one NKI scan in 250 ran away (Jacobian
+#:   determinants up to 1638) and 300 ml of its brain became bone and soft
+#:   tissue; the template's soft tissue and grey matter have the same
+#:   intensity there.  :func:`shooting_qa` flags such a run.
 UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 30.0,
                     "sanlm": False, "ornlm": False, "est_noise": 0.0,
                     "cleanup": 3, "pve_gm_vote": True, "pve_mrf": -1.0,
-                    "regstr": 1.0}
+                    "regstr": 1.0, "step_control": True}
 
 #: The first pass, of which only the affine and the decision whether the scan
 #: is skull-stripped are kept (see the module notes).  ``nits`` below 5 is
@@ -133,7 +139,12 @@ AFFINE_PASS = {"sanlm": False, "ornlm": False, "samp": 8.0, "lowres": 6.0,
                "affine_weight": True, "tpl_affine": 1, "skullstripped": -1}
 
 #: The first cat-surf release that knows every option above.
-MIN_CAT_SURF = "1.2.2"
+MIN_CAT_SURF = "1.2.4"
+
+#: :func:`shooting_qa` flags a deformation of the priors with Jacobian
+#: determinants above this (template volume per template volume): the
+#: level at which CAT's hot-spot filter starts to correct the velocity.
+SHOOTING_DET_MAX = 20.0
 
 #: Posterior of the brain (GM + WM + CSF) at which a voxel joins the mask.
 BRAIN_THRESHOLD = 0.5
@@ -544,6 +555,43 @@ def working_grid_maps(seg: dict, mask_large: np.ndarray):
     )
 
 
+def shooting_qa(params: dict) -> list:
+    """Why the deformation of the priors is not to be trusted, if it is not.
+
+    The segmentation deforms its priors by geodesic shooting, and where the
+    intensities of the scan do not tell two classes of the templates apart
+    the deformation can run away: the brain of the templates then expands
+    over the head, and what it leaves behind becomes bone or soft tissue.
+    cat-surf's step control (``step_control``) prevents that; before it the
+    only guard was CAT's hot-spot filter, which does not stop it.  Signs of
+    a run away, from cat-surf's summary of the shooting:
+
+    - Jacobian determinants above :data:`SHOOTING_DET_MAX`,
+    - folded voxels (a determinant of 0 or below),
+    - corrections by the hot-spot filter, which steps in above the same
+      level.
+
+    Args:
+        params: cat-surf's summary of the segmentation (second pass).
+
+    Returns:
+        The reasons, empty if there is none (also when cat-surf reports no
+        shooting).
+    """
+    shooting = params.get("shooting") or {}
+    det_max = shooting.get("det_max")
+    det_min = shooting.get("det_min")
+    hotspot = shooting.get("hotspot_corrections")
+    reasons = []
+    if det_max is not None and det_max > SHOOTING_DET_MAX:
+        reasons.append(f"Jacobian determinants up to {det_max:.3g}")
+    if det_min is not None and det_min <= 0:
+        reasons.append(f"folded voxels (smallest Jacobian determinant {det_min:.3g})")
+    if hotspot:
+        reasons.append(f"{hotspot} corrections by the hot-spot filter")
+    return reasons
+
+
 def report_entry(params: dict, affine_params: dict = None, world=None) -> dict:
     """What the run report records of the unified segmentation.
 
@@ -563,7 +611,11 @@ def report_entry(params: dict, affine_params: dict = None, world=None) -> dict:
         templates' bone and soft tissue in which the scan holds data, from
         the first pass), the mutual information of the affine registration,
         the log-likelihood, the estimated noise, the volumes of the classes
-        in the scan, the shooting iterations and the run time.
+        in the scan, the shooting iterations, cat-surf's summary of the
+        shooting (``shooting``: iterations, Jacobian determinants, hot-spot
+        corrections and the steps the step control halved and undid; keys an
+        older cat-surf does not report are None), the reasons of
+        :func:`shooting_qa` (``shooting_qa``) and the run time.
     """
     shooting = params.get("shooting", {})
     affine_params = affine_params or {}
@@ -584,6 +636,10 @@ def report_entry(params: dict, affine_params: dict = None, world=None) -> dict:
         "noise_estimated": affine_params.get("noise_estimated"),
         "volume_native_ml": dict(zip(params.get("classes", []), volumes)),
         "shooting_iterations": shooting.get("iterations"),
+        "shooting": {key: shooting.get(key) for key in (
+            "iterations", "det_min", "det_max", "hotspot_corrections",
+            "step_halvings", "steps_reverted")},
+        "shooting_qa": shooting_qa(params),
         "time_s": (params.get("time_s", {}).get("total") or 0.0)
         + (affine_params.get("time_s", {}).get("total") or 0.0),
     }

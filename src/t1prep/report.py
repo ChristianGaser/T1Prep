@@ -120,7 +120,9 @@ def write_t1prep_report(
         segmentation: What segmented the image when deepmriprep's networks
             did not: ``--unified-seg``'s entry
             (:func:`t1prep.unified_seg.report_entry`).  The report then
-            records it instead of the provenance of the network weights.
+            records it instead of the provenance of the network weights, and
+            its ``shooting_qa`` as the quality measure ``unified_shooting``
+            (1 where the deformation of the priors may have run away).
     """
     code_vars = get_filenames(use_bids, out_name, "", "", "", "")
 
@@ -186,6 +188,19 @@ def write_t1prep_report(
             },
         }
         qualitymeasures = vol_data.get("qualitymeasures", {})
+
+    if segmentation is not None and "shooting_qa" in segmentation:
+        reasons = segmentation["shooting_qa"]
+        qualitymeasures["unified_shooting"] = {
+            "value": int(bool(reasons)),
+            "desc": (
+                "Whether the deformation of the priors of the unified "
+                "segmentation may have run away (1: check the segmentation) "
+                "or shows no sign of it (0; see "
+                "t1prep.unified_seg.shooting_qa)"
+                + (": " + "; ".join(reasons) if reasons else "")
+            ),
+        }
 
     report = {
         "filedata": {
