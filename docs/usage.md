@@ -221,6 +221,21 @@ The networks run on the GPU when there is one (CUDA, else Apple's MPS) and
 on the CPU otherwise; `T1PREP_DEVICE=cpu`, `mps` or `cuda` forces a device
 (`cpu` gives a reference run).
 
+On Apple's MPS, results change without any error or warning while another
+process computes on the GPU. Two T1Prep runs on the same Mac at the same
+time, which `--multi` does by default, were enough: the networks then gave a
+different label map in 8 of the 14 runs we checked. On IXI199 that changed
+GM volume by up to 1.2%, WM by up to 1.1% and TIV by up to 18 ml. T1Prep
+therefore lets one of its processes compute on MPS at a time: every MPS step
+waits for a lock all T1Prep processes share (`/tmp/t1prep-mps.lock`). Parallel
+runs then give the results of a single run. They lose little time, because a
+run holds the lock for about 5 s of its 60-130 s, and the CPU steps keep
+running in parallel. The lock does not cover other programs: while
+another program computes on the GPU (a second PyTorch job, for example),
+results can still differ, and `T1PREP_DEVICE=cpu` keeps T1Prep off the GPU
+altogether. `T1PREP_MPS_LOCK` names another lock file, or `0` switches the
+lock off.
+
 `--nn-backend` selects the framework that runs them (`nn_backend` in the
 defaults file, `nn_backend=` in the Python API, *Network backend* under Expert
 in the launcher `t1prep-gui`). `T1PREP_NN_BACKEND` in the environment overrides the defaults file, and

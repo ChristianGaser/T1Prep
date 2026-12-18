@@ -336,6 +336,14 @@ and `nn_backend` in the defaults file set it, `t1prep-run`/`run_t1prep` pass
 it to `segment.py`; the device follows `T1PREP_DEVICE`. The package
 docstring (`nn/__init__.py`) is the map.
 
+MPS computes wrong results, silently, while another process uses the GPU
+(see `_device.py`). Every step that computes on MPS therefore runs inside
+`_device.gpu_exclusive(device)`, a lock all T1Prep processes share, and
+copies its results back to the CPU before the section ends. The stages and
+the low-level helpers (`_atlas.resample_to`, `warp_atlas`, `get_atlas`,
+`vessels.cat_divergence`) already do. New code that moves tensors to a
+device must do the same.
+
 `src/t1prep/stages/` runs them: `Preprocess` keeps the sequence of
 deepmriprep's pipeline (skull-strip, affine registration, segmentation,
 non-linear registration, atlases) in T1Prep's own code, which imports neither

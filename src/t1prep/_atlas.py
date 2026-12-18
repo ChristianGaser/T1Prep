@@ -14,7 +14,7 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 
-from ._device import interpolate, stage_device
+from ._device import gpu_exclusive, interpolate, stage_device
 from .utils import TEMPLATE_PATH_T1PREP, nifti_to_tensor
 
 
@@ -126,9 +126,13 @@ def warp_atlas(atlas: nib.Nifti1Image, warp_yx: torch.Tensor, device) -> nib.Nif
     """
     atlas = pad_from_to(atlas, _warp_template())
     affine, header = atlas.affine, atlas.header
-    data = nifti_to_tensor(atlas)[None, None].to(device)
-    data = F.grid_sample(data, warp_yx.to(device), mode="nearest", align_corners=True)[0, 0]
-    return nib.Nifti1Image(data.cpu().numpy(), affine, header)
+    with gpu_exclusive(device):
+        data = nifti_to_tensor(atlas)[None, None].to(device)
+        data = F.grid_sample(
+            data, warp_yx.to(device), mode="nearest", align_corners=True
+        )[0, 0]
+        data = data.cpu().numpy()
+    return nib.Nifti1Image(data, affine, header)
 
 
 def resample_to(img, target_affine, target_shape, device="cpu", channel=None,
@@ -181,26 +185,27 @@ def resample_to(img, target_affine, target_shape, device="cpu", channel=None,
     # grid_sample expects normalised coordinates in reversed axis order.
     shape_src = np.asarray(data.shape[:3], dtype=np.float32)
     norm = 2.0 * coords / np.maximum(shape_src - 1.0, 1.0)[:, None] - 1.0
-    grid = torch.as_tensor(
-        norm[::-1].T.reshape(*n_int, 3).copy(), device=device
-    )[None]
+    with gpu_exclusive(device):
+        grid = torch.as_tensor(
+            norm[::-1].T.reshape(*n_int, 3).copy(), device=device
+        )[None]
 
-    src = torch.as_tensor(
-        np.ascontiguousarray(data, dtype=np.float32), device=device
-    )[None, None]
-    out = F.grid_sample(
-        src,
-        grid,
-        mode="nearest" if nearest else "bilinear",
-        align_corners=True,
-        padding_mode="border",
-    )
-    mode = "nearest" if nearest else "trilinear"
-    kwargs = {} if nearest else {"align_corners": False}
-    out = interpolate(
-        out, size=tuple(int(v) for v in target_shape), mode=mode, **kwargs
-    )
-    return out[0, 0].cpu().numpy()
+        src = torch.as_tensor(
+            np.ascontiguousarray(data, dtype=np.float32), device=device
+        )[None, None]
+        out = F.grid_sample(
+            src,
+            grid,
+            mode="nearest" if nearest else "bilinear",
+            align_corners=True,
+            padding_mode="border",
+        )
+        mode = "nearest" if nearest else "trilinear"
+        kwargs = {} if nearest else {"align_corners": False}
+        out = interpolate(
+            out, size=tuple(int(v) for v in target_shape), mode=mode, **kwargs
+        )
+        return out[0, 0].cpu().numpy()
 
 
 def get_atlas(
@@ -262,12 +267,16 @@ def get_atlas(
 
     if warp_yx is not None:
         warp_yx = nib.as_closest_canonical(warp_yx)
-        yx = nifti_to_tensor(warp_yx)[None].to(device)
         shape = tuple(shape_from_to(atlas, warp_yx))
-        scaled_yx = interpolate(
-            yx.permute(0, 4, 1, 2, 3), shape, mode="trilinear", align_corners=False
-        )
-        atlas = warp_atlas(atlas, scaled_yx.permute(0, 2, 3, 4, 1), stage_device())
+        with gpu_exclusive(device):
+            yx = nifti_to_tensor(warp_yx)[None].to(device)
+            scaled_yx = interpolate(
+                yx.permute(0, 4, 1, 2, 3), shape, mode="trilinear", align_corners=False
+            )
+            atlas = warp_atlas(
+                atlas, scaled_yx.permute(0, 2, 3, 4, 1), stage_device()
+            )
+            del yx, scaled_yx
 
     # The affines decide where the atlas goes.  A plain resize onto the
     # target dimensions would assume that both grids cover the same field of
