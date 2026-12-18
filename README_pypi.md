@@ -62,14 +62,14 @@ following commands are available:
 | `CAT_SurfView` | surface viewer |
 | `CAT_VolView` | volume viewer (3 orthogonal slices) |
 | `t1prep-make-apps` | macOS: build .app bundles for the viewers |
-| `t1prep-download-models` | fetch model weights |
+| `t1prep-download-models` | fetch model weights and shooting templates |
 | `t1prep-bbreg` | BOLD reference, head-motion correction and boundary-based BOLD-to-T1w registration for fMRIPrep to reuse |
 | `CAT_PlotHistogram` | histograms of volumes, surfaces or text data |
 | `CAT_PlotBoxplot` | box and violin plots of volumes, surfaces or text data |
 | `CAT_VolDiff`, `CAT_VolSmooth_ui`, `CAT_SurfResampleMulti_ui`, `CAT_SurfParameters_ui`, `CAT_Surf2ROIMulti_ui`, `CAT_GrepJson` | command-line helpers for post-processing and reports |
 | `process_longitudinal.sh`, `realign_longitudinal.sh`, `warp_longitudinal.sh`, `modulate_longitudinal.sh` | experimental longitudinal pipeline |
 
-### Download model weights
+### Download model weights and templates
 
 Model weights are not bundled in the wheel (about 250 MB once downloaded). Download them after installation:
 
@@ -81,6 +81,12 @@ Models are stored in your user cache, in a folder named after the model release
 (`~/Library/Caches/t1prep/models/<release>` on macOS, `~/.cache/t1prep/models/<release>`
 on Linux; `T1PREP_MODEL_DIR` overrides it) and are downloaded
 automatically on first pipeline use if this step is skipped.
+
+The same command fetches the six-class shooting templates
+(`Template_{0..4}_GS.nii.gz`, 44 MB, left out of the wheel) from the GitHub
+release `templates-2026.12` into `templates/<release>` of the same cache
+(`T1PREP_TEMPLATE_DIR` overrides the folder, `T1PREP_TEMPLATE_URL` the download
+location). A machine without internet needs this step beforehand.
 
 ---
 

@@ -73,7 +73,7 @@ python3 -m pip install T1Prep
 That places every command — `T1Prep` (aka `PyCAT`), `t1prep-gui` (aka `T1Prep_gui`), `t1prep-run`,
 `CAT_SurfView`, `CAT_VolView` and the helpers — into the active environment's
 `bin/`. Model
-weights are fetched on the first run (or ahead of time with
+weights and shooting templates are fetched on the first run (or ahead of time with
 `t1prep-download-models`). `pip install "T1Prep[tinygrad]"` (Python 3.11+)
 adds tinygrad as a second backend for the networks; see
 [docs/usage.md](docs/usage.md#neural-networks).
@@ -119,7 +119,7 @@ Installed alongside the pipeline, and usable on their own:
 | `CAT_PlotBoxplot` | Box and violin plots of volumes, surfaces or text data |
 | `CAT_GrepJson` | Print a field of the JSON reports, e.g. the TIV of every subject |
 | `t1prep-bbreg` | BOLD reference and boundary-based BOLD-to-T1w registration for fMRIPrep |
-| `t1prep-download-models`, `t1prep-make-apps` | Fetch the model weights ahead of time; build the macOS apps of the viewers |
+| `t1prep-download-models`, `t1prep-make-apps` | Fetch the model weights and shooting templates ahead of time; build the macOS apps of the viewers |
 
 ```bash
 CAT_SurfView lh.thickness.sub-01     # surface with an overlay
