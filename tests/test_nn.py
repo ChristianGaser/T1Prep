@@ -4,15 +4,19 @@ The weights format, the registries and the backend selection are tested on
 synthetic data.  The central promise -- the torch backend reproduces
 deepmriprep's TorchScript archives bit for bit -- is tested against the
 archives themselves, on small inputs, wherever the archives are on disk (a
-source checkout has them in ``src/t1prep/data/models``).  The tinygrad
-backend is compared with torch where tinygrad is installed.
+source checkout has them in ``src/t1prep/data/models``) and torch can still
+run them (``torch.jit`` is gone since torch 2.16; the conversion itself does
+not need it).  The tinygrad backend is compared with torch where tinygrad is
+installed.
 """
 
 import os
+import pickle
 import stat
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -34,6 +38,9 @@ _ARCHIVES = [
     if d is not None and (d / "segmentation_patch_0_model.pt").is_file()
 ]
 ARCHIVE_DIR = _ARCHIVES[0] if _ARCHIVES else None
+
+#: torch < 2.16 can still run a TorchScript archive, the reference here.
+HAVE_JIT = hasattr(torch.jit, "load")
 
 try:
     import tinygrad  # noqa: F401
@@ -159,20 +166,34 @@ class TestAgainstTheArchives(unittest.TestCase):
     def setUp(self):
         self.dir = _tmpdir(self)
 
-    def _pair(self, name):
-        archive = ARCHIVE_DIR / f"{name}.pt"
+    def _convert(self, name):
         path = self.dir / f"{name}.safetensors"
-        convert.convert_model(archive, path)
-        return torch.jit.load(str(archive), map_location="cpu").eval(), path
+        convert.convert_model(ARCHIVE_DIR / f"{name}.pt", path)
+        return path
+
+    @staticmethod
+    def _script(name):
+        return torch.jit.load(str(ARCHIVE_DIR / f"{name}.pt"), map_location="cpu")
 
     def _input(self, shape):
         return torch.from_numpy(
             np.random.default_rng(1).random(shape, dtype=np.float32)
         )
 
+    @unittest.skipUnless(HAVE_JIT, "this torch cannot run TorchScript archives")
+    def test_every_archive_reads_like_torch_jit(self):
+        for archive in sorted(ARCHIVE_DIR.glob("*.pt")):
+            expected = self._script(archive.stem).state_dict()
+            got = convert.read_torchscript(archive)
+            self.assertEqual(list(got), list(expected), archive.name)
+            for key, value in expected.items():
+                self.assertEqual(got[key].dtype, value.numpy().dtype)
+                np.testing.assert_array_equal(got[key], value.numpy())
+
+    @unittest.skipUnless(HAVE_JIT, "this torch cannot run TorchScript archives")
     def test_torch_backend_is_bit_identical(self):
         for name, shape in self.CASES:
-            archive, path = self._pair(name)
+            archive, path = self._script(name).eval(), self._convert(name)
             x = self._input(shape)
             with torch.no_grad():
                 expected = archive(x)
@@ -180,7 +201,7 @@ class TestAgainstTheArchives(unittest.TestCase):
             self.assertTrue(torch.equal(got, expected), name)
 
     def test_numpy_in_gives_numpy_out(self):
-        _, path = self._pair("segmentation_patch_0_model")
+        path = self._convert("segmentation_patch_0_model")
         x = self._input((1, 2, 32, 32, 32))
         net = nn.Network(path, "torch", "cpu")
         out = net(x.numpy())
@@ -188,9 +209,10 @@ class TestAgainstTheArchives(unittest.TestCase):
         np.testing.assert_array_equal(out, net(x).numpy())
 
     def test_a_state_dict_converts_like_the_archive(self):
-        archive, path = self._pair("segmentation_model")
+        path = self._convert("segmentation_model")
+        state = convert.read_torchscript(ARCHIVE_DIR / "segmentation_model.pt")
         pth = self.dir / "trained.pth"
-        torch.save(archive.state_dict(), pth)
+        torch.save({k: torch.from_numpy(v) for k, v in state.items()}, pth)
         convert.convert_model(pth, self.dir / "trained.safetensors")
         a, meta_a = load_safetensors(path)
         b, meta_b = load_safetensors(self.dir / "trained.safetensors")
@@ -202,7 +224,7 @@ class TestAgainstTheArchives(unittest.TestCase):
     @unittest.skipUnless(HAVE_TINYGRAD, "tinygrad not installed")
     def test_tinygrad_backend_agrees_with_torch(self):
         for name, shape in self.CASES:
-            _, path = self._pair(name)
+            path = self._convert(name)
             x = self._input(shape)
             ref = nn.Network(path, "torch", "cpu")(x)
             got = nn.Network(path, "tinygrad", "cpu")(x)
@@ -223,6 +245,37 @@ class TestConvert(unittest.TestCase):
         tensors, meta = load_safetensors(path)
         self.assertEqual(meta, {"arch": "unet3d", "source": "x.pth"})
         self.assertEqual(set(tensors), {"unet.inp.double_conv.0.weight", "act.factor"})
+
+    def _archive(self, pickled: bytes) -> Path:
+        path = _tmpdir(self) / "m.pt"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("m/data.pkl", pickled)
+            archive.writestr("m/code/__torch__/m.py", "")
+        return path
+
+    def test_a_foreign_global_in_an_archive_is_refused(self):
+        path = self._archive(b"\x80\x02cos\nsystem\nX\x04\x00\x00\x00trueR.")
+        with self.assertRaisesRegex(pickle.UnpicklingError, "os.system"):
+            convert.read_torchscript(path)
+
+    def test_a_module_without_code_is_refused(self):
+        root = b"\x80\x02c__torch__.m\nNet\n)\x81}b."
+        with self.assertRaisesRegex(ValueError, "no TorchScript code"):
+            convert.read_torchscript(self._archive(root))
+
+    def test_a_tensor_may_not_reach_past_its_storage(self):
+        storage = np.zeros(4, np.float32)
+        for offset, size, stride in (
+            (0, (5,), (1,)),
+            (2, (2, 2), (2, 1)),
+            (-1, (1,), (1,)),
+        ):
+            with self.assertRaises(pickle.UnpicklingError):
+                convert._rebuild_tensor(storage, offset, size, stride)
+        np.testing.assert_array_equal(
+            convert._rebuild_tensor(np.arange(6, dtype=np.float32), 1, (2, 2), (1, 2)),
+            [[1, 3], [2, 4]],
+        )
 
     def test_the_command_line_shows_its_synopsis_without_arguments(self):
         with self.assertRaises(SystemExit) as stop, mock.patch("sys.stderr"):

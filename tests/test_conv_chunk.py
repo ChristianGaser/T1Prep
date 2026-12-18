@@ -119,17 +119,23 @@ class TestChunkedConv3d(unittest.TestCase):
         self.assertTrue(torch.equal(expected, got))
 
     def test_intercepts_torchscript_convolution(self):
-        """Traced models emit ``aten::_convolution``, which must also be split.
+        """``aten::_convolution``, TorchScript graphs' spelling, is split too.
 
-        deepmriprep ships the warp model as a TorchScript archive, so missing
-        this op spelling silently disables the optimisation.
+        Called directly: ``torch.jit.trace``, which emitted it, is gone since
+        torch 2.16.
         """
-        conv = torch.nn.Conv3d(2, 3, 3, padding=1)
-        traced = torch.jit.trace(conv, torch.rand(1, 2, 6, 6, 6))
+        w, b = torch.rand(3, 2, 3, 3, 3), torch.rand(3)
+
+        def conv(t):
+            return torch.ops.aten._convolution(
+                t, w, b, [1] * 3, [1] * 3, [1] * 3, False, [0] * 3, 1,
+                False, False, True, True,
+            )
+
         x = torch.rand(1, 2, 9, 8, 7)
-        expected = traced(x)
+        expected = conv(x)
         with chunked_conv3d(budget=1) as mode:
-            got = traced(x)
+            got = conv(x)
         self.assertGreater(mode.chunked_calls, 0, "TorchScript conv was not split")
         self._assert_close(expected, got)
 

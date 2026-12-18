@@ -4,6 +4,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -577,6 +578,15 @@ class TestClusterFinding(unittest.TestCase):
         peaks = [abs(c['peak_value'])
                  for c in find_surface_clusters(self.poly, self.values, 1.0)]
         self.assertEqual(peaks, sorted(peaks, reverse=True))
+
+    def test_the_triangles_are_not_read_through_the_legacy_export(self):
+        """VTK 9.6+ deprecates ``GetPolys().GetData()``, which re-exports into
+        one buffer per call: the triangles taken before ``vertex_areas`` asked
+        again pointed into freed memory (garbage indices on Linux)."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            clusters = find_surface_clusters(self.poly, self.values, 1.0)
+        self.assertEqual(len(clusters), 2)
 
 
 class TestSurfaceAtlases(unittest.TestCase):
