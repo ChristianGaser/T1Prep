@@ -51,7 +51,7 @@ TEMPLATE_RELEASE: str = "templates-2026.12"
 
 #: SHA-256 of every template the release holds.
 TEMPLATE_SHA256: dict = {
-    "Template_0_GS.nii.gz": "a6cd57d98ac0de0f0cd42d6f55a9e3c54224564a51aa6f950a7921bd12c40c96",
+    "Template_0_GS.nii.gz": "5e628536ba875b08057b89b630cbc59d12c40b09dec21c388a7881667cff1e25",
     "Template_1_GS.nii.gz": "9854fa2a02114177ca0c276eab78a99faea5b784466fa07ea830238854f77e81",
     "Template_2_GS.nii.gz": "47d1369905d4afc868f78853d21bb11669d6d0e6b83b9b64e5875df04f133d6b",
     "Template_3_GS.nii.gz": "2ca55887250ef7c11146b45d1ee69293eabed9bd39aaee059ad2725fd07ccac7",
