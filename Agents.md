@@ -325,7 +325,12 @@ When adding atlas files to `src/t1prep/data/`:
 models). Each architecture is written once, against the operation table of a
 backend; the weights are safetensors files, made once from deepmriprep's
 TorchScript archives (`models.prepare_model_files`) and kept in the user
-cache, in a folder named after `models.MODEL_RELEASE`. `T1PREP_NN_BACKEND`
+cache, in a folder named after `models.MODEL_RELEASE`. The archives are read
+without `torch.jit`, which torch 2.16 removed: `convert.read_torchscript`
+unpickles only their weights (a handful of allowed globals) and takes each
+module's parameters from its TorchScript code, giving the same `state_dict`
+as `torch.jit.load` did (`tests/test_nn.py` checks it wherever torch still
+has `torch.jit`). `T1PREP_NN_BACKEND`
 (`torch`, default, or `tinygrad`) selects the backend: `T1Prep --nn-backend`
 and `nn_backend` in the defaults file set it, `t1prep-run`/`run_t1prep` pass
 it to `segment.py`; the device follows `T1PREP_DEVICE`. The package
