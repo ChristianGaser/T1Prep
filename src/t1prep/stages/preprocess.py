@@ -33,7 +33,13 @@ from .._atlas import (
     shape_from_to,
     warp_atlas,
 )
-from .._device import interpolate, release_cache, stage_device
+from .._device import (
+    gpu_exclusive,
+    interpolate,
+    release_cache,
+    resolve_device,
+    stage_device,
+)
 from .._shoot import shoot_register
 from ..utils import bspline_grid_sample, nifti_to_tensor, reoriented_nifti, smart_round
 from .segmentation import BrainSegmentation
@@ -138,11 +144,20 @@ class Preprocess:
             self._brain_segment = BrainSegmentation(self._no_gpu)
         return self._brain_segment
 
+    def _network_device(self) -> torch.device:
+        """Where the networks compute: the accelerator, whichever backend runs them.
+
+        tinygrad keeps the torch operations around the networks on the CPU
+        (the stages' own ``device``), but its networks use the GPU all the same.
+        """
+        return torch.device("cpu") if self._no_gpu else resolve_device()[0]
+
     def run_bet(self, t1):
         """Skull-strip *t1*: ``{"brain", "mask"}`` on its grid."""
-        brain, mask = self.brain_extract(t1)
-        self.brain_extract.release()
-        return {"brain": brain, "mask": mask}
+        with gpu_exclusive(self._network_device()):
+            brain, mask = self.brain_extract(t1)
+            self.brain_extract.release()
+            return {"brain": brain, "mask": mask}
 
     def run_affine_register(self, brain_nifti, mask_nifti):
         """Affine registration of the brain onto the working grid.
@@ -158,52 +173,53 @@ class Preprocess:
             into the input's, the brain and its mask on the working grid, and
             the final cost.
         """
-        align = INTERP_KWARGS["align_corners"]
-        brain = nifti_to_tensor(brain_nifti)[None, None]
-        mask = nifti_to_tensor(mask_nifti)[None, None]
-        brain = torch.nan_to_num(brain, nan=0)
-        max_value = np.quantile(brain[mask.bool()], 0.95)
-        x = torch.cat([(brain / max_value).clip(max=1.0), mask], dim=1)
-        template = nifti_to_tensor(self.affine_template)[None, None]
-        # nifti_to_tensor() left a float32 copy of the template (180 MB) in
-        # its cache; it is never read again
-        self.affine_template.uncache()
-        y = torch.cat([template, (template > 0.0).float()], dim=1)
-        registration = AffineRegistration(
-            **AFFINE_SETTINGS, dissimilarity_function=MSEAndDice(0.5)
-        )
-        registration(x.to(self.device), y.to(self.device), return_moved=False)
-        affine = registration.get_affine().detach()
-        grid = F.affine_grid(affine, [1, 3, *template.shape[-3:]], align_corners=align)
-        mask_large = F.grid_sample(
-            mask.to(self.device), grid, align_corners=align, mode="bilinear"
-        )[0, 0]
-        brain_large = bspline_grid_sample(
-            brain.to(self.device),
-            grid,
-            align_corners=align,
-            prefilter=True,
-            mask_value=0,
-        )[0, 0]
-        release_cache(self.device)
-        template_affine, header = (
-            self.affine_template.affine,
-            self.affine_template.header,
-        )
-        header_fp32 = header.copy()
-        header_fp32.set_data_dtype(np.float32)
-        return {
-            "affine": pd.DataFrame(
-                np.vstack((affine[0].cpu().numpy(), [[0, 0, 0, 1]]))
-            ),
-            "brain_large": reoriented_nifti(
-                brain_large.cpu().numpy(), template_affine, header_fp32
-            ),
-            "mask_large": reoriented_nifti(
-                mask_large.cpu().numpy(), template_affine, header
-            ),
-            "affine_loss": pd.Series([registration._loss]),
-        }
+        with gpu_exclusive(self.device):
+            align = INTERP_KWARGS["align_corners"]
+            brain = nifti_to_tensor(brain_nifti)[None, None]
+            mask = nifti_to_tensor(mask_nifti)[None, None]
+            brain = torch.nan_to_num(brain, nan=0)
+            max_value = np.quantile(brain[mask.bool()], 0.95)
+            x = torch.cat([(brain / max_value).clip(max=1.0), mask], dim=1)
+            template = nifti_to_tensor(self.affine_template)[None, None]
+            # nifti_to_tensor() left a float32 copy of the template (180 MB) in
+            # its cache; it is never read again
+            self.affine_template.uncache()
+            y = torch.cat([template, (template > 0.0).float()], dim=1)
+            registration = AffineRegistration(
+                **AFFINE_SETTINGS, dissimilarity_function=MSEAndDice(0.5)
+            )
+            registration(x.to(self.device), y.to(self.device), return_moved=False)
+            affine = registration.get_affine().detach()
+            grid = F.affine_grid(affine, [1, 3, *template.shape[-3:]], align_corners=align)
+            mask_large = F.grid_sample(
+                mask.to(self.device), grid, align_corners=align, mode="bilinear"
+            )[0, 0]
+            brain_large = bspline_grid_sample(
+                brain.to(self.device),
+                grid,
+                align_corners=align,
+                prefilter=True,
+                mask_value=0,
+            )[0, 0]
+            release_cache(self.device)
+            template_affine, header = (
+                self.affine_template.affine,
+                self.affine_template.header,
+            )
+            header_fp32 = header.copy()
+            header_fp32.set_data_dtype(np.float32)
+            return {
+                "affine": pd.DataFrame(
+                    np.vstack((affine[0].cpu().numpy(), [[0, 0, 0, 1]]))
+                ),
+                "brain_large": reoriented_nifti(
+                    brain_large.cpu().numpy(), template_affine, header_fp32
+                ),
+                "mask_large": reoriented_nifti(
+                    mask_large.cpu().numpy(), template_affine, header
+                ),
+                "affine_loss": pd.Series([registration._loss]),
+            }
 
     def run_segment_brain(self, brain_large, mask_large):
         """The label map ``p0`` on the working grid: ``{"p0_large"}``.
@@ -213,18 +229,19 @@ class Preprocess:
         map later by linear interpolation, which avoids the negative overshoot
         spline sampling produces on a label image.
         """
-        brain = nifti_to_tensor(brain_large)
-        mask = nifti_to_tensor(mask_large)
-        p0_large = self.brain_segment(brain[None, None].to(self.device))[0, 0]
-        self.brain_segment.release()
-        p0_large[mask == 0.0] = 0.0
-        return {
-            "p0_large": reoriented_nifti(
-                p0_large.cpu().numpy(),
-                self.affine_template.affine,
-                self.affine_template.header,
-            )
-        }
+        with gpu_exclusive(self._network_device()):
+            brain = nifti_to_tensor(brain_large)
+            mask = nifti_to_tensor(mask_large)
+            p0_large = self.brain_segment(brain[None, None].to(self.device))[0, 0]
+            self.brain_segment.release()
+            p0_large[mask == 0.0] = 0.0
+            return {
+                "p0_large": reoriented_nifti(
+                    p0_large.cpu().numpy(),
+                    self.affine_template.affine,
+                    self.affine_template.header,
+                )
+            }
 
     def run_warp_register(self, p1_affine, p2_affine, wj_affine, **options):
         """Non-linear registration by geodesic shooting, not deepmriprep's network.
@@ -246,63 +263,64 @@ class Preprocess:
         name in T1Prep's template folder or the absolute path of a NIfTI with
         its region table beside it.
         """
-        align = INTERP_KWARGS["align_corners"]
-        voxel_vol = np.prod(p1_large.affine[np.diag_indices(3)])
-        p_large = [
-            nifti_to_tensor(p).to(self.device) for p in (p1_large, p2_large, p3_large)
-        ]
-        inv_affine = torch.linalg.inv(
-            torch.from_numpy(affine.values).float().to(self.device)
-        )
-        native_grid = F.affine_grid(
-            inv_affine[None, :3], [1, 3, *t1.shape[:3]], align_corners=align
-        )
-        warp_yx = nib.as_closest_canonical(warp_yx)
-        yx = nifti_to_tensor(warp_yx)[None].to(self.device)
-        # one deformation per atlas resolution, shared by the atlases at it
-        warps, out = {}, {}
-        names = [
-            a.rsplit("_", 1)[0] if a.endswith(("_affine", "_volumes")) else a
-            for a in atlas_list
-        ]
-        for name in dict.fromkeys(names):
-            atlas_path, csv_path = resolve_atlas(name)
-            atlas = nib.as_closest_canonical(nib.load(atlas_path))
-            template_ids = np.unique(np.asarray(atlas.dataobj)).astype(np.int64)
-            header = atlas.header
-            shape = tuple(shape_from_to(atlas, warp_yx))
-            if shape not in warps:
-                scaled = interpolate(
-                    yx.permute(0, 4, 1, 2, 3),
-                    shape,
-                    mode="trilinear",
-                    align_corners=False,
-                )
-                warps[shape] = scaled.permute(0, 2, 3, 4, 1)
-            atlas = warp_atlas(atlas, warps[shape], self.device)
-            if f"{name}_affine" in atlas_list:
-                out[f"{name}_affine"] = atlas
-            atlas_tensor = nifti_to_tensor(atlas).to(self.device)
-            if f"{name}_volumes" in atlas_list:
-                # one row per label of the atlas, named from its table
-                rois = roi_table(csv_path, template_ids)
-                volumes = voxel_vol * roi_tissue_volumes(
-                    atlas_tensor, *p_large, rois["ROIid"]
-                )
-                volumes *= wj_affine[0] / 1000
-                volumes = np.vectorize(smart_round)(volumes)
-                volumes = pd.DataFrame(
-                    volumes, columns=["gmv_cm3", "wmv_cm3", "csfv_cm3", "region_cm3"]
-                )
-                out[f"{name}_volumes"] = pd.concat([rois, volumes], axis=1)
-            if name in atlas_list:
-                native = F.grid_sample(
-                    atlas_tensor[None, None],
-                    native_grid,
-                    mode="nearest",
-                    align_corners=align,
-                )
-                out[name] = reoriented_nifti(
-                    native[0, 0].cpu().numpy(), t1.affine, header
-                )
-        return out
+        with gpu_exclusive(self.device):
+            align = INTERP_KWARGS["align_corners"]
+            voxel_vol = np.prod(p1_large.affine[np.diag_indices(3)])
+            p_large = [
+                nifti_to_tensor(p).to(self.device) for p in (p1_large, p2_large, p3_large)
+            ]
+            inv_affine = torch.linalg.inv(
+                torch.from_numpy(affine.values).float().to(self.device)
+            )
+            native_grid = F.affine_grid(
+                inv_affine[None, :3], [1, 3, *t1.shape[:3]], align_corners=align
+            )
+            warp_yx = nib.as_closest_canonical(warp_yx)
+            yx = nifti_to_tensor(warp_yx)[None].to(self.device)
+            # one deformation per atlas resolution, shared by the atlases at it
+            warps, out = {}, {}
+            names = [
+                a.rsplit("_", 1)[0] if a.endswith(("_affine", "_volumes")) else a
+                for a in atlas_list
+            ]
+            for name in dict.fromkeys(names):
+                atlas_path, csv_path = resolve_atlas(name)
+                atlas = nib.as_closest_canonical(nib.load(atlas_path))
+                template_ids = np.unique(np.asarray(atlas.dataobj)).astype(np.int64)
+                header = atlas.header
+                shape = tuple(shape_from_to(atlas, warp_yx))
+                if shape not in warps:
+                    scaled = interpolate(
+                        yx.permute(0, 4, 1, 2, 3),
+                        shape,
+                        mode="trilinear",
+                        align_corners=False,
+                    )
+                    warps[shape] = scaled.permute(0, 2, 3, 4, 1)
+                atlas = warp_atlas(atlas, warps[shape], self.device)
+                if f"{name}_affine" in atlas_list:
+                    out[f"{name}_affine"] = atlas
+                atlas_tensor = nifti_to_tensor(atlas).to(self.device)
+                if f"{name}_volumes" in atlas_list:
+                    # one row per label of the atlas, named from its table
+                    rois = roi_table(csv_path, template_ids)
+                    volumes = voxel_vol * roi_tissue_volumes(
+                        atlas_tensor, *p_large, rois["ROIid"]
+                    )
+                    volumes *= wj_affine[0] / 1000
+                    volumes = np.vectorize(smart_round)(volumes)
+                    volumes = pd.DataFrame(
+                        volumes, columns=["gmv_cm3", "wmv_cm3", "csfv_cm3", "region_cm3"]
+                    )
+                    out[f"{name}_volumes"] = pd.concat([rois, volumes], axis=1)
+                if name in atlas_list:
+                    native = F.grid_sample(
+                        atlas_tensor[None, None],
+                        native_grid,
+                        mode="nearest",
+                        align_corners=align,
+                    )
+                    out[name] = reoriented_nifti(
+                        native[0, 0].cpu().numpy(), t1.affine, header
+                    )
+            return out

@@ -96,7 +96,7 @@ from scipy.ndimage import (
 )
 
 from .utils import box_close, box_dilate, box_erode
-from ._device import interpolate
+from ._device import gpu_exclusive, interpolate
 from ._atlas import (
     get_regions_mask,
     resample_to,
@@ -545,7 +545,8 @@ def cat_divergence(vol, vx, res=WORK_RES, floor=1.0 / 3.0, device="cpu"):
     shape_r = _reduced_shape(shape0, vx, res)
     vx_r = shape0 * vx / shape_r
 
-    reduced = _resize(_as_tensor(vol, device), shape_r)[0, 0].cpu().numpy()
+    with gpu_exclusive(device):
+        reduced = _resize(_as_tensor(vol, device), shape_r)[0, 0].cpu().numpy()
     if floor is not None:
         reduced = np.maximum(floor, reduced)
 
@@ -553,7 +554,8 @@ def cat_divergence(vol, vx, res=WORK_RES, floor=1.0 / 3.0, device="cpu"):
     div = sum(
         np.gradient(grad[i] / vx_r[i], axis=i) for i in range(3)
     ).astype(np.float32)
-    return _resize(_as_tensor(div, device), shape0)[0, 0].cpu().numpy()
+    with gpu_exclusive(device):
+        return _resize(_as_tensor(div, device), shape0)[0, 0].cpu().numpy()
 
 
 # ---------------------------------------------------------------------------
