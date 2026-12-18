@@ -34,8 +34,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Install T1Prep from PyPI.  The weights are fetched and converted further
-# down, at build time, into T1PREP_MODEL_DIR, so the image needs no network on
-# first run and any uid can read them — see t1prep.nn.models._resolve_model_dir().
+# down, at build time, into T1PREP_MODEL_DIR, and the shooting templates into
+# T1PREP_TEMPLATE_DIR, so the image needs no network on first run and any uid
+# can read them — see t1prep.nn.models._resolve_model_dir() and
+# t1prep.templates._resolve_template_dir().
 RUN set -eux; \
     if [ -n "${T1PREP_VERSION}" ]; then \
         pip install --no-cache-dir "T1Prep==${T1PREP_VERSION}"; \
@@ -54,6 +56,7 @@ RUN useradd -m -u 1000 -s /bin/bash t1prep \
  && chown -R t1prep:t1prep /data \
  && chmod 755 /home/t1prep
 ENV T1PREP_MODEL_DIR=/opt/t1prep/models
+ENV T1PREP_TEMPLATE_DIR=/opt/t1prep/templates
 RUN t1prep-download-models \
  && chmod -R a+rX /opt/t1prep
 USER t1prep
@@ -73,8 +76,9 @@ VOLUME ["/data"]
 #   docker run --rm -it --entrypoint python t1prep
 #
 #   # an image built without the t1prep-download-models step: keep the
-#   # weights in a volume so they are fetched only once
+#   # weights and templates in volumes so they are fetched only once
 #   docker run --rm -v t1prep-models:/opt/t1prep/models \
+#       -v t1prep-templates:/opt/t1prep/templates \
 #       --entrypoint t1prep-download-models t1prep
 ENTRYPOINT ["python", "-m", "t1prep.t1prep"]
 CMD ["--help"]

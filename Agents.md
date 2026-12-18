@@ -22,6 +22,10 @@ T1Prep/
 │       ├── unified_seg.py          # --unified-seg: cat_surf.vol_unified_seg in place of
 │       │                           # skull-strip, affine and segmentation networks;
 │       │                           # public, with apply_LAS (README_python.md)
+│       ├── templates.py            # Six-class shooting templates, left out of the wheel:
+│       │                           # checked download into the user cache at first use
+│       ├── _download.py            # Cache folder, lock, download with progress (shared
+│       │                           # with nn/models.py)
 │       ├── _atlas.py               # Template lookup, atlas resampling, region masks
 │       ├── _intensity.py           # Bias-field fits, global intensity norm, LAS
 │       ├── _lesions.py             # WMH detection and tissue-map correction
@@ -46,7 +50,7 @@ T1Prep/
 │       │   ├── architectures/      # Registry; unet3d (deepmriprep), linknet3d (deepbet)
 │       │   ├── network.py          # Network = architecture + weights + backend
 │       │   ├── models.py           # The shipped networks: files, download, conversion
-│       │   │                       # (t1prep-download-models)
+│       │   │                       # (t1prep-download-models, with templates.py)
 │       │   └── convert.py          # TorchScript/state_dict -> safetensors (+ CLI)
 │       ├── stages/                 # T1Prep's port of deepmriprep's stage sequence
 │       │   ├── preprocess.py       # Preprocess: skull-strip, affine, segmentation,
