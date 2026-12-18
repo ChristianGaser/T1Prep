@@ -2,7 +2,7 @@
 
 T1Prep runs deepbet's LinkNet3d (skull-stripping) and deepmriprep's Unet3d
 (segmentation).  Upstream ships them as TorchScript archives, which only torch
-can run and which torch is retiring.  This package holds the architectures
+could run and torch 2.16 no longer loads.  This package holds the architectures
 itself, keeps the weights in a framework-neutral format, and lets any backend
 run them.  The layers, from the bottom up:
 

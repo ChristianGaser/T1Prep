@@ -659,6 +659,24 @@ def default_overlay_range(values, threshold: float = 0.0,
     return (low, high)
 
 
+def _triangles(poly) -> "np.ndarray":
+    """The triangles of *poly*, as an (n, 3) index array of its own.
+
+    Read from the cell array's connectivity, not from ``GetPolys().GetData()``:
+    since VTK 9.6 that call exports the legacy layout into one internal buffer
+    each time, so a view taken earlier points into freed memory once anything
+    asks again (garbage vertex indices, seen on Linux).
+
+    Raises:
+        ValueError: when the surface holds anything but triangles.
+    """
+    cells = poly.GetPolys()
+    offsets = vtk_to_numpy(cells.GetOffsetsArray())
+    if np.any(np.diff(offsets) != 3):
+        raise ValueError("the surface is not made of triangles")
+    return vtk_to_numpy(cells.GetConnectivityArray()).astype(np.int64).reshape(-1, 3)
+
+
 def atlas_border_lines(poly, labels) -> vtkPolyData:
     """The boundaries between atlas regions, as line segments on the surface.
 
@@ -683,10 +701,9 @@ def atlas_border_lines(poly, labels) -> vtkPolyData:
     if poly is None or labels is None or poly.GetNumberOfPoints() != len(labels):
         return border
     coordinates = vtk_to_numpy(poly.GetPoints().GetData()).astype(float)
-    faces = vtk_to_numpy(poly.GetPolys().GetData())
-    if faces.size == 0:
+    triangles = _triangles(poly)
+    if triangles.size == 0:
         return border
-    triangles = faces.reshape(-1, 4)[:, 1:]
     labels = np.asarray(labels)
     corners = labels[triangles]
 
@@ -820,12 +837,10 @@ def vertex_areas(poly) -> "np.ndarray":
     vertices of unequal size, and a count means nothing across resolutions.
     """
     points = vtk_to_numpy(poly.GetPoints().GetData()).astype(float)
-    polys = vtk_to_numpy(poly.GetPolys().GetData())
+    triangles = _triangles(poly)
     areas = np.zeros(len(points), dtype=float)
-    if polys.size == 0:
+    if triangles.size == 0:
         return areas
-    # vtkCellArray stores (n, i0, i1, …) per cell; the meshes here are triangles
-    triangles = polys.reshape(-1, 4)[:, 1:]
     a, b, c = (points[triangles[:, 0]], points[triangles[:, 1]],
                points[triangles[:, 2]])
     face = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
@@ -853,10 +868,9 @@ def find_surface_clusters(poly, values, threshold: float,
         number of vertices, ordered by descending peak.
     """
     values = np.asarray(values, dtype=float)
-    polys = vtk_to_numpy(poly.GetPolys().GetData())
-    if polys.size == 0 or values.size == 0:
+    triangles = _triangles(poly)
+    if triangles.size == 0 or values.size == 0:
         return []
-    triangles = polys.reshape(-1, 4)[:, 1:]
     areas = vertex_areas(poly)
 
     above = np.abs(values) > float(threshold)
