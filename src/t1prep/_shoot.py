@@ -1,7 +1,8 @@
 """Non-linear registration to MNI152NLin2009cAsym by geodesic shooting.
 
 T1Prep's affine-registered GM and WM maps on the 1.5 mm template grid are
-registered onto CAT12's shooting templates (``Template_0..4_GS``) by
+registered onto the GM and WM of the shooting templates (``Template_0..4_GS``:
+CAT12's, with CSF, bone, soft tissue and air added for ``--unified-seg``) by
 ``cat_surf.vol_shoot``, CAT-Surface's C port of CAT26's optimised geodesic
 shooting (``run_Shooting`` in ``cat_main_registration.m``, on SPM's shooting
 primitives).  It replaces deepmriprep's warp network, which imitated CAT12's
@@ -29,7 +30,10 @@ from scipy.ndimage import distance_transform_edt
 from ._atlas import resolve_template_file
 from .utils import reoriented_nifti
 
-#: CAT12's shooting templates for MNI152NLin2009cAsym, coarse to fine.
+#: The shooting templates for MNI152NLin2009cAsym, coarse to fine.  Their
+#: first two volumes are CAT12's GM and WM, unchanged; the registration reads
+#: only those (the background is 1 - GM - WM, as in CAT12).  The other four,
+#: CSF, bone, soft tissue and air, are the priors of ``--unified-seg``.
 SHOOT_TEMPLATES = tuple(f"Template_{k}_GS" for k in range(5))
 
 #: T1Prep's default, CAT12's own setting: ``regstr`` 0.5 (on to the next
@@ -47,14 +51,16 @@ SHOOT_SETTINGS_FMRIPREP = {"regstr": 1.0, "reg_scale": 0.5}
 
 
 def shooting_templates():
-    """Load CAT12's shooting templates.
+    """Load the GM and WM of the shooting templates.
 
     Returns:
-        The five templates as float32 arrays (X, Y, Z, K) in their stored
-        orientation, coarse to fine, and their voxel-to-world matrix.
+        The five templates as float32 arrays (X, Y, Z, 2) -- GM and WM -- in
+        their stored orientation, coarse to fine, and their voxel-to-world
+        matrix.
     """
     images = [nib.load(resolve_template_file(name, ".nii.gz")) for name in SHOOT_TEMPLATES]
-    return [img.get_fdata(dtype=np.float32) for img in images], images[0].affine
+    templates = [np.ascontiguousarray(img.get_fdata(dtype=np.float32)[..., :2]) for img in images]
+    return templates, images[0].affine
 
 
 def _canonical(array, affine):

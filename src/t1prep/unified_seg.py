@@ -87,10 +87,20 @@ from scipy import ndimage
 from ._atlas import resolve_template_file
 from .utils import bspline_grid_sample, reoriented_nifti
 
-#: The six-class shooting templates the priors come from, coarse to fine.
-#: They share the grid of CAT12's ``Template_*_GS`` (1.5 mm,
-#: MNI152NLin2009cAsym) and hold GM, WM, CSF, bone, soft tissue and air.
-UNIFIED_TEMPLATES = tuple(f"Template_{k}_GS_6class" for k in range(5))
+#: The shooting templates the priors come from, coarse to fine: the series
+#: the default registration shoots onto (:data:`t1prep._shoot.SHOOT_TEMPLATES`,
+#: 1.5 mm, MNI152NLin2009cAsym), with six classes -- GM, WM, CSF, bone, soft
+#: tissue and air.  The registration reads only GM and WM.
+UNIFIED_TEMPLATES = tuple(f"Template_{k}_GS" for k in range(5))
+
+#: Number of classes a template of :data:`UNIFIED_TEMPLATES` must hold.
+N_CLASSES = 6
+
+#: Lower bound of every prior, SPM's ``tiny``.  The templates keep GM and WM
+#: as CAT12's shooting templates hold them, zeros included, and leave the
+#: other classes zero where GM and WM fill a voxel; the library only adds
+#: 1e-9 before the logarithm, so a zero would forbid the class there.
+TEMPLATE_FLOOR = 1e-4
 
 #: T1Prep's setting of the segmentation (the second pass).  Every option
 #: whose default cat-surf has changed, or may change, is named here: T1Prep's
@@ -196,37 +206,43 @@ def check_available(template_dir=None) -> None:
         )
     for name in UNIFIED_TEMPLATES:
         try:
-            _template_file(name, template_dir)
+            path = _template_file(name, template_dir)
         except FileNotFoundError:
-            if template_dir is not None:
-                raise RuntimeError(
-                    f"The unified segmentation needs the six-class shooting templates, "
-                    f"but {name}.nii.gz is not in {template_dir}."
-                ) from None
+            where = template_dir if template_dir is not None else "T1Prep's template folder"
             raise RuntimeError(
-                f"--unified-seg needs the six-class shooting templates, but {name}.nii.gz "
-                "is not in T1Prep's template folder.  They are not part of the "
-                "PyPI package yet; run T1Prep from a source checkout."
+                f"The unified segmentation needs the six-class shooting templates, "
+                f"but {name}.nii.gz is not in {where}."
             ) from None
+        shape = nib.load(path).shape
+        if len(shape) != 4 or shape[3] != N_CLASSES:
+            # CAT12's own Template_*_GS hold GM, WM and the background
+            raise RuntimeError(
+                f"The unified segmentation needs shooting templates with {N_CLASSES} classes "
+                f"(GM, WM, CSF, bone, soft tissue, air), but {path} has "
+                f"{shape[3] if len(shape) == 4 else 1}."
+            )
 
 
 def unified_templates(template_dir=None):
     """Load the six-class shooting templates.
 
     Args:
-        template_dir: Folder with ``Template_{0..4}_GS_6class.nii.gz``;
-            default: T1Prep's template folder.
+        template_dir: Folder with ``Template_{0..4}_GS.nii.gz`` of six
+            classes; default: T1Prep's template folder.
 
     Returns:
         The five templates as float32 arrays (X, Y, Z, 6) in their stored
-        orientation, coarse to fine, and their voxel-to-world matrix.  The
-        classes of every voxel are renormalised to sum to one, which the
-        rounding of the stored values may have upset by a few 1e-5.
+        orientation, coarse to fine, and their voxel-to-world matrix.  Every
+        class is raised to :data:`TEMPLATE_FLOOR` and the classes of every
+        voxel renormalised to sum to one.
     """
     images = [nib.load(_template_file(name, template_dir)) for name in UNIFIED_TEMPLATES]
     templates = []
     for img in images:
         tpl = img.get_fdata(dtype=np.float32)
+        if tpl.ndim != 4 or tpl.shape[3] != N_CLASSES:
+            raise ValueError(f"{img.get_filename()}: expected {N_CLASSES} classes, got shape {tpl.shape}")
+        np.maximum(tpl, np.float32(TEMPLATE_FLOOR), out=tpl)
         tpl /= tpl.sum(axis=-1, keepdims=True)
         templates.append(tpl)
     return templates, images[0].affine

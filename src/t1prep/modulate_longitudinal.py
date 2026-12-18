@@ -256,15 +256,17 @@ def _template_affine() -> Optional[np.ndarray]:
 
     Returns:
         The 4x4 affine, or ``None`` when the template cannot be located, in
-        which case the caller keeps the ``y_`` grid.
+        which case the caller keeps the ``y_`` grid.  A template that has to
+        be downloaded and cannot be raises instead: the outputs would be
+        stored mirrored to every other volume in the folder.
     """
-    try:
-        from .utils import TEMPLATE_PATH_T1PREP
+    from ._atlas import resolve_template_file
 
-        path = os.path.join(str(TEMPLATE_PATH_T1PREP), "Template_4_GS.nii.gz")
-        return np.asarray(nib.load(path).affine, dtype=np.float64)
-    except Exception:
+    try:
+        path = resolve_template_file("Template_4_GS", ".nii.gz")
+    except FileNotFoundError:
         return None
+    return np.asarray(nib.load(path).affine, dtype=np.float64)
 
 
 def _reorient(volumes: List[np.ndarray], affine: np.ndarray, target: np.ndarray):

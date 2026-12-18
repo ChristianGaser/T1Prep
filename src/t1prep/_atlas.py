@@ -23,7 +23,10 @@ def resolve_template_file(name: str, ext: str) -> str:
 
     Performs an exact lookup first and falls back to a case-insensitive scan
     of the directory so that callers using different capitalisation (e.g.
-    ``"ibsr"`` vs the on-disk ``"IBSR"``) still resolve correctly.
+    ``"ibsr"`` vs the on-disk ``"IBSR"``) still resolve correctly.  The
+    shooting templates, which the wheel leaves out, come from
+    :mod:`t1prep.templates` when the directory lacks them: downloaded at
+    the first request.
 
     Parameters
     ----------
@@ -42,6 +45,8 @@ def resolve_template_file(name: str, ext: str) -> str:
     ------
     FileNotFoundError
         If no matching file is found in the template directory.
+    RuntimeError
+        If a shooting template had to be downloaded and could not be.
     """
     # Fast exact path
     candidate = os.path.join(TEMPLATE_PATH_T1PREP, f"{name}{ext}")
@@ -53,6 +58,11 @@ def resolve_template_file(name: str, ext: str) -> str:
     for fname in os.listdir(TEMPLATE_PATH_T1PREP):
         if fname.lower() == target:
             return os.path.join(TEMPLATE_PATH_T1PREP, fname)
+
+    from . import templates
+
+    if templates.is_downloaded_template(f"{name}{ext}"):
+        return str(templates.template_file(f"{name}{ext}"))
 
     raise FileNotFoundError(
         f"Template file '{name}{ext}' not found in {TEMPLATE_PATH_T1PREP}"
