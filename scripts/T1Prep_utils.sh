@@ -601,7 +601,7 @@ _LOGO_CAT_PIXELS=(
 # A global instead of $(...), which would fork once per pixel.
 _logo_pixel_color() {
     case "$1" in
-        o)   _logo_px=248 ;;   # outline, light grey: visible on dark and light
+        o)   _logo_px= ;;      # outline, opaque
         h)   _logo_px=238 ;;   # fur, rim light
         '#') _logo_px=235 ;;   # fur
         k)   _logo_px=233 ;;   # fur, shade and the lines between the legs
