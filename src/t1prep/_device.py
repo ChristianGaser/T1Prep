@@ -128,7 +128,7 @@ def _acquire_mps_lock():
     try:
         # Read-only is enough for flock, and it also opens a lock file that
         # another user's run created: the GPU is shared across users.
-        fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o666)
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666)
     except OSError as exc:
         if not _mps_warned:
             _mps_warned = True
