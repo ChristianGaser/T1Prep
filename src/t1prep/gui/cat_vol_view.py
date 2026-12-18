@@ -37,6 +37,13 @@ Display intensities are scaled to the 3rd--97th percentile range by default and
 can be set by dragging the two handles over the intensity histogram in the
 control panel.
 
+A 4D image (a time series, the classes of a tissue template, a deformation
+field) is read with all its volumes and shown one at a time: a box in the
+status bar and the ``,``/``.`` keys switch between them, under one display
+window chosen for all.  ``file.nii,2`` names a volume as in SPM, for the image,
+the overlay and the contours.  A file that is missing or unreadable is named
+with the reason (:class:`ImageReadError`) instead of VTK's error dump.
+
 The right-click menu holds the display settings — zoom, atlas, overlay,
 contours, raw voxels, crosshair, direction letters, information panel — and
 they apply to every open volume.  It also saves a screenshot and opens a
@@ -66,8 +73,9 @@ Usage (CLI):
     python src/t1prep/gui/cat_vol_view.py <image> [surf1] [surf2] [surf3]
 
 Notes:
-- Tries to use vtkNIFTIImageReader for NIfTI, vtkMINCImageReader for MINC,
-  and vtkImageReader2Factory otherwise.
+- Tries to use vtkNIFTIImageReader for NIfTI (also .hdr/.img pairs and
+  Analyze 7.5), vtkMINCImageReader for MINC, and vtkImageReader2Factory
+  otherwise.
 - Surfaces: supports .gii, .vtp, .vtk, .obj, .stl via appropriate VTK readers.
 - The viewer works in the millimetre space of the NIfTI sform/qform, so images
   and surfaces line up without adjustment and each pane shows the anatomical
@@ -94,10 +102,13 @@ from typing import List, Optional, Sequence, Tuple
 from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray, vtkPlane
 from vtkmodules.vtkCommonCore import (
     VTK_FLOAT,
+    VTK_STRING,
+    vtkCommand,
     vtkLookupTable,
     vtkPoints,
     vtkVariant,
 )
+from vtkmodules.util.misc import calldata_type
 from vtkmodules.vtkCommonMath import vtkMatrix3x3, vtkMatrix4x4
 from vtkmodules.vtkCommonTransforms import vtkTransform
 from vtkmodules.vtkFiltersGeneral import vtkTransformPolyDataFilter
@@ -166,6 +177,7 @@ import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleImage
 from vtkmodules.vtkFiltersSources import vtkLineSource
 from vtkmodules.vtkImagingCore import (
+    vtkImageExtractComponents,
     vtkImageMapToColors,
     vtkImageReslice,
     vtkImageShiftScale,
@@ -236,9 +248,198 @@ from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 SURFACE_SUFFIXES = ('.gii', '.vtk', '.vtp', '.obj', '.stl', '.ply')
 
 
+class ImageReadError(ValueError, RuntimeError):
+    """A file the viewer cannot show, with the reason in plain words.
+
+    Raised instead of letting VTK print its error dump and fail later on an
+    empty image: a missing file, a folder, a damaged header and a volume
+    number the file does not have all end here.  It is a ValueError for the
+    callers of :meth:`CatImageViewer.set_overlay` and
+    :meth:`CatImageViewer.add_contour` and a RuntimeError for those of
+    :meth:`CatImageViewer.load_image`, which is what each documented before.
+    """
+
+
+#: ``T1.nii,2``: SPM's way of naming one volume of a 4D file
+_VOLUME_NUMBER = re.compile(r"^(.+),([0-9]+)$")
+
+
+def split_volume_suffix(path: str) -> Tuple[str, Optional[int]]:
+    """Split SPM's volume number off a file name: ``T1.nii,2`` -> ``T1.nii``, 1.
+
+    The number in the name counts from one, as in SPM; the index returned
+    counts from zero (``,0`` gives -1, which the reader refuses with a reason).
+    A path that exists as written is left alone, so a file whose name really
+    ends in a comma and digits still opens.
+
+    Returns:
+        The file name and the volume index, or None when no volume is named.
+    """
+    text = str(path)
+    match = _VOLUME_NUMBER.match(text)
+    if match is None or os.path.exists(text):
+        return text, None
+    return match.group(1), int(match.group(2)) - 1
+
+
+def _similar_files(path: str) -> List[str]:
+    """Files next to *path* whose names differ from it only in the suffix.
+
+    A doubled or missing suffix (``T1.nii.gz.nii``, ``T1.nii`` for
+    ``T1.nii.gz``) is the usual reason a file "does not exist" -- tab
+    completion and copied names produce both.
+    """
+    folder, name = os.path.split(str(path))
+    suffixes = sorted(set(VOLUME_SUFFIXES) | {".gz"}, key=len, reverse=True)
+    stem = name
+    stripped = True
+    while stripped:
+        stripped = False
+        for suffix in suffixes:
+            if stem.lower().endswith(suffix) and len(stem) > len(suffix):
+                stem = stem[:-len(suffix)]
+                stripped = True
+                break
+    if stem == name:
+        return []
+    found = []
+    for suffix in VOLUME_SUFFIXES:
+        candidate = stem + suffix
+        if candidate != name and os.path.isfile(os.path.join(folder or ".", candidate)):
+            found.append(candidate)
+    return found
+
+
+def file_problem(path: str) -> Optional[str]:
+    """Why *path* cannot be opened, in words, or None when it looks readable.
+
+    Only what the file system can tell -- existence, folder, permission, size;
+    whether the content is an image is VTK's to say (see :func:`_read_image`).
+    Asking first is what gives a typo a sentence instead of VTK's error dump.
+    """
+    path = str(path)
+    if not os.path.exists(path):
+        similar = _similar_files(path)
+        hint = f" Did you mean {' or '.join(similar)}?" if similar else ""
+        return f"the file does not exist.{hint}"
+    if os.path.isdir(path):
+        return "it is a folder, not an image file"
+    if not os.access(path, os.R_OK):
+        return "no permission to read it"
+    if os.path.getsize(path) == 0:
+        return "the file is empty"
+    return None
+
+
+def _vtk_error_text(message: str) -> str:
+    """The sentence of a VTK error message, without file, line and address."""
+    lines = [line.strip() for line in str(message).splitlines() if line.strip()]
+    for line in lines:
+        match = re.match(r"^\w+ \(0x[0-9a-fA-F]+\): (.+)$", line)
+        if match:
+            return match.group(1)
+    return lines[-1] if lines else ""
+
+
+def _read_image(path: str):
+    """Read *path* with all its volumes: the reader and the image.
+
+    The file system is asked first (:func:`file_problem`).  VTK's own
+    complaints are then caught on the reader and on its executive instead of
+    being printed, and the reader's becomes the reason given.  A NIfTI time
+    series -- or vector, like a deformation field -- arrives with one scalar
+    component per volume; :func:`_volume_of` takes one out.
+
+    Raises:
+        ImageReadError: when the file cannot be read.
+    """
+    path = str(path)
+    problem = file_problem(path)
+    if problem:
+        raise ImageReadError(f"Cannot open {path}: {problem}")
+    try:
+        reader = _guess_image_reader(path)
+    except RuntimeError as exc:
+        raise ImageReadError(f"Cannot open {path}: {exc}") from None
+    if isinstance(reader, vtkNIFTIImageReader):
+        # Every volume, not only the first one VTK delivers by default
+        reader.TimeAsVectorOn()
+
+    messages: List[str] = []
+
+    @calldata_type(VTK_STRING)
+    def _collect(_caller, _event, message):
+        messages.append(_vtk_error_text(message))
+
+    watched = [reader, reader.GetExecutive()]
+    tags = [(obj, obj.AddObserver(vtkCommand.ErrorEvent, _collect)) for obj in watched]
+    try:
+        reader.Update()
+    finally:
+        for obj, tag in tags:
+            obj.RemoveObserver(tag)
+    image = reader.GetOutput()
+    dims = image.GetDimensions() if image is not None else (0, 0, 0)
+    if messages or min(dims) < 1:
+        reason = messages[0] if messages else "it holds no image data"
+        raise ImageReadError(f"Cannot read {path}: {reason}")
+    return reader, image
+
+
+def _volume_count(image) -> int:
+    """How many volumes an image from :func:`_read_image` holds."""
+    return max(1, int(image.GetNumberOfScalarComponents()))
+
+
+def _volume_of(image, index: int):
+    """Volume *index* (from zero) of an image; the image itself if it has one."""
+    if _volume_count(image) == 1:
+        return image
+    extract = vtkImageExtractComponents()
+    extract.SetInputData(image)
+    extract.SetComponents(int(index))
+    extract.Update()
+    return extract.GetOutput()
+
+
+def _check_volume_index(path: str, index: int, count: int):
+    """Refuse a volume number *path* does not have, saying which it has."""
+    if not 0 <= index < count:
+        which = "1" if count == 1 else f"1 to {count}"
+        raise ImageReadError(
+            f"Cannot open {path},{index + 1}: the file has {count} "
+            f"volume{'s' if count > 1 else ''} (numbered {which})")
+
+
+def _read_volume(path: str):
+    """One volume of *path*: the reader, the image, its index and the count.
+
+    *path* may name the volume SPM's way (``T1.nii,2``); the first one is
+    taken otherwise.  The image carries the values as stored -- apply
+    :func:`_rescale_factors` for the real ones.
+
+    Raises:
+        ImageReadError: when the file cannot be read or lacks the volume.
+    """
+    filename, index = split_volume_suffix(path)
+    reader, image = _read_image(filename)
+    count = _volume_count(image)
+    index = 0 if index is None else index
+    _check_volume_index(filename, index, count)
+    return reader, _volume_of(image, index), index, count
+
+
+def _volume_label(path: str, index: int, count: int) -> str:
+    """The name a volume is shown with: ``file.nii,2`` for a 4D file."""
+    name = os.path.basename(split_volume_suffix(path)[0])
+    return f"{name},{index + 1}" if count > 1 else name
+
+
 def _guess_image_reader(image_path: str):
     ext = os.path.splitext(image_path)[1].lower()
-    if ext in (".nii", ".gz") or image_path.lower().endswith(".nii.gz"):
+    # NIfTI as one file or as a .hdr/.img pair, and Analyze 7.5
+    if (ext in (".nii", ".gz", ".hdr", ".img")
+            or image_path.lower().endswith(".nii.gz")):
         reader = vtkNIFTIImageReader()
         reader.SetFileName(image_path)
         return reader
@@ -342,8 +543,13 @@ def _rescaled_image(reader, image) -> Tuple[object, Tuple[float, float]]:
     displayed, windowed and reported in storage units.
     """
     slope, intercept = _rescale_factors(reader)
+    return _apply_rescale(image, slope, intercept), (slope, intercept)
+
+
+def _apply_rescale(image, slope: float, intercept: float):
+    """*image* times *slope* plus *intercept*, as float; untouched for (1, 0)."""
     if (slope, intercept) == (1.0, 0.0):
-        return image, (1.0, 0.0)
+        return image
     shift = vtkImageShiftScale()
     shift.SetInputData(image)
     # VTK computes (value + shift) * scale
@@ -352,7 +558,7 @@ def _rescaled_image(reader, image) -> Tuple[object, Tuple[float, float]]:
     shift.SetOutputScalarTypeToFloat()
     shift.ClampOverflowOff()
     shift.Update()
-    return shift.GetOutput(), (slope, intercept)
+    return shift.GetOutput()
 
 
 def _write_png(render_window, path: str, scale: int = 1) -> str:
@@ -574,6 +780,15 @@ class CatImageViewer:
         else:
             self.mirror_surfaces = bool(mirror_surfaces)
         self._image = None
+        #: Every volume of the file as VTK read it, one scalar component each;
+        #: ``_image`` is the one shown, in real intensities
+        self._all_volumes = None
+        #: Volumes in the file (more than one for a 4D image) and the one
+        #: shown, counted from zero
+        self.volume_count = 1
+        self.volume_index = 0
+        #: Value range over all volumes, which the display window may span
+        self._intensity_range: Optional[Tuple[float, float]] = None
         #: scl_slope and scl_inter of the file, applied to the values
         self._rescale: Tuple[float, float] = (1.0, 0.0)
         self._file_scalar_type: Optional[str] = None
@@ -609,6 +824,8 @@ class CatImageViewer:
         # Atlas selected for naming the region under the cursor
         self.atlas_path: Optional[str] = None
         self._atlas: Optional[dict] = None
+        #: Why the atlas asked for last could not be used, if it could not
+        self.atlas_error: Optional[str] = None
         # Overlay volume drawn on top, with its own colour settings
         self.overlay_path: Optional[str] = None
         self.overlay_name = ""
@@ -1529,31 +1746,31 @@ class CatImageViewer:
         """
         self._atlas = None
         self.atlas_path = None
+        self.atlas_error = None
         if atlas_path:
             try:
-                reader = _guess_image_reader(atlas_path)
-                reader.Update()
-                image = reader.GetOutput()
-                # VTK reports a read failure through empty dimensions
-                if image is None or image.GetDimensions() == (0, 0, 0):
-                    raise RuntimeError("image is empty or unreadable")
+                reader, image, _, _ = _read_volume(atlas_path)
                 vox2world, _ = _voxel_to_world_matrix(reader, image)
                 image, _ = _rescaled_image(reader, image)   # real label numbers
                 world2vox = np.linalg.inv(np.array(vox2world, dtype=float))
-                stem = os.path.basename(atlas_path)
+                filename = split_volume_suffix(atlas_path)[0]
+                stem = os.path.basename(filename)
                 for suffix in ('.nii.gz', '.nii', '.mnc'):
                     if stem.endswith(suffix):
                         stem = stem[:-len(suffix)]
                         break
                 names = self._read_region_names(
-                    os.path.join(os.path.dirname(atlas_path), stem + '.csv'))
+                    os.path.join(os.path.dirname(filename), stem + '.csv'))
                 self._atlas = {'image': image, 'world2vox': world2vox,
                                'names': names, 'name': stem}
                 self.atlas_path = atlas_path
             except Exception as exc:
+                # Not fatal -- the cursor is still worth reading without region
+                # names -- but the window says why (see atlas_error)
                 if self.verbose:
                     print(f"[cat_vol_view] Could not load atlas {atlas_path}: {exc}")
                 self._atlas = None
+                self.atlas_error = str(exc)
         self._update_info_text()
         self.render_window.Render()
 
@@ -1596,12 +1813,16 @@ class CatImageViewer:
         ext = self._image.GetExtent()
         size = [voxel[a] / max(1, ext[2 * a + 1] - ext[2 * a] + 1) for a in range(3)]
         lo, hi = self._image.GetScalarRange()
+        fourth = f" x {self.volume_count}" if self.volume_count > 1 else ""
         lines = [
             self._image_name,
             "",
-            f"dimensions  {dims[0]} x {dims[1]} x {dims[2]}",
-            f"voxel size  {size[0]:.3g} x {size[1]:.3g} x {size[2]:.3g} mm",
+            f"dimensions  {dims[0]} x {dims[1]} x {dims[2]}{fourth}",
         ]
+        if self.volume_count > 1:
+            lines.append(f"volume      {self.volume_index + 1} of {self.volume_count}")
+        lines.append(
+            f"voxel size  {size[0]:.3g} x {size[1]:.3g} x {size[2]:.3g} mm")
         if self._orientation:
             lines.append(f"orientation {self._orientation}")
         # The type the file uses, not the float the values were scaled into
@@ -1700,12 +1921,13 @@ class CatImageViewer:
         resampled into the grid of the displayed image through the millimetre
         space of the two headers, so a map that is merely *registered* to the
         image — an atlas, a template, a statistical map — can be overlaid as
-        well.  Pass None to remove it.
+        well.  Pass None to remove it.  Of a 4D file the first volume is
+        used, or the one the name gives as in SPM (``map.nii,2``).
 
         Raises:
-            ValueError: when the file cannot be read, or when the grids differ
-                and at least one of the two has no anatomical transform to
-                resample through.
+            ValueError: when the file cannot be read (an
+                :class:`ImageReadError`), or when the grids differ and at least
+                one of the two has no anatomical transform to resample through.
         """
         self._remove_overlay_actors()
         self.overlay_path = None
@@ -1717,11 +1939,10 @@ class CatImageViewer:
             self.render_window.Render()
             return
 
-        reader = _guess_image_reader(overlay_path)
-        reader.Update()
-        image = reader.GetOutput()
-        if image is None or image.GetDimensions() == (0, 0, 0):
-            raise ValueError(f"cannot read {os.path.basename(overlay_path)}")
+        # One volume of a 4D file: the one named as in SPM (map.nii,2), or
+        # the first
+        reader, image, index, count = _read_volume(overlay_path)
+        name = _volume_label(overlay_path, index, count)
         vox2world, from_header = _voxel_to_world_matrix(reader, image)
         # Range, clip and the reported value are then in real intensities
         image, _ = _rescaled_image(reader, image)
@@ -1739,13 +1960,12 @@ class CatImageViewer:
         lo, hi = image.GetScalarRange()
 
         if not self._same_grid(image, vox2world):
-            image = self._resample_to_image(image, vox2world, from_header,
-                                            os.path.basename(overlay_path))
+            image = self._resample_to_image(image, vox2world, from_header, name)
             self.overlay_resampled = True
 
         self._overlay_image = image
         self.overlay_path = overlay_path
-        self.overlay_name = os.path.basename(overlay_path)
+        self.overlay_name = name
         self.overlay_range = [float(lo), float(hi)]
         self._build_overlay_actors()
         self._update_info_text()
@@ -1836,7 +2056,8 @@ class CatImageViewer:
         own, so anything registered to the image can be outlined.
 
         Args:
-            path: Volume to outline.
+            path: Volume to outline; ``labels.nii,2`` takes the second volume
+                of a 4D file, as in SPM, the first one is taken otherwise.
             level: Intensity the outline follows; halfway through the value
                 range by default, which is the tissue boundary of a
                 probability map.
@@ -1845,11 +2066,8 @@ class CatImageViewer:
         Returns:
             The contour, as it appears in :attr:`contours`.
         """
-        reader = _guess_image_reader(path)
-        reader.Update()
-        image = reader.GetOutput()
-        if image is None or image.GetDimensions() == (0, 0, 0):
-            raise ValueError(f"cannot read {os.path.basename(path)}")
+        reader, image, index, count = _read_volume(path)
+        name = _volume_label(path, index, count)
         vox2world, from_header = _voxel_to_world_matrix(reader, image)
         image, _ = _rescaled_image(reader, image)   # levels in real values
         image.SetOrigin(0.0, 0.0, 0.0)
@@ -1867,7 +2085,7 @@ class CatImageViewer:
             # the volume the value is its minimum, so no outline is drawn
             # around the edge of the data.
             image = self._resample_to_image(
-                image, vox2world, from_header, os.path.basename(path),
+                image, vox2world, from_header, name,
                 interpolate=True, background=float(lo))
             landed = image.GetScalarRange()
             if not landed[0] <= level <= landed[1]:
@@ -1875,14 +2093,14 @@ class CatImageViewer:
                 # them in different places.  Say so — an outline that is simply
                 # not drawn looks like a viewer that ignores the file.
                 raise ValueError(
-                    f"{os.path.basename(path)} does not land on the image: "
+                    f"{name} does not land on the image: "
                     "mapped through the two headers it falls outside it, so "
                     f"there is nothing at level {level:g} to outline. Are the "
                     "two registered, and does the header of each say where it "
                     "is?")
         entry = {
             'path': str(path),
-            'name': os.path.basename(path),
+            'name': name,
             'image': image,
             'range': (float(lo), float(hi)),
             'level': level,
@@ -2293,36 +2511,49 @@ class CatImageViewer:
         self._set_cursor(self._index_from_world(tuple(world)), notify=notify)
 
     # ---------- Public API ----------
-    def load_image(self, image_path: str):
+    def load_image(self, image_path: str, volume: Optional[int] = None):
         """Read a volume and work out the millimetre space it lives in.
 
         The sform/qform of the header is what puts slices, crosshair, surfaces
         and any linked window into the same space, and ``scl_slope``/
         ``scl_inter`` are applied so the values are the real intensities.
 
+        A 4D file -- a time series, the tissue classes of a template, the
+        three components of a deformation field -- is read with all its
+        volumes; one is shown at a time (:meth:`set_volume`).
+
+        Args:
+            image_path: The file; ``T1.nii,2`` names its second volume, as in
+                SPM.
+            volume: Volume to show first, counted from zero; overrides a
+                number in *image_path*.  The first one by default.
+
         Raises:
-            RuntimeError: when the file cannot be read or is empty.
+            ImageReadError: (a RuntimeError) when the file cannot be read, is
+                empty or lacks the volume asked for.
         """
+        image_path, from_name = split_volume_suffix(image_path)
+        if volume is None:
+            volume = from_name
         if self.verbose:
             print(f"[cat_vol_view] Loading image: {image_path}")
-        reader = _guess_image_reader(image_path)
-        reader.Update()
-        self._image = reader.GetOutput()
-        if self._image is None:
-            raise RuntimeError(f"Failed to load image: {image_path}")
+        reader, raw = _read_image(image_path)
+        count = _volume_count(raw)
+        index = 0 if volume is None else int(volume)
+        _check_volume_index(image_path, index, count)
         # What the file says the values are, before they become real ones
-        self._file_scalar_type = self._image.GetScalarTypeAsString()
-        self._image, self._rescale = _rescaled_image(reader, self._image)
+        self._file_scalar_type = raw.GetScalarTypeAsString()
+        self._rescale = _rescale_factors(reader)
         if self.verbose and self._rescale != (1.0, 0.0):
             print(f"[cat_vol_view] Applied scl_slope={self._rescale[0]:g}, "
                   f"scl_inter={self._rescale[1]:g}")
-        dims = self._image.GetDimensions()
+        dims = raw.GetDimensions()
         if self.verbose:
-            print(f"[cat_vol_view] Image dimensions: {dims}")
+            print(f"[cat_vol_view] Image dimensions: {dims}, volumes: {count}")
             try:
-                print("[cat_vol_view] VTK image origin:", self._image.GetOrigin())
-                print("[cat_vol_view] VTK image spacing:", self._image.GetSpacing())
-                dm = self._image.GetDirectionMatrix()
+                print("[cat_vol_view] VTK image origin:", raw.GetOrigin())
+                print("[cat_vol_view] VTK image spacing:", raw.GetSpacing())
+                dm = raw.GetDirectionMatrix()
                 if dm is not None:
                     D = [[dm.GetElement(r, c) for c in range(3)] for r in range(3)]
                     print("[cat_vol_view] VTK image direction:")
@@ -2330,23 +2561,20 @@ class CatImageViewer:
                         print("    ", r)
             except Exception:
                 pass
-        if dims == (0, 0, 0):
-            raise RuntimeError(
-                f"Image appears empty or unreadable (dims={dims}): {image_path}"
-            )
         self._vox2world, self._world_from_header = _voxel_to_world_matrix(
-            reader, self._image)
+            reader, raw)
         self._actor_matrix = None
         if self._world_from_header:
             # The actors get the transform as the header stores it (they apply
             # the spacing themselves), so the image must not carry an origin or
-            # orientation on top of it.
+            # orientation on top of it.  Reset on what was read, so every
+            # volume taken out of it inherits that.
             self._actor_matrix = _header_matrix(reader)
-            self._image.SetOrigin(0.0, 0.0, 0.0)
+            raw.SetOrigin(0.0, 0.0, 0.0)
             try:
                 ident = vtkMatrix3x3()
                 ident.Identity()
-                self._image.SetDirectionMatrix(ident)
+                raw.SetDirectionMatrix(ident)
             except Exception:
                 pass
         if self.verbose:
@@ -2354,22 +2582,27 @@ class CatImageViewer:
             print(f"[cat_vol_view] Using voxel->world from {source}:")
             for row in self._vox2world:
                 print("    ", row)
+        self._all_volumes = raw
+        self.volume_count = count
+        self.volume_index = index
+        self._image = self._volume_image(index)
+        self._intensity_range = self._range_of_all_volumes()
         self._assign_pane_axes()
 
         # Details for the information panel
         self._image_name = os.path.basename(image_path)
         self._orientation = self._orientation_code(image_path)
 
-        # Window/level – prefer percentile-based scaling
-        rng = self._image.GetScalarRange()
+        # Window/level – prefer percentile-based scaling.  A 4D image gets one
+        # window for all its volumes, so it can stay when another is shown.
+        rng = self._intensity_range
         self._wl = (float(rng[1] - rng[0]),
                      float(0.5 * (rng[1] + rng[0])))
         if (self.percentile_range is not None
                 and np is not None and vtk_to_numpy is not None):
             try:
-                scalars = self._image.GetPointData().GetScalars()
-                if scalars is not None:
-                    arr = vtk_to_numpy(scalars).ravel().astype(float)
+                arr = self._window_sample()
+                if arr is not None:
                     lo_pct, hi_pct = np.percentile(
                         arr, list(self.percentile_range))
                     if hi_pct > lo_pct:
@@ -2385,6 +2618,79 @@ class CatImageViewer:
                 if self.verbose:
                     print(f"[cat_vol_view] Percentile scaling failed: {exc}")
         return self
+
+    # ---------- Volumes of a 4D image ----------
+    #: Values the default window of a 4D image is taken from at most; a
+    #: longer series is thinned out evenly over its voxels
+    WINDOW_SAMPLE = 8_000_000
+
+    def _volume_image(self, index: int):
+        """Volume *index* of the file, in real intensities."""
+        return _apply_rescale(_volume_of(self._all_volumes, index), *self._rescale)
+
+    def _range_of_all_volumes(self) -> Tuple[float, float]:
+        """Lowest and highest real intensity over every volume."""
+        if self.volume_count == 1:
+            low, high = self._image.GetScalarRange()
+            return (float(low), float(high))
+        scalars = self._all_volumes.GetPointData().GetScalars()
+        ranges = [scalars.GetRange(c) for c in range(self.volume_count)]
+        slope, intercept = self._rescale
+        ends = sorted((min(r[0] for r in ranges) * slope + intercept,
+                       max(r[1] for r in ranges) * slope + intercept))
+        return (float(ends[0]), float(ends[1]))
+
+    def _window_sample(self):
+        """Real intensities the default display window is computed from.
+
+        Every voxel of the image for a 3D file, as always.  For a 4D file the
+        values of all its volumes, so one window fits each of them; a long
+        series is thinned out to :attr:`WINDOW_SAMPLE` values by taking every
+        n-th voxel with all its volumes.
+        """
+        if self.volume_count == 1:
+            scalars = self._image.GetPointData().GetScalars()
+            return None if scalars is None else vtk_to_numpy(scalars).ravel().astype(float)
+        scalars = self._all_volumes.GetPointData().GetScalars()
+        if scalars is None:
+            return None
+        values = vtk_to_numpy(scalars)                 # voxels x volumes
+        step = max(1, values.size // self.WINDOW_SAMPLE)
+        slope, intercept = self._rescale
+        return values[::step].astype(float).ravel() * slope + intercept
+
+    def intensity_range(self) -> Tuple[float, float]:
+        """Value range the display window can span: over all volumes of a 4D
+        image, that of the image otherwise."""
+        if self._intensity_range is None:
+            return (0.0, 0.0)
+        return self._intensity_range
+
+    def set_volume(self, index: int) -> int:
+        """Show volume *index* (from zero) of a 4D image.
+
+        The display window stays as it is -- it was chosen for all volumes --
+        so the volumes of a series are seen on one scale, the way they are
+        compared.  Cursor, zoom, overlay and outlines stay as well.
+
+        Returns:
+            The volume shown, after clamping *index* to the ones there are.
+        """
+        if self._all_volumes is None:
+            return 0
+        index = max(0, min(self.volume_count - 1, int(index)))
+        if index == self.volume_index:
+            return index
+        self.volume_index = index
+        self._image = self._volume_image(index)
+        for pane in range(3):
+            if self._wl_filters[pane] is not None:
+                self._wl_filters[pane].SetInputData(self._image)
+            elif self._image_actors[pane] is not None:
+                self._image_actors[pane].SetInputData(self._image)
+        if self._image_actors[0] is not None:     # only once set up
+            self._set_slices_from_index()
+        return index
 
     def add_surface(self, surface: "str | vtkPolyData",
                     color: Tuple[float, float, float],
@@ -3309,7 +3615,9 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
     and context menu.
 
     Args:
-        image_path: Volume to display.
+        image_path: Volume to display; ``T1.nii,2`` opens a 4D file at its
+            second volume, as in SPM.  The status bar has a box to switch
+            between the volumes of a 4D file.
         surfaces: Surface files or ``vtkPolyData`` drawn as outlines on the
             slices; they must be in the millimetre space of the image.  A
             ``dict`` with ``poly`` and, optionally, ``color``, ``lut`` and
@@ -3318,6 +3626,10 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
         on_position_changed: Called as ``callback(world_xyz, window)`` when the
             user moves the cursor by clicking or scrolling.
         viewer_kwargs: Passed on to :class:`CatImageViewer`.
+
+    Raises:
+        ImageReadError: when the volume cannot be read; the message says why
+            in words, ready to be shown.
     """
 
     #: Zoom levels of the context menu: label and bounding-box edge length in
@@ -3340,8 +3652,13 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
     def __init__(self, image_path, parent=None, on_position_changed=None,
                  surfaces: Sequence = (), overlay: Optional[str] = None,
                  **viewer_kwargs):
+        # A typo or a folder is refused before any widget exists; a file whose
+        # content cannot be read is refused by load_image below
+        self.image_path, first_volume = split_volume_suffix(str(image_path))
+        problem = file_problem(self.image_path)
+        if problem:
+            raise ImageReadError(f"Cannot open {self.image_path}: {problem}")
         super().__init__(parent)
-        self.image_path = str(image_path)
         # The directory is what tells volumes apart when comparing subjects;
         # the file name itself is in the information panel
         self.setWindowTitle(shorten_path(os.path.dirname(os.path.abspath(self.image_path))))
@@ -3377,7 +3694,11 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
             interactor=render_window.GetInteractor(),
             **viewer_kwargs,
         )
-        self.viewer.load_image(self.image_path)
+        try:
+            self.viewer.load_image(self.image_path, volume=first_volume)
+        except ImageReadError:
+            self.deleteLater()        # the half-built window goes with it
+            raise
         for i, surface in enumerate(surfaces):
             self.viewer.add_surface(**_surface_display(
                 surface, self.SURFACE_COLORS[i % len(self.SURFACE_COLORS)]))
@@ -3413,6 +3734,7 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
         ("Up, Right", "next slice", "_key_next_slice"),
         ("Down, Left", "previous slice", "_key_previous_slice"),
         ("PgUp, PgDown", "ten slices at a time", None),
+        (", .", "previous, next volume of a 4D image", None),
         ("+, -", "zoom in, zoom out", None),
         ("0", "show the whole volume", None),
         ("o", "go to the origin (0, 0, 0)", "go_to_origin"),
@@ -3445,6 +3767,8 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
             bind(sequence, self._key_previous_slice)
         bind("PgUp", lambda: self._step_slice(10))
         bind("PgDown", lambda: self._step_slice(-10))
+        bind(",", lambda: self.step_volume(-1))
+        bind(".", lambda: self.step_volume(1))
         for sequence in ("+", "="):        # '=' is the unshifted '+' key
             bind(sequence, lambda: self._step_zoom(1))
         bind("-", lambda: self._step_zoom(-1))
@@ -3579,7 +3903,11 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage(
                 f"Already showing {MAX_VOLUMES} volumes", 4000)
             return None
-        window = VolumeViewerWindow(path, **self._viewer_options())
+        try:
+            window = VolumeViewerWindow(path, **self._viewer_options())
+        except ImageReadError as exc:
+            QtWidgets.QMessageBox.warning(self, "Open volume", str(exc))
+            return None
         windows = list(self.peers) + [window]
         link_windows(windows)
         window.show()
@@ -3611,10 +3939,12 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
     # -------- screenshot --------
     def save_screenshot_dialog(self):
         """Ask where to write a PNG of this window and save it."""
+        stem = os.path.splitext(os.path.basename(self.image_path))[0].replace('.nii', '')
+        if self.viewer.volume_count > 1:
+            # One picture per volume rather than each overwriting the last
+            stem += f"_{self.viewer.volume_index + 1}"
         default = os.path.join(
-            os.path.dirname(os.path.abspath(self.image_path)),
-            os.path.splitext(os.path.basename(self.image_path))[0].replace('.nii', '')
-            + ".png")
+            os.path.dirname(os.path.abspath(self.image_path)), stem + ".png")
         written = ask_and_save_png(
             self, default, lambda path: self.viewer.save_screenshot(path, scale=2))
         if written:
@@ -3662,6 +3992,23 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
             self.voxel_boxes.append(box)
             row.addWidget(box)
 
+        # The volume of a 4D image; only there for one
+        count = self.viewer.volume_count
+        self._volume_label = QtWidgets.QLabel("volume")
+        self.volume_box = QtWidgets.QSpinBox()
+        self.volume_box.setRange(1, count)
+        self.volume_box.setValue(self.viewer.volume_index + 1)
+        self.volume_box.setSuffix(f" / {count}")
+        self.volume_box.setKeyboardTracking(False)
+        self.volume_box.setToolTip("Volume of the 4D image shown (keys , and .)")
+        self.volume_box.valueChanged.connect(
+            lambda value: self.set_volume(int(value) - 1))
+        row.addSpacing(8)
+        row.addWidget(self._volume_label)
+        row.addWidget(self.volume_box)
+        for widget in (self._volume_label, self.volume_box):
+            widget.setVisible(count > 1)
+
         for text, tip, slot in (
                 ("Origin", "Go to 0, 0, 0 (o)", self.go_to_origin),
                 ("Max", "Go to the strongest voxel (m)", self.go_to_maximum)):
@@ -3690,6 +4037,29 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
             return
         self.viewer.set_index(*[box.value() for box in self.voxel_boxes], notify=True)
         self._update_label()
+
+    def set_volume(self, index: int):
+        """Show volume *index* (from zero) of a 4D image in this window.
+
+        Only in this one: the linked windows may hold files with another
+        number of volumes, or a single one.  The histogram and an open montage
+        follow the volume; the display window stays (see
+        :meth:`CatImageViewer.set_volume`).
+        """
+        shown = self.viewer.set_volume(index)
+        self.volume_box.blockSignals(True)
+        self.volume_box.setValue(shown + 1)
+        self.volume_box.blockSignals(False)
+        self._fill_histogram()
+        montage = getattr(self, "_montage", None)
+        if montage is not None and montage.isVisible():
+            montage.montage.build()
+        self._update_label()
+
+    def step_volume(self, delta: int):
+        """Go *delta* volumes on (or back) in a 4D image; stops at either end."""
+        if self.viewer.volume_count > 1:
+            self.set_volume(self.viewer.volume_index + delta)
 
     def go_to_origin(self):
         """Move every linked window to the origin of the millimetre space."""
@@ -3830,7 +4200,8 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
         has_overlay = viewer.overlay_path is not None
         self.ctrl.set_overlay_controls_enabled(has_overlay)
         lo, hi = viewer.overlay_range if has_overlay else (0.0, 0.0)
-        image_lo, image_hi = viewer._image.GetScalarRange()
+        # Over all volumes of a 4D image, which the window was chosen for
+        image_lo, image_hi = viewer.intensity_range()
         for widget in (self.ctrl.range_min, self.ctrl.range_max, self.ctrl.clip_min,
                        self.ctrl.clip_max, self.ctrl.bkg_min, self.ctrl.bkg_max,
                        self.ctrl.colormap, self.ctrl.opacity, self.ctrl.threshold):
@@ -4139,6 +4510,11 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
     def set_atlas(self, path: Optional[str]):
         """Use *path* to name the region under the cursor (None switches off)."""
         self._for_each_window(lambda w: w.viewer.set_atlas(path))
+        if path and self.viewer.atlas_path is None:
+            # The viewer carries on without region names; say why there are none
+            QtWidgets.QMessageBox.warning(
+                self, "Atlas", f"Cannot use {os.path.basename(path)} as atlas:\n"
+                f"{self.viewer.atlas_error or 'unknown reason'}")
 
     def _choose_atlas(self):
         """Pick an atlas volume that is not one of the shipped ones."""
@@ -4229,10 +4605,13 @@ def _parse_args(argv: Optional[Sequence[str]] = None):
     )
     p.add_argument(
         "inputs", nargs="+",
-        help=("Volumes (.nii(.gz), .mnc, .mha/.mhd, .nrrd, …) and up to three "
-              "surfaces (.gii, .vtk, .vtp, .obj, .stl) drawn as outlines, "
-              "each in a colour that is named on the command line. "
-              "Every volume opens its own linked window."),
+        help=("Volumes (.nii(.gz), .hdr/.img, .mnc, .mha/.mhd, .nrrd, …) and up "
+              "to three surfaces (.gii, .vtk, .vtp, .obj, .stl) drawn as "
+              "outlines, each in a colour that is named on the command line. "
+              "Every volume opens its own linked window.  A 4D image opens at "
+              "its first volume and the status bar switches between them (keys "
+              ", and .); 'T1.nii,2' opens the second, as in SPM, and works for "
+              "--overlay and --contour as well."),
     )
     p.add_argument(
         "--size", type=int, default=400,
@@ -4630,6 +5009,43 @@ def _place_windows(windows: Sequence["VolumeViewerWindow"]):
         window.move(left + column * (width + gap), top + row * (height + gap))
 
 
+def _unreadable_inputs(volumes: Sequence[str], surfaces: Sequence[str],
+                       args) -> List[str]:
+    """What of the command line cannot be opened, one sentence per file.
+
+    Only what the file system can tell (:func:`file_problem`), so it is quick
+    and runs before anything is drawn.  A file whose content is not an image
+    is caught when it is read.
+    """
+    named = list(volumes) + list(surfaces)
+    named += [args.overlay] if args.overlay else []
+    named += list(args.contour or ())
+    named += [args.atlas] if args.atlas else []
+    problems = []
+    for path in dict.fromkeys(named):            # each file once, in order
+        filename, _ = split_volume_suffix(path)
+        problem = file_problem(filename)
+        if problem:
+            problems.append(f"Cannot open {filename}: {problem}")
+    return problems
+
+
+def _report_unreadable(messages: Sequence[str]):
+    """Say what cannot be opened: on stderr, and in a dialog for the app.
+
+    Started from Finder there is no terminal to read stderr in, so the app
+    shows the messages as well.
+    """
+    for message in messages:
+        print(f"[cat_vol_view] {message}", file=sys.stderr)
+    if running_as_app():
+        try:
+            qt_application()
+            QtWidgets.QMessageBox.critical(None, "CAT_VolView", "\n\n".join(messages))
+        except Exception:
+            pass
+
+
 def _contours_asked_for(args) -> List[Tuple[str, Optional[float]]]:
     """The outlines of the command line: each volume at each level.
 
@@ -4737,6 +5153,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         volumes = volumes[:MAX_VOLUMES]
     surfaces = surfaces[:3]
 
+    # A typo ends the call with its name, before any window or picture
+    problems = _unreadable_inputs(volumes, surfaces, args)
+    if problems:
+        _report_unreadable(problems)
+        return 1
+
     try:
         montage_options = _montage_options(args)
     except ValueError as exc:
@@ -4766,7 +5188,11 @@ def _render_without_a_window(args, options: dict, volumes: Sequence[str],
             viewer.render_window.SetOffScreenRendering(1)
         except Exception:
             pass
-        viewer.load_image(volume)
+        try:
+            viewer.load_image(volume)
+        except ImageReadError as exc:
+            _report_unreadable([str(exc)])
+            return 1
         colors = VolumeViewerWindow.SURFACE_COLORS
         for s, surf in enumerate(surfaces):
             viewer.add_surface(surf, colors[s % len(colors)])
@@ -4777,10 +5203,17 @@ def _render_without_a_window(args, options: dict, volumes: Sequence[str],
         if args.no_crosshair:
             viewer.set_crosshair_visible(False)
         if args.overlay:
-            viewer.set_overlay(args.overlay)
+            try:
+                viewer.set_overlay(args.overlay)
+            except ValueError as exc:
+                print(f"[cat_vol_view] {exc}", file=sys.stderr)
+                return 1
         _apply_overlay_options(viewer, args)
         if args.atlas:
             viewer.set_atlas(args.atlas)
+            if viewer.atlas_path is None and i == 0:
+                print(f"[cat_vol_view] Cannot use {args.atlas} as atlas: "
+                      f"{viewer.atlas_error}", file=sys.stderr)
         for contour, level in _contours_asked_for(args):
             try:
                 viewer.add_contour(contour, level)
@@ -4817,20 +5250,31 @@ def _open_windows(args, options: dict, volumes: Sequence[str],
     ensure_apps_exist()      # macOS: leaves the app bundles behind, once
     app = qt_application()
     windows = []
+    unreadable = []
     for volume in volumes:
-        window = VolumeViewerWindow(volume, surfaces=surfaces, **options)
+        try:
+            window = VolumeViewerWindow(volume, surfaces=surfaces, **options)
+        except ImageReadError as exc:
+            # The readable ones still open; this one is named, not a traceback
+            unreadable.append(str(exc))
+            continue
         _apply_overlay_options(window.viewer, args)
         if args.overlay:
             window.set_overlay(args.overlay)     # the panel follows the file
             _apply_overlay_options(window.viewer, args)
             window._sync_control_panel()
-        if args.atlas:
-            window.set_atlas(args.atlas)
         windows.append(window)
-    if windows:
-        # The windows share the surfaces, so their colours are said once
-        report_surface_colors(windows[0].viewer.surfaces)
+    if unreadable:
+        _report_unreadable(unreadable)
+    if not windows:
+        return 1
+    # The windows share the surfaces, so their colours are said once
+    report_surface_colors(windows[0].viewer.surfaces)
     link_windows(windows)
+    if args.atlas:
+        # After linking, so one call sets it everywhere -- and a broken atlas
+        # is reported once, not by every window
+        windows[0].set_atlas(args.atlas)
     for contour, level in _contours_asked_for(args):
         # After linking, so one call outlines it in every window
         windows[0].add_contour(contour, level)
