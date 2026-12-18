@@ -185,7 +185,36 @@ CAT_VolView T1.nii.gz --overlay spmT_0001.nii.gz   # overlay, resampled if neede
 CAT_VolView T1.nii.gz --contour p1T1.nii.gz        # segmentation outlined on the T1
 CAT_VolView T1.nii.gz --contour p0T1.nii.gz --contour-level 1.5 2.5   # both borders of the grey matter
 CAT_VolView wT1.nii.gz --atlas AAL3.nii.gz         # name the region at the cursor (atlas volume in the image's space)
+CAT_VolView Template_4_GS.nii.gz,2                 # 4D image, opened at its second volume
 ```
+
+NIfTI (`.nii`, `.nii.gz`, `.hdr`/`.img` pairs, Analyze 7.5), MINC, MetaImage
+and NRRD are read. A file that does not exist or cannot be read is named with
+the reason (`does not exist`, a folder, no permission, empty, or the reader's
+complaint such as `Bad NIfTI header`), and the call ends with status 1 before
+any window opens. A doubled or missing suffix gets a suggestion:
+
+```
+$ CAT_VolView Template_4_GS.nii.gz.nii
+[cat_vol_view] Cannot open Template_4_GS.nii.gz.nii: the file does not exist. Did you mean Template_4_GS.nii.gz?
+```
+
+### 4D images
+
+A 4D image — a time series, the tissue classes of a template, the x, y and z of
+a deformation field (`y_*.nii`) — opens at its first volume, and the
+information panel shows the fourth dimension (`113 x 137 x 113 x 3`) and the
+volume shown. The **volume** box in the status bar, or the `,` and `.` keys,
+switch between the volumes; the box only appears for a 4D image. The display
+window is set once for all volumes (the percentiles of all of them) and stays
+when another one is shown, so the volumes of a series are compared on one
+scale; the histogram shows the volume on screen.
+
+As in SPM, `file.nii,N` names volume N, counted from one — on the command line,
+for `--overlay` and `--contour` too (their volume cannot be changed in the
+window). A script that needs a figure of each volume calls `CAT_VolView` once
+per volume. All volumes are held in memory, so a long fMRI series takes as much
+as the file holds uncompressed.
 
 ### Overlays and contours
 
@@ -237,8 +266,9 @@ background surface does in `CAT_SurfView`.
 
 ### Reading values and positions
 
-The information panel in the free quadrant lists file name, dimensions, voxel
-size, orientation code, data type and intensity range, plus the voxel index, mm
+The information panel in the free quadrant lists file name, dimensions (and the
+volume shown of a 4D image), voxel size, orientation code, data type and
+intensity range, plus the voxel index, mm
 position and value under the cursor — and the region name when an atlas is
 selected. The status bar repeats the position in **editable** mm and voxel
 boxes, so a peak coordinate from a table can be typed in, with buttons for the
@@ -365,6 +395,7 @@ right-click menu.
 | Key | Does |
 |-----|------|
 | arrows, `PgUp`/`PgDn` | step through slices (one, or ten) |
+| `,` `.` | previous, next volume of a 4D image |
 | `+` `-` `0` | zoom in, out, whole volume |
 | `o` / `m` | go to the origin / to the strongest voxel |
 | `c` `a` `i` `n` `p` | crosshair, orientation letters, information, raw voxels, panel |

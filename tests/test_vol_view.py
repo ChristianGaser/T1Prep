@@ -2513,3 +2513,409 @@ class TestFinderOpenEvents(unittest.TestCase):
         closed = self._Window(self.first, visible=False)
         self._open([closed], [self.third])       # must not raise
         self.assertEqual(closed.opened, [])
+
+
+def _write_series(path: Path, volumes: int = 3, shape=(20, 24, 28),
+                  affine=None) -> np.ndarray:
+    """Write a 4D image whose volume t holds _write_volume's values + t * 1e5.
+
+    The offset tells the volume a value came from; the rest tells the voxel.
+    """
+    base = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    data = np.stack([base + t * 100000.0 for t in range(volumes)], axis=-1)
+    nib.save(nib.Nifti1Image(data, np.eye(4) if affine is None else affine), str(path))
+    return data
+
+
+class TestFourDimensionalImages(unittest.TestCase):
+    """A 4D file -- time series, tissue classes, a deformation field -- is
+    read with all its volumes and shown one at a time.  VTK delivers only the
+    first by default, which is all the viewer used to show."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.path = str(self.tmp / "series.nii.gz")
+        self.data = _write_series(Path(self.path))
+
+    def _viewer(self, path=None, **kwargs):
+        viewer = CatImageViewer(percentile_range=None)
+        viewer.load_image(path or self.path, **kwargs)
+        return viewer
+
+    def _shown(self):
+        """A viewer with its panes set up, which overlays and outlines need."""
+        viewer = self._viewer()
+        viewer.render_window.SetOffScreenRendering(1)
+        try:
+            viewer.setup(window_title="test")
+        except Exception as exc:  # pragma: no cover - no GL in this environment
+            self.skipTest(f"rendering unavailable: {exc}")
+        return viewer
+
+    def test_every_volume_is_there(self):
+        viewer = self._viewer()
+        self.assertEqual(viewer.volume_count, 3)
+        self.assertEqual(viewer.volume_index, 0)
+        ijk = (3, 4, 5)
+        first = viewer.get_value_at_index(ijk)
+        self.assertLess(first, 100000.0)          # the first volume is shown first
+        for t in (1, 2):
+            viewer.set_volume(t)
+            self.assertEqual(viewer.volume_index, t)
+            # Same voxel, the volume's own offset
+            self.assertEqual(viewer.get_value_at_index(ijk), first + t * 100000.0)
+
+    def test_the_values_are_the_ones_nibabel_reads(self):
+        viewer = self._viewer()
+        viewer.set_volume(2)
+        value = viewer.get_value_at_index((7, 8, 9))
+        voxel = _file_voxel_of(value - 200000.0)
+        self.assertEqual(self.data[voxel + (2,)], value)
+
+    def test_a_volume_is_named_as_in_spm(self):
+        """'file.nii,2' is the second volume, counted from one."""
+        self.assertEqual(self._viewer(self.path + ",2").volume_index, 1)
+        self.assertEqual(self._viewer(self.path + ",3", volume=0).volume_index, 0)
+
+    def test_a_volume_the_file_does_not_have_is_refused(self):
+        from t1prep.gui.cat_vol_view import ImageReadError
+        for number in (0, 4):
+            with self.assertRaises(ImageReadError) as caught:
+                self._viewer(f"{self.path},{number}")
+            self.assertIn("3 volumes", str(caught.exception))
+
+    def test_stepping_stops_at_either_end(self):
+        viewer = self._viewer()
+        self.assertEqual(viewer.set_volume(99), 2)
+        self.assertEqual(viewer.set_volume(-5), 0)
+
+    def test_one_window_fits_every_volume_and_stays(self):
+        viewer = self._viewer()
+        low, high = viewer.intensity_range()
+        self.assertEqual((low, high), (float(self.data.min()), float(self.data.max())))
+        window = viewer.get_window_level()
+        viewer.set_volume(2)
+        self.assertEqual(viewer.get_window_level(), window)
+
+    def test_percentiles_are_taken_over_all_volumes(self):
+        viewer = CatImageViewer(percentile_range=(3.0, 97.0))
+        viewer.load_image(self.path)
+        low, high = np.percentile(self.data, [3.0, 97.0])
+        window, level = viewer.get_window_level()
+        self.assertAlmostEqual(level - window / 2, low, delta=1e-3 * high)
+        self.assertAlmostEqual(level + window / 2, high, delta=1e-3 * high)
+
+    def test_a_long_series_is_thinned_out_for_the_window(self):
+        viewer = CatImageViewer(percentile_range=(3.0, 97.0))
+        viewer.WINDOW_SAMPLE = 1000
+        viewer.load_image(self.path)
+        sample = viewer._window_sample()
+        self.assertLessEqual(sample.size, 3 * 1000 + 3)
+        # Every n-th voxel with all its volumes, so none is left out
+        self.assertGreater(sample.max(), 200000.0)
+        self.assertLess(sample.min(), 100000.0)
+
+    def test_the_panel_says_which_volume_is_shown(self):
+        viewer = self._viewer(self.path + ",2")
+        lines = viewer._static_info_lines()
+        self.assertIn("dimensions  20 x 24 x 28 x 3", lines)
+        self.assertIn("volume      2 of 3", lines)
+
+    def test_a_3d_file_has_one_volume_and_no_volume_line(self):
+        path = _write_volume(self.tmp / "single.nii.gz", np.eye(4))
+        viewer = self._viewer(str(path))
+        self.assertEqual(viewer.volume_count, 1)
+        self.assertFalse(any(line.startswith("volume") for line in viewer._static_info_lines()))
+        self.assertIn("dimensions  20 x 24 x 28", viewer._static_info_lines())
+
+    def test_the_scaling_applies_to_every_volume(self):
+        data = np.stack([np.full((6, 7, 8), 10 * (t + 1), np.int16) for t in range(3)], -1)
+        image = nib.Nifti1Image(data, np.eye(4))
+        image.header.set_slope_inter(0.5, -2.0)
+        path = self.tmp / "scaled4d.nii.gz"
+        nib.save(image, str(path))
+        viewer = self._viewer(str(path))
+        for t in range(3):
+            viewer.set_volume(t)
+            self.assertAlmostEqual(viewer.get_value_at_index((1, 1, 1)), 10 * (t + 1) * 0.5 - 2.0)
+        self.assertEqual(viewer.intensity_range(), (3.0, 13.0))
+
+    def test_the_components_of_a_deformation_field(self):
+        """y_*.nii keeps x, y, z in the fifth dimension; each is a volume."""
+        affine = np.diag([-2.0, 2.0, 2.0, 1.0])
+        affine[:3, 3] = [40.0, -50.0, -30.0]
+        grid = np.stack(np.meshgrid(*(np.arange(n) for n in (10, 12, 8)), indexing="ij"),
+                        -1).astype(np.float32)
+        mm = (grid.reshape(-1, 3) @ affine[:3, :3].T + affine[:3, 3]).reshape(10, 12, 8, 1, 3)
+        path = self.tmp / "y_field.nii"
+        nib.save(nib.Nifti1Image(mm, affine), str(path))
+        viewer = self._viewer(str(path))
+        self.assertEqual(viewer.volume_count, 3)
+        ijk = (4, 5, 6)
+        world = viewer._world_from_index(ijk)
+        for axis in range(3):
+            viewer.set_volume(axis)
+            self.assertAlmostEqual(viewer.get_value_at_index(ijk), world[axis], places=4)
+
+    def test_the_overlay_takes_the_volume_named(self):
+        viewer = self._shown()
+        viewer.set_overlay(self.path + ",3")
+        self.assertEqual(viewer.overlay_name, "series.nii.gz,3")
+        ijk = (3, 4, 5)
+        overlay = viewer._overlay_image.GetScalarComponentAsDouble(*ijk, 0)
+        self.assertEqual(overlay, viewer.get_value_at_index(ijk) + 200000.0)
+
+    def test_a_contour_and_an_atlas_read_one_volume(self):
+        viewer = self._shown()
+        entry = viewer.add_contour(self.path + ",2", level=150000.0)
+        self.assertEqual(entry['name'], "series.nii.gz,2")
+        self.assertEqual(entry['image'].GetNumberOfScalarComponents(), 1)
+        self.assertGreaterEqual(entry['range'][0], 100000.0)
+        viewer.set_atlas(self.path + ",2")
+        self.assertEqual(viewer.atlas_path, self.path + ",2")
+        self.assertEqual(viewer._atlas['name'], "series")
+
+    def test_the_slices_show_the_new_volume(self):
+        viewer = self._shown()
+        viewer.set_volume(1)
+        for pane in range(3):
+            shown = viewer._wl_filters[pane].GetInput()
+            self.assertEqual(shown.GetScalarComponentAsDouble(3, 4, 5, 0),
+                             viewer.get_value_at_index((3, 4, 5)))
+            self.assertGreaterEqual(shown.GetScalarComponentAsDouble(3, 4, 5, 0), 100000.0)
+
+
+class TestVolumeStepping(unittest.TestCase):
+    """The window's status-bar box and the , and . keys."""
+
+    class _Box:
+        def __init__(self):
+            self.value = None
+
+        def blockSignals(self, _blocked):
+            return False
+
+        def setValue(self, value):
+            self.value = value
+
+    class _Window:
+        set_volume = VolumeViewerWindow.set_volume
+        step_volume = VolumeViewerWindow.step_volume
+
+        def __init__(self, viewer):
+            self.viewer = viewer
+            self.volume_box = TestVolumeStepping._Box()
+            self.histograms = 0
+            self.labels = 0
+
+        def _fill_histogram(self):
+            self.histograms += 1
+
+        def _update_label(self):
+            self.labels += 1
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        path = Path(self._tmp.name) / "series.nii.gz"
+        _write_series(path)
+        self.viewer = CatImageViewer(percentile_range=None)
+        self.viewer.load_image(str(path))
+        self.window = self._Window(self.viewer)
+
+    def test_the_box_counts_from_one_and_follows(self):
+        self.window.set_volume(2)
+        self.assertEqual(self.viewer.volume_index, 2)
+        self.assertEqual(self.window.volume_box.value, 3)
+        self.assertEqual(self.window.histograms, 1)    # the histogram follows
+
+    def test_keys_step_and_stop_at_the_ends(self):
+        self.window.step_volume(1)
+        self.assertEqual(self.viewer.volume_index, 1)
+        self.window.step_volume(5)
+        self.assertEqual(self.viewer.volume_index, 2)
+        self.window.step_volume(-9)
+        self.assertEqual(self.viewer.volume_index, 0)
+
+    def test_a_3d_image_ignores_the_keys(self):
+        self.viewer.volume_count = 1
+        self.window.step_volume(1)
+        self.assertEqual(self.window.histograms, 0)
+
+    def test_the_keys_are_documented(self):
+        self.assertIn(", .", [row[0] for row in VolumeViewerWindow.SHORTCUTS])
+
+
+def _fd2_output(action) -> str:
+    """What *action* writes to file descriptor 2 -- where VTK prints."""
+    sys.stderr.flush()
+    saved = os.dup(2)
+    with tempfile.TemporaryFile() as sink:
+        os.dup2(sink.fileno(), 2)
+        try:
+            action()
+        except Exception:
+            pass
+        finally:
+            sys.stderr.flush()
+            os.dup2(saved, 2)
+            os.close(saved)
+        sink.seek(0)
+        return sink.read().decode(errors="replace")
+
+
+class TestUnreadableFiles(unittest.TestCase):
+    """A file that is not there or not an image gets a sentence that names it
+    and says why -- not VTK's error dump followed by a traceback."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.good = _write_volume(self.tmp / "T1.nii.gz", np.eye(4))
+        self.damaged = self.tmp / "damaged.nii"
+        self.damaged.write_text("not a NIfTI header")
+
+    def _load(self, path):
+        from t1prep.gui.cat_vol_view import ImageReadError
+        viewer = CatImageViewer(percentile_range=None)
+        with self.assertRaises(ImageReadError) as caught:
+            viewer.load_image(str(path))
+        return str(caught.exception)
+
+    def test_a_doubled_suffix_is_named_and_the_file_suggested(self):
+        message = self._load(self.tmp / "T1.nii.gz.nii")
+        self.assertIn("T1.nii.gz.nii", message)
+        self.assertIn("does not exist", message)
+        self.assertIn("Did you mean T1.nii.gz?", message)
+
+    def test_a_missing_suffix_too(self):
+        self.assertIn("Did you mean T1.nii.gz?", self._load(self.tmp / "T1.nii"))
+
+    def test_no_suggestion_without_a_similar_file(self):
+        message = self._load(self.tmp / "other.nii.gz")
+        self.assertIn("does not exist", message)
+        self.assertNotIn("Did you mean", message)
+
+    def test_a_folder_and_an_empty_file(self):
+        self.assertIn("folder", self._load(self.tmp))
+        empty = self.tmp / "empty.nii"
+        empty.touch()
+        self.assertIn("empty", self._load(empty))
+
+    def test_a_damaged_header_gives_vtk_s_reason_without_its_dump(self):
+        message = self._load(self.damaged)
+        self.assertIn("damaged.nii", message)
+        self.assertIn("Bad NIfTI header", message)
+        self.assertNotIn("0x", message)                  # no object addresses
+        printed = _fd2_output(
+            lambda: CatImageViewer(percentile_range=None).load_image(str(self.damaged)))
+        self.assertNotIn("ERR", printed)
+        self.assertNotIn("vtkNIFTIImageReader", printed)
+
+    def test_it_is_both_kinds_of_error_callers_expect(self):
+        """set_overlay's callers catch ValueError, load_image's RuntimeError."""
+        from t1prep.gui.cat_vol_view import ImageReadError
+        self.assertTrue(issubclass(ImageReadError, ValueError))
+        self.assertTrue(issubclass(ImageReadError, RuntimeError))
+
+    def test_an_overlay_that_cannot_be_read(self):
+        viewer = CatImageViewer(percentile_range=None)
+        viewer.load_image(str(self.good))
+        with self.assertRaises(ValueError) as caught:
+            viewer.set_overlay(str(self.damaged))
+        self.assertIn("Bad NIfTI header", str(caught.exception))
+        self.assertIsNone(viewer.overlay_path)
+
+    def test_a_broken_atlas_keeps_its_reason(self):
+        viewer = CatImageViewer(percentile_range=None)
+        viewer.load_image(str(self.good))
+        viewer.render_window.SetOffScreenRendering(1)
+        viewer.set_atlas(str(self.tmp / "nothere.nii.gz"))
+        self.assertIsNone(viewer.atlas_path)
+        self.assertIn("does not exist", viewer.atlas_error)
+
+    def test_an_analyze_pair_is_read(self):
+        """.hdr/.img were accepted on drop but refused by the reader."""
+        data = np.arange(4 * 5 * 6, dtype=np.float32).reshape(4, 5, 6)
+        nib.save(nib.Nifti1Pair(data, np.eye(4)), str(self.tmp / "pair.img"))
+        for name in ("pair.img", "pair.hdr"):
+            viewer = CatImageViewer(percentile_range=None)
+            viewer.load_image(str(self.tmp / name))
+            self.assertEqual(viewer._image.GetDimensions(), (4, 5, 6))
+
+    def test_the_volume_number_is_only_split_off_when_it_has_to_be(self):
+        from t1prep.gui.cat_vol_view import split_volume_suffix
+        self.assertEqual(split_volume_suffix("a.nii,2"), ("a.nii", 1))
+        self.assertEqual(split_volume_suffix("a.nii"), ("a.nii", None))
+        odd = self.tmp / "odd,2"                  # a name that ends like one
+        odd.write_text("x")
+        self.assertEqual(split_volume_suffix(str(odd)), (str(odd), None))
+
+    def test_the_window_refuses_before_it_builds_anything(self):
+        from t1prep.gui.cat_vol_view import ImageReadError
+        with self.assertRaises(ImageReadError):
+            VolumeViewerWindow(str(self.tmp / "T1.nii.gz.nii"))
+
+    def test_a_dropped_file_that_is_missing_is_reported_in_a_dialog(self):
+        from unittest import mock
+        from PySide6 import QtWidgets
+
+        class _Window:
+            open_volume = VolumeViewerWindow.open_volume
+            peers = []
+
+            def _viewer_options(self):
+                return {}
+
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+            self.assertIsNone(_Window().open_volume(str(self.tmp / "gone.nii")))
+        self.assertIn("does not exist", warning.call_args[0][2])
+
+
+class TestUnreadableOnTheCommandLine(unittest.TestCase):
+    """CAT_VolView names every file it cannot open and ends with status 1."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.good = str(_write_volume(self.tmp / "T1.nii.gz", np.eye(4)))
+
+    def _main(self, *argv):
+        import contextlib
+        import io
+        from unittest import mock
+        from t1prep.gui import cat_vol_view
+
+        err = io.StringIO()
+        # Batch mode would make this process a background one for good
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(cat_vol_view, "stay_in_the_background"), \
+                mock.patch.object(cat_vol_view, "_open_windows",
+                                  side_effect=AssertionError("opened a window")):
+            status = cat_vol_view.main(list(argv))
+        return status, err.getvalue()
+
+    def test_a_missing_volume(self):
+        status, err = self._main(str(self.tmp / "T1.nii.gz.nii"))
+        self.assertEqual(status, 1)
+        self.assertIn("Cannot open", err)
+        self.assertIn("Did you mean T1.nii.gz?", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_every_missing_file_is_named_at_once(self):
+        status, err = self._main(self.good, "--overlay", "no_overlay.nii",
+                                 "--contour", "no_contour.nii", "--atlas", "no_atlas.nii")
+        self.assertEqual(status, 1)
+        for name in ("no_overlay.nii", "no_contour.nii", "no_atlas.nii"):
+            self.assertIn(name, err)
+
+    def test_a_damaged_volume_in_batch_mode(self):
+        damaged = self.tmp / "damaged.nii"
+        damaged.write_text("nonsense")
+        status, err = self._main(str(damaged), "--headless")
+        self.assertEqual(status, 1)
+        self.assertIn("Bad NIfTI header", err)
