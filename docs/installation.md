@@ -70,6 +70,21 @@ model folder are no longer loaded from there; they are only read once, to
 convert them. `T1PREP_MODEL_DIR` points T1Prep at a folder
 of your choice, e.g. a shared one on a cluster.
 
+The six-class shooting templates (`Template_{0..4}_GS.nii.gz`, 44 MB) are not
+bundled either. They are downloaded at first use, or by
+`t1prep-download-models`, from the assets of the GitHub release
+`templates-2026.12`, each file checked against a SHA-256, into a folder named
+after that release beside the weights:
+`~/Library/Caches/t1prep/templates/<release>` on macOS,
+`~/.cache/t1prep/templates/<release>` on Linux (under `$XDG_CACHE_HOME` when
+set), `%LOCALAPPDATA%\t1prep\Cache\templates\<release>` on Windows. `T1PREP_TEMPLATE_DIR` points T1Prep at a folder of your choice, and
+`T1PREP_TEMPLATE_URL` at another folder to download from (a mirror, or a
+`file://` folder). A first run therefore needs the network for the templates as
+well as for the weights; on a machine without internet run
+`t1prep-download-models` beforehand, or copy the files into
+`T1PREP_TEMPLATE_DIR`. A source checkout has the templates in its data folder
+and downloads nothing.
+
 Use it from Python:
 
 ```python
@@ -90,7 +105,7 @@ CAT_SurfView lh.central.gii                     # surface viewer
 CAT_VolView T1.nii.gz                           # volume viewer
 CAT_PlotHistogram p1*.nii.gz                    # histograms of the inputs
 CAT_PlotBoxplot p1*.nii.gz                      # box or violin plots of the inputs
-t1prep-download-models                          # fetch the model weights now
+t1prep-download-models                          # fetch the model weights and templates now
 t1prep-make-apps                                # macOS: build the viewer .app bundles
 t1prep-bbreg --help                             # BOLD-to-T1w registration for fMRIPrep
 ```
@@ -247,8 +262,8 @@ export PATH="$PWD/env/bin:$PATH"                  # then use T1Prep, t1prep-gui,
 
 A Dockerfile is provided that installs T1Prep from PyPI on top of a slim
 Python 3.12 base image. No source checkout is needed — the image is a
-pure-Python distribution with the model weights baked in at build time, so a
-container needs no network access on first run.
+pure-Python distribution with the model weights and shooting templates baked
+in at build time, so a container needs no network access on first run.
 
 ### Build
 
@@ -302,10 +317,11 @@ instead of to root.
 `-e HOME=/data` belongs with it. Under `--user` the container's built-in home is
 no longer writable, and several libraries write caches under `$HOME` during a
 run. Pointing `HOME` at the mount keeps those writes on your own volume. The
-model weights themselves are already in the image, so they are unaffected.
-In a variant built without the `t1prep-download-models` step they are
-downloaded on first run into `T1PREP_MODEL_DIR` (`/opt/t1prep/models`), which
-then has to be writable for the container user, e.g. a mounted volume.
+model weights and templates themselves are already in the image, so they are
+unaffected. In a variant built without the `t1prep-download-models` step they
+are downloaded on first run into `T1PREP_MODEL_DIR` (`/opt/t1prep/models`) and
+`T1PREP_TEMPLATE_DIR` (`/opt/t1prep/templates`), which then have to be writable
+for the container user, e.g. a mounted volume.
 
 Append `--gpus all` to `docker run` to enable GPU acceleration when available.
 

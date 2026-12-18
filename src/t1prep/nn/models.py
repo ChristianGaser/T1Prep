@@ -18,14 +18,15 @@ Console script entry point:  ``t1prep.nn.models:main``
 from __future__ import annotations
 
 import os as _os
-import shutil
 import sys
 import tempfile
 import zipfile
-from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
-from urllib.request import urlretrieve
+
+from .._download import download_with_progress as _download_with_progress
+from .._download import folder_lock
+from .._download import user_cache_dir as _user_cache_dir
+from .._download import write_atomically as _write_atomically
 
 __all__ = [
     "MODEL_DIR",
@@ -73,21 +74,6 @@ def _deepmriprep_models() -> Path | None:
 
 
 _DEEPMRIPREP_MODELS: Path | None = _deepmriprep_models()
-
-
-def _user_cache_dir() -> Path:
-    """Platform-appropriate user cache base for T1Prep."""
-    if sys.platform == "win32":
-        base = _os.environ.get("LOCALAPPDATA")
-        return (
-            (Path(base) if base else Path.home() / "AppData" / "Local")
-            / "t1prep"
-            / "Cache"
-        )
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "t1prep"
-    xdg = _os.environ.get("XDG_CACHE_HOME")
-    return Path(xdg) / "t1prep" if xdg else Path.home() / ".cache" / "t1prep"
 
 
 #: The GitHub release whose archive holds the weights.  They are kept in a
@@ -172,39 +158,13 @@ def all_models_present() -> bool:
     return all((MODEL_DIR / f).exists() for f in MODEL_FILES)
 
 
-def _write_atomically(dest: Path, source) -> None:
-    """Copy the file object *source* to *dest* through a temporary file beside it."""
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    try:
-        with _os.fdopen(fd, "wb") as out:
-            if hasattr(_os, "fchmod"):
-                _os.fchmod(out.fileno(), 0o644)
-            shutil.copyfileobj(source, out)
-        _os.replace(tmp, dest)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
-@contextmanager
 def _preparation_lock():
     """Hold :data:`MODEL_DIR`'s lock while the weights are made.
 
     ``T1Prep --multi`` starts several runs at once; on a fresh install each
-    would otherwise download and convert the same files.  A no-op where
-    ``fcntl`` is missing (Windows).
+    would otherwise download and convert the same files.
     """
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
-    with open(MODEL_DIR / ".t1prep_prepare.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+    return folder_lock(MODEL_DIR)
 
 
 def _convert_missing(verbose: bool) -> None:
@@ -236,61 +196,6 @@ def _convert_missing(verbose: bool) -> None:
             made += 1
     if made and verbose:
         print(f"Prepared {made} network file(s) in {MODEL_DIR}.")
-
-
-def _download_with_progress(url: str, dest: Path) -> None:
-    """Download *url* to *dest*, printing a simple progress indicator.
-
-    Uses requests, which verifies against certifi's CA bundle: python.org's
-    macOS Python ships an OpenSSL without one until its "Install
-    Certificates.command" has run, so urllib fails there with
-    CERTIFICATE_VERIFY_FAILED.
-    """
-    import requests
-
-    def _report(downloaded: int, total_size: int) -> None:
-        if total_size <= 0:
-            print(
-                f"\r  Downloaded {downloaded // 1_048_576} MB ...",
-                end="",
-                flush=True,
-            )
-        else:
-            pct = min(100, int(100 * downloaded / total_size))
-            bar = "#" * (pct // 2) + "-" * (50 - pct // 2)
-            mb_done = downloaded // 1_048_576
-            mb_total = total_size // 1_048_576
-            print(
-                f"\r  [{bar}] {pct:3d}% ({mb_done}/{mb_total} MB)", end="", flush=True
-            )
-
-    if urlsplit(url).scheme.lower() not in ("http", "https"):
-        urlretrieve(
-            url,
-            dest,
-            reporthook=lambda blocks, block_size, total: _report(
-                blocks * block_size, total
-            ),
-        )
-        print()
-        return
-
-    verify = (
-        _os.environ.get("REQUESTS_CA_BUNDLE")
-        or _os.environ.get("CURL_CA_BUNDLE")
-        or _os.environ.get("SSL_CERT_FILE")
-        or True
-    )
-    with requests.get(url, stream=True, timeout=60, verify=verify) as response:
-        response.raise_for_status()
-        total_size = int(response.headers.get("Content-Length", 0))
-        downloaded = 0
-        with open(dest, "wb") as out:
-            for chunk in response.iter_content(chunk_size=1_048_576):
-                out.write(chunk)
-                downloaded += len(chunk)
-                _report(downloaded, total_size)
-    print()  # newline after progress bar
 
 
 def download_models(verbose: bool = True) -> None:
@@ -386,9 +291,11 @@ def prepare_model_files(verbose: bool = True) -> None:
 def main() -> None:
     """Console script entry point for ``t1prep-download-models``.
 
-    Prepares the model weights in :data:`MODEL_DIR` if not already present.
-    Pass ``--force`` to re-download them even if they are present.
+    Prepares the model weights in :data:`MODEL_DIR` and the shooting
+    templates in :data:`t1prep.templates.TEMPLATE_DIR` if not already
+    present.  Pass ``--force`` to re-download them even if they are present.
     """
+    from .. import templates
     from ..cli_help import ArgumentParser
 
     # Called without an argument this tool does its job — downloading the
@@ -396,14 +303,14 @@ def main() -> None:
     # unified behaviour (--help, "--" options) is the same as everywhere.
     parser = ArgumentParser(
         prog="t1prep-download-models",
-        description=("Prepare the model weights of T1Prep: convert the archives "
-                     "already on disk, or download them from GitHub when "
-                     "there are none."),
+        description=("Prepare the model weights and the shooting templates of "
+                     "T1Prep: convert the archives already on disk, or "
+                     "download them from GitHub when there are none."),
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Re-download model weights even if they are already present.",
+        help="Re-download model weights and templates even if they are already present.",
     )
     parser.add_argument(
         "--model-dir",
@@ -411,23 +318,38 @@ def main() -> None:
         default=None,
         help="Override the target directory for model weights.",
     )
+    parser.add_argument(
+        "--template-dir",
+        type=str,
+        default=None,
+        help="Override the target directory for the shooting templates.",
+    )
     args = parser.parse_args()
 
     if args.model_dir is not None:
         global MODEL_DIR
         MODEL_DIR = Path(args.model_dir)
-
-    if all_models_present() and not args.force:
-        print(f"All model weights already present in {MODEL_DIR}")
-        sys.exit(0)
+    if args.template_dir is not None:
+        templates.TEMPLATE_DIR = Path(args.template_dir)
 
     try:
-        if args.force:
-            print(f"--force: replacing the models in {MODEL_DIR}")
-            for f in MODEL_FILES:
-                (MODEL_DIR / f).unlink(missing_ok=True)
-            download_models(verbose=True)
-        prepare_model_files(verbose=True)
+        if all_models_present() and not args.force:
+            print(f"All model weights already present in {MODEL_DIR}")
+        else:
+            if args.force:
+                print(f"--force: replacing the models in {MODEL_DIR}")
+                for f in MODEL_FILES:
+                    (MODEL_DIR / f).unlink(missing_ok=True)
+                download_models(verbose=True)
+            prepare_model_files(verbose=True)
+        missing = [f for f in templates.TEMPLATE_SHA256
+                   if not (templates.TEMPLATE_DIR / f).is_file()]
+        if templates.in_source_tree():
+            print(f"The shooting templates are part of this source checkout: {templates._SOURCE_DIR}")
+        elif not missing and not args.force:
+            print(f"All shooting templates already present in {templates.TEMPLATE_DIR}")
+        else:
+            templates.prepare_template_files(verbose=True, force=args.force)
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

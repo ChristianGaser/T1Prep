@@ -47,9 +47,9 @@ no longer listed in the help.
 
 Three tools do a job rather than take a file, so calling them without an
 argument runs that job instead of printing the synopsis: `t1prep-gui` opens the
-launcher window, `t1prep-download-models` fetches the model weights, and
-`t1prep-make-apps` builds the macOS app bundles of the viewers. All three still
-answer `--help`.
+launcher window, `t1prep-download-models` fetches the model weights and the
+shooting templates, and `t1prep-make-apps` builds the macOS app bundles of the
+viewers. All three still answer `--help`.
 
 ## Options
 Call T1Prep without an argument for the overview, and with `--help` for the
@@ -122,9 +122,10 @@ Deformation fields:
 
 The non-linear registration to MNI152NLin2009cAsym is CAT12's optimised
 geodesic shooting, ported to C in CAT-Surface (`cat_surf.vol_shoot`): the
-affine-registered GM and WM maps are registered onto CAT12's 1.5 mm shooting
-templates (`Template_0..4_GS`) with CAT12's own setting, the one for VBM. It
-replaces deepmriprep's warp network, which T1Prep used up to 0.8.1.
+affine-registered GM and WM maps are registered onto the GM and WM of CAT12's
+1.5 mm shooting templates (`Template_0..4_GS`) with CAT12's own setting, the
+one for VBM. It replaces deepmriprep's warp network, which T1Prep used up to
+0.8.1.
 `--fmriprep` registers with a more flexible setting instead, every scheduled
 Gauss-Newton iteration with half of CAT12's regularisation: it has the better
 label accuracy in [the evaluation](../evaluation/results/README.md), but its
@@ -248,7 +249,11 @@ A retrained network is exported with
 `python -m t1prep.nn.convert model.pth --out-dir DIR` (a saved `state_dict`
 or a TorchScript archive) and placed in the model folder
 (`t1prep-download-models` prints it) under its name in
-`t1prep.nn.models.NETWORKS`.
+`t1prep.nn.models.NETWORKS`. The shooting templates of an installed T1Prep are
+downloaded into a folder beside it, `templates/<release>` in the same user
+cache; `T1PREP_TEMPLATE_DIR` replaces it and `T1PREP_TEMPLATE_URL` replaces the
+folder they are downloaded from (a mirror, or a `file://` folder on a machine
+without internet).
 
 ## Unified segmentation (experimental)
 `--unified-seg` (`use_unified_seg=1` in the defaults file, `unified_seg=True`
@@ -290,10 +295,11 @@ the unified segmentation instead of the network's, as CAT12 starts it from
 SPM's. The report records the method, its settings and the volumes of all
 six classes under `software.segmentation`.
 
-It needs cat-surf 1.2.2 or newer and the six-class templates
-`Template_{0..4}_GS_6class.nii.gz` in `templates_MNI152NLin2009cAsym` (44 MB,
-stored as uint16 like CAT12's shooting templates). The templates are not in
-the PyPI package yet, so the option needs a source checkout. From Python,
+It needs cat-surf 1.2.4 or newer and the six-class shooting templates
+`Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
+as uint16). They are the same files the default shooting registration reads
+GM and WM from. A source checkout has them in `templates_MNI152NLin2009cAsym`;
+an installed T1Prep downloads them on first use (see above). From Python,
 `t1prep.unified_seg.segment(..., template_dir=DIR)` takes them from another
 folder.
 

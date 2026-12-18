@@ -202,7 +202,7 @@ normalised = apply_LAS(brain, label)               # CSF 1/3, GM 2/3, WM 1
 | `unified_seg.brain_mask(prob, threshold=0.5)` | Where GM, WM and CSF together reach the threshold: the largest component, its cavities filled |
 | `unified_seg.to_native(mask_large, seg)`, `unified_seg.to_working_grid(mask, seg)` | A mask between the working grid and the grid of the scan (RAS order) |
 | `unified_seg.working_grid_maps(seg, mask_large)` | The affine as a DataFrame, and the corrected brain and the label map cut to the mask, as images |
-| `unified_seg.unified_templates(template_dir=None)` | The five six-class shooting templates and their voxel-to-world matrix |
+| `unified_seg.unified_templates(template_dir=None)` | The five six-class shooting templates (`Template_{0..4}_GS.nii.gz`) and their voxel-to-world matrix |
 | `unified_seg.affine_registration(data, mat, templates, template_mat, verbose=False)` | The first pass alone: the affine registration of a scan in RAS order to the templates. Returns `(world, params)`, the mapping from scan to template millimetres and cat-surf's summary |
 | `apply_LAS(t1, label, verbose=False, peaks=None)` | Global, then local intensity normalisation of a skull-stripped image, given a label map on its grid. Returns an image on the scale CSF 1/3, GM 2/3, WM 1, up to 5/3 for what is brighter than WM. `peaks` gives the intensity of pure CSF, GM and WM where it is known (None, or an entry that is None: estimated): the global mapping runs through a given peak and the local field of that tissue is held at its level |
 
@@ -219,9 +219,11 @@ the mixture mean 380.0, which moved the GM/WM boundary of the normalised
 image by 0.14 mm and its WM volume by 7% (627 against 587 ml). T1Prep's own
 pipeline does not pass `peaks`.
 
-The six-class templates `Template_{0..4}_GS_6class.nii.gz` are not in the PyPI
+The six-class templates `Template_{0..4}_GS.nii.gz` are not in the PyPI
 package. `template_dir` names a folder that holds them; without it they are
-taken from T1Prep's template folder, which has them in a source checkout only.
+taken from `T1PREP_TEMPLATE_DIR`, or from the user cache, where an installed
+T1Prep downloads them at first use (`t1prep-download-models` does it ahead of
+time). A source checkout has them in its data folder.
 
 ---
 

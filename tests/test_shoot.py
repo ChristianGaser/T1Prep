@@ -123,6 +123,8 @@ class TestConventions(unittest.TestCase):
 class TestShootingOnItsOwnTemplate(unittest.TestCase):
     def test_the_template_registers_onto_itself(self):
         templates, tmat = _shoot.shooting_templates()
+        # the registration reads GM and WM only, whatever else the files hold
+        self.assertEqual([t.shape[-1] for t in templates], [2] * 5)
         gm, wm = templates[-1][..., 0], templates[-1][..., 1]
         p1, p2 = nib.Nifti1Image(gm, tmat), nib.Nifti1Image(wm, tmat)
         out = _shoot.shoot_register(p1, p2, 1.0, regstr=0.5, n_threads=8)

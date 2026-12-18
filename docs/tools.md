@@ -20,15 +20,15 @@ in [viewers.md](viewers.md)).
 | `CAT_PlotHistogram` | Histograms of volumes, surfaces or text data |
 | `CAT_PlotBoxplot` | Box and violin plots of volumes, surfaces or text data |
 | `t1prep-make-apps` | macOS: build the viewer `.app` bundles |
-| `t1prep-download-models` | Fetch the model weights ahead of time |
+| `t1prep-download-models` | Fetch the model weights and the shooting templates ahead of time |
 | `t1prep-bbreg`, `process_longitudinal.sh` and its helpers | fMRIPrep registration and the longitudinal pipeline — see [usage.md](usage.md) |
 
 They follow the same command-line convention as `T1Prep`: no argument prints
 the synopsis, `--help` the full description, `--version` the release, and
 options are spelled with two dashes. Three of them do their job when called
 without an argument instead: `t1prep-gui` opens its window,
-`t1prep-download-models` fetches the weights and `t1prep-make-apps` builds the
-app bundles. See
+`t1prep-download-models` fetches the weights and templates and
+`t1prep-make-apps` builds the app bundles. See
 [usage.md](usage.md#command-line-conventions) for the details, including the
 single-dash spellings that are still accepted.
 

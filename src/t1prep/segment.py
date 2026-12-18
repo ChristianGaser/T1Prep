@@ -92,6 +92,7 @@ from .vessels import (
 )
 from .nn.backends import get_backend
 from .nn.models import prepare_model_files
+from .templates import prepare_template_files
 from .stages import Preprocess
 from . import unified_seg
 from ._telemetry import init_crash_reporting
@@ -1364,11 +1365,13 @@ def run_segment():
     args = parse_arguments()
     use_unified = args.unified_seg
 
-    # An unknown or uninstalled network backend (--nn-backend), or a cat-surf
-    # without the unified segmentation (--unified-seg), is a setting, not a
-    # crash: one line, before any work and before crash reporting.  The
-    # unified segmentation runs no network, so the backend does not matter.
+    # An unknown or uninstalled network backend (--nn-backend), a cat-surf
+    # without the unified segmentation (--unified-seg) or shooting templates
+    # that cannot be downloaded are a setting, not a crash: one line, before
+    # any work and before crash reporting.  The unified segmentation runs no
+    # network, so the backend does not matter.
     try:
+        prepare_template_files()
         if use_unified:
             unified_seg.check_available()
         else:
@@ -1407,8 +1410,8 @@ def run_segment():
     start = time.perf_counter()
     t1 = nib.load(t1_name)
 
-    # Ensure required model files are available (no network runs with
-    # --unified-seg)
+    # Ensure required model files are available (--unified-seg runs no
+    # network)
     if not use_unified:
         prepare_model_files()
 

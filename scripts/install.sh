@@ -605,7 +605,7 @@ main() {
   echo "  CAT_PlotHistogram      # histograms of volumes, surfaces or text data"
   echo "  CAT_PlotBoxplot        # box and violin plots of the same inputs"
   echo "  t1prep-make-apps       # macOS: .app bundles for the viewers"
-  echo "  t1prep-download-models # fetch model weights"
+  echo "  t1prep-download-models # fetch model weights + templates"
   echo "  t1prep-bbreg           # BOLD-to-T1w BBR for fMRIPrep"
   echo ""
   if [ -n "${CREATED_TEMP_DIR:-}" ]; then
