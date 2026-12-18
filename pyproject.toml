@@ -157,5 +157,8 @@ t1prep = [
 # The six-class shooting templates (44 MB as uint16) would bring the wheel
 # within 5 MB of PyPI's 100 MB limit: an installed T1Prep downloads them at
 # first use, like the network weights (t1prep.templates).
-t1prep = ["data/templates_MNI152NLin2009cAsym/Template_?_GS.nii.gz"]
+t1prep = [
+    "data/templates_MNI152NLin2009cAsym/Template_?_GS.nii.gz",
+    "data/templates_MNI152NLin2009cAsym/Template_*_GS_6class.nii.gz",
+]
 
