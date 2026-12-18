@@ -2919,3 +2919,69 @@ class TestUnreadableOnTheCommandLine(unittest.TestCase):
         status, err = self._main(str(damaged), "--headless")
         self.assertEqual(status, 1)
         self.assertIn("Bad NIfTI header", err)
+
+
+class TestNonFiniteValues(unittest.TestCase):
+    """NaN and Inf take no part in the display window.
+
+    An SPM contrast or statistic map is NaN outside its mask; np.percentile
+    then returned NaN and the window silently fell back to the whole range.
+    Inf, from a division by zero, made VTK's range -- the fallback window and
+    the bounds of the window controls -- infinite.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.data = np.random.default_rng(2).normal(100, 20, (30, 32, 28)).astype(np.float32)
+
+    def _window(self, data, name="image.nii.gz"):
+        path = self.tmp / name
+        nib.save(nib.Nifti1Image(data, np.eye(4)), str(path))
+        viewer = CatImageViewer(percentile_range=(3.0, 97.0))
+        viewer.load_image(str(path))
+        window, level = viewer.get_window_level()
+        return viewer, (level - window / 2, level + window / 2)
+
+    def _expected(self, data):
+        return np.percentile(data[np.isfinite(data)], [3.0, 97.0])
+
+    def test_nan_outside_a_mask(self):
+        data = self.data.copy()
+        data[:15] = np.nan                       # half the volume
+        _, (low, high) = self._window(data)
+        expected = self._expected(data)
+        self.assertAlmostEqual(low, expected[0], places=3)
+        self.assertAlmostEqual(high, expected[1], places=3)
+
+    def test_inf_makes_neither_window_nor_range_infinite(self):
+        data = self.data.copy()
+        data[:2] = np.inf                        # more than the 3 % cut off
+        data[2:4] = -np.inf
+        viewer, (low, high) = self._window(data)
+        expected = self._expected(data)
+        self.assertAlmostEqual(low, expected[0], places=3)
+        self.assertAlmostEqual(high, expected[1], places=3)
+        finite = data[np.isfinite(data)]
+        self.assertEqual(viewer.intensity_range(),
+                         (float(finite.min()), float(finite.max())))
+
+    def test_nothing_finite_at_all(self):
+        viewer, window = self._window(np.full((5, 6, 7), np.nan, np.float32))
+        self.assertEqual(window, (0.0, 1.0))
+        self.assertEqual(viewer.intensity_range(), (0.0, 1.0))
+
+    def test_a_4d_image_with_nan(self):
+        data = np.stack([self.data, self.data + 1000.0], axis=-1)
+        data[:10] = np.nan
+        _, (low, high) = self._window(data, "series.nii.gz")
+        expected = self._expected(data)
+        self.assertAlmostEqual(low, expected[0], places=2)
+        self.assertAlmostEqual(high, expected[1], places=2)
+
+    def test_finite_images_keep_their_window(self):
+        _, (low, high) = self._window(self.data)
+        expected = np.percentile(self.data, [3.0, 97.0])
+        self.assertAlmostEqual(low, expected[0], places=3)
+        self.assertAlmostEqual(high, expected[1], places=3)

@@ -274,8 +274,11 @@ selected. The status bar repeats the position in **editable** mm and voxel
 boxes, so a peak coordinate from a table can be typed in, with buttons for the
 origin and the strongest voxel.
 
-The display range can be dragged over the **intensity histogram** in the control
-panel; the two handles are the ends of the window.
+The display range starts at the 3rd to 97th percentile of the finite values (NaN
+outside the mask of a statistical map and Inf are left out; `--percentile`,
+`--no-percentile`, `--range-bkg` change it) and can be dragged over the
+**intensity histogram** in the control panel; the two handles are the ends of the
+window.
 
 ### Several volumes
 

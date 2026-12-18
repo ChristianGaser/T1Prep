@@ -33,7 +33,9 @@ and the region name when an atlas has been selected.  The status bar repeats
 the position in editable boxes, so a coordinate from a table can be typed in,
 next to buttons for the origin and the strongest voxel.
 
-Display intensities are scaled to the 3rd--97th percentile range by default and
+Display intensities are scaled to the 3rd--97th percentile range by default --
+of the finite values, so NaN outside the mask of a statistical map and Inf do
+not count -- and
 can be set by dragging the two handles over the intensity histogram in the
 control panel.
 
@@ -400,6 +402,20 @@ def _volume_of(image, index: int):
     extract.SetComponents(int(index))
     extract.Update()
     return extract.GetOutput()
+
+
+def _finite_range(array, component: int = 0) -> Optional[Tuple[float, float]]:
+    """Lowest and highest finite value of one component of a VTK array.
+
+    None when there is none -- an image of NaN only, or no array at all.
+    """
+    if array is None:
+        return None
+    get = getattr(array, "GetFiniteRange", None) or array.GetRange
+    low, high = (float(v) for v in get(component))
+    if not (math.isfinite(low) and math.isfinite(high)) or low > high:
+        return None
+    return (low, high)
 
 
 def _check_volume_index(path: str, index: int, count: int):
@@ -2603,6 +2619,14 @@ class CatImageViewer:
             try:
                 arr = self._window_sample()
                 if arr is not None:
+                    finite = np.isfinite(arr)
+                    if not finite.all():
+                        # NaN outside the mask of a statistical map made
+                        # np.percentile return NaN, so the window fell back to
+                        # the whole range; Inf from a division by zero could
+                        # make it infinite.  Only finite values count.
+                        arr = arr[finite]
+                if arr is not None and arr.size:
                     lo_pct, hi_pct = np.percentile(
                         arr, list(self.percentile_range))
                     if hi_pct > lo_pct:
@@ -2629,12 +2653,20 @@ class CatImageViewer:
         return _apply_rescale(_volume_of(self._all_volumes, index), *self._rescale)
 
     def _range_of_all_volumes(self) -> Tuple[float, float]:
-        """Lowest and highest real intensity over every volume."""
+        """Lowest and highest finite real intensity over every volume.
+
+        Finite, because this is the fallback display window and the bounds of
+        the window controls: VTK's own range skips NaN but not +/-Inf.  An
+        image without a single finite value gets VTK's empty range, (0, 1).
+        """
         if self.volume_count == 1:
-            low, high = self._image.GetScalarRange()
-            return (float(low), float(high))
+            found = _finite_range(self._image.GetPointData().GetScalars())
+            return found if found is not None else (0.0, 1.0)
         scalars = self._all_volumes.GetPointData().GetScalars()
-        ranges = [scalars.GetRange(c) for c in range(self.volume_count)]
+        ranges = [r for r in (_finite_range(scalars, c)
+                              for c in range(self.volume_count)) if r is not None]
+        if not ranges:
+            return (0.0, 1.0)
         slope, intercept = self._rescale
         ends = sorted((min(r[0] for r in ranges) * slope + intercept,
                        max(r[1] for r in ranges) * slope + intercept))
