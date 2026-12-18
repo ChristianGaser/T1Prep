@@ -346,6 +346,16 @@ class TestAvailability(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "six-class.*" + re.escape(folder)):
                 useg.check_available(folder)
 
+    def test_cat12s_three_class_templates_are_refused(self):
+        # CAT12's own Template_*_GS: GM, WM and the background
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(useg, "cat_surf", _current_cat_surf()):
+            for name in useg.UNIFIED_TEMPLATES:
+                nib.save(nib.Nifti1Image(np.full((3, 4, 5, 3), 1 / 3, np.float32), np.eye(4)),
+                         Path(folder) / f"{name}.nii.gz")
+            with self.assertRaisesRegex(RuntimeError, r"6 classes.*has 3"):
+                useg.check_available(folder)
+
 
 class TestAnotherTemplateFolder(unittest.TestCase):
     """``template_dir``: the templates of a caller that brings its own."""
@@ -369,6 +379,18 @@ class TestAnotherTemplateFolder(unittest.TestCase):
         for tpl in templates:
             self.assertEqual(tpl.shape, (3, 4, 5, 6))
             np.testing.assert_allclose(tpl.sum(-1), 1, rtol=1e-5)
+
+    def test_a_zero_prior_is_raised_to_the_floor(self):
+        # the shipped templates keep GM and WM as CAT12 has them, zeros included
+        one_hot = np.zeros((3, 4, 5, 6), np.float32)
+        one_hot[..., 5] = 1.0
+        for name in useg.UNIFIED_TEMPLATES:
+            nib.save(nib.Nifti1Image(one_hot, self.mat), self.folder / f"{name}.nii.gz")
+        templates, _ = useg.unified_templates(self.folder)
+        floor = useg.TEMPLATE_FLOOR
+        for tpl in templates:
+            np.testing.assert_allclose(tpl[..., :5], floor / (1 + 5 * floor), rtol=1e-5)
+            np.testing.assert_allclose(tpl.sum(-1), 1, rtol=1e-6)
 
     def test_a_missing_template_is_not_looked_up_elsewhere(self):
         (self.folder / f"{useg.UNIFIED_TEMPLATES[2]}.nii.gz").unlink()
@@ -441,20 +463,39 @@ class TestThePublicNames(unittest.TestCase):
         self.assertIn("unified_seg", t1prep.__all__)
 
 
-@unittest.skipUnless(
-    all((_SRC / "t1prep" / "data" / "templates_MNI152NLin2009cAsym" / f"{n}.nii.gz").is_file()
-        for n in useg.UNIFIED_TEMPLATES),
-    "six-class templates not in this tree")
+_TEMPLATES = _SRC / "t1prep" / "data" / "templates_MNI152NLin2009cAsym"
+
+
+@unittest.skipUnless(all((_TEMPLATES / f"{n}.nii.gz").is_file() for n in useg.UNIFIED_TEMPLATES),
+                     "shooting templates not in this tree")
 class TestTemplates(unittest.TestCase):
-    def test_five_six_class_templates_on_the_shooting_grid(self):
-        folder = _SRC / "t1prep" / "data" / "templates_MNI152NLin2009cAsym"
-        grid = nib.load(folder / "Template_4_GS.nii.gz")
+    """The one template series of the default registration and of --unified-seg."""
+
+    def test_six_classes_that_sum_to_one_on_one_grid(self):
+        # CAT12's GM and WM are kept to the integer, so that the default
+        # registration reads what it always read; where they sum to more than
+        # one (a few hundred voxels, up to 1.43) the other four classes are
+        # zero, and unified_templates() renormalises.
+        grid = nib.load(_TEMPLATES / "Template_4_GS.nii.gz")
         for name in useg.UNIFIED_TEMPLATES:
             with self.subTest(template=name):
-                img = nib.load(folder / f"{name}.nii.gz")
-                self.assertEqual(img.shape, grid.shape[:3] + (6,))
+                img = nib.load(_TEMPLATES / f"{name}.nii.gz")
+                self.assertEqual(img.shape, grid.shape[:3] + (useg.N_CLASSES,))
                 np.testing.assert_allclose(img.affine, grid.affine)
+                # stored as CAT12 stores its GM and WM: uint16, 2^-16 per unit
+                self.assertEqual(img.get_data_dtype(), np.uint16)
+                self.assertEqual(img.dataobj.slope, 2.0 ** -16)
+                raw = np.asarray(img.dataobj.get_unscaled(), dtype=np.int64)
+                over = raw[..., :2].sum(-1) > 65536
+                self.assertLess(over.sum(), 400)
+                np.testing.assert_array_equal(raw.sum(-1)[~over], 65536)
+                np.testing.assert_array_equal(raw[..., 2:][over], 0)
 
+    def test_the_loader_gives_probabilities_that_sum_to_one(self):
+        templates, _ = useg.unified_templates()
+        for tpl in templates:
+            np.testing.assert_allclose(tpl.sum(-1), 1.0, atol=1e-5)
+            self.assertGreater(tpl.min(), 0)  # no class is forbidden
 
 class TestCommandLines(unittest.TestCase):
     """--unified-seg goes from t1prep-run and the Python API to segment.py."""
