@@ -20,6 +20,11 @@ permissions:
 jobs:
   build:
     name: Build distribution
+    # Only code releases are tagged v<version>.  The templates and network
+    # weights an installed T1Prep downloads are releases of their own
+    # (templates-2026.12); publishing one must not start a PyPI upload that
+    # then fails at the tag check.  workflow_dispatch has no release tag.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -47,6 +52,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Check that the files an installed T1Prep downloads exist
+        # The templates and the network weights are not in the wheel; an
+        # installed T1Prep fetches them from the GitHub releases pinned in
+        # src/t1prep/templates.py and src/t1prep/nn/models.py.  0.9.7 reached
+        # PyPI while its templates release did not exist, so every installed
+        # run failed.  `make release` checks the same, but a release made in
+        # the web UI never runs it.
+        run: |
+          python -m pip install numpy requests
+          python scripts/check_release_assets.py
 
       - name: Install build dependencies
         run: python -m pip install --upgrade build
