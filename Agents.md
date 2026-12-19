@@ -104,6 +104,7 @@ T1Prep/
 │   ├── dice.sh                     # Dice similarity metric wrapper
 │   ├── qa_calibrate.py             # Derive QA rating bounds from BrainWeb Phantom runs
 │   ├── mem_probe.py                # Per-stage time and memory probe of the volume pipeline (dev)
+│   ├── check_release_assets.py     # Release preflight: the downloads of an install are on GitHub (make release)
 │   ├── process_longitudinal.sh     # Batch longitudinal processing
 │   ├── realign_longitudinal.sh     # Longitudinal rigid realignment
 │   ├── warp_longitudinal.sh       # Longitudinal low-dimensional non-linear registration
@@ -168,7 +169,8 @@ T1Prep/
 | Installation process (PyPI distribution) | `pyproject.toml`, `README_pypi.md` |
 | Docker configuration | `docs/installation.md` -> Docker section |
 | Docker configuration | `Dockerfile` |
-| Version number | `src/t1prep/__init__.py` (canonical — pyproject.toml derives via setuptools attr, scripts/T1Prep_utils.sh reads it via awk); `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release ("Publish to PyPI" refuses a tag ≠ `__version__`; the Dockerfile is pinned after a successful publish); README badges |
+| Version number | `src/t1prep/__init__.py` (canonical — pyproject.toml derives via setuptools attr, scripts/T1Prep_utils.sh reads it via awk); `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release ("Publish to PyPI" refuses a tag ≠ `__version__`; the Dockerfile is pinned after a successful publish), and stops first unless every file an install downloads is on GitHub as pinned (`scripts/check_release_assets.py`, which "Publish to PyPI" runs too); README badges |
+| `TEMPLATE_RELEASE` / `TEMPLATE_SHA256` (`src/t1prep/templates.py`), `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` (`templates-2026.12`; "Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads |
 
 ### Core File Relationships
 
@@ -364,7 +366,8 @@ stages free of framework details.
 - **Retrained model**: export the `state_dict` with
   `nn.convert.save_state_dict` (or `python -m t1prep.nn.convert model.pth`),
   not with `torch.jit.trace`, and give the file its name from `nn.models.NETWORKS`.
-  Ship new weights as the asset of a new GitHub release, set
+  Ship new weights as the asset of a new GitHub release (published before
+  the code release, tag without a leading `v`), set
   `nn.models.MODEL_RELEASE` to its tag (installs then fetch them into a
   folder of their own instead of keeping the old weights, and stop
   converting deepmriprep's archives), and replace the archives in

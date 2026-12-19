@@ -52,6 +52,11 @@ t1prep-gui
 # Sanity check
 python -m compileall src
 
+# Release: the templates and model zip an install downloads must be on GitHub
+# as pinned (scripts/check_release_assets.py), then bump, commit, tag
+make release-check
+make release VERSION=x.y.z
+
 # Tests
 pytest
 
@@ -124,7 +129,8 @@ See [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) for details.
 | Installation process | `docs/installation.md`, `README.md`, `README_pypi.md`, `scripts/install.sh` (bash bootstrapper is secondary to `pip install T1Prep`) |
 | Docker configuration | `docs/installation.md`, `Dockerfile` |
 | Supported Python range | `pyproject.toml` classifiers, `.github/workflows/tests.yml` matrix, `scripts/T1Prep_utils.sh`, `scripts/install.sh`, README badges, `docs/installation.md`, `Agents.md`; new Pythons also need cat-surf wheels (CAT-Surface `cat_surface_cython/pyproject.toml`) |
-| Version number | `src/t1prep/__init__.py` is the single source of truth — `pyproject.toml` derives via `setuptools.dynamic`, `scripts/T1Prep_utils.sh` awks it. `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release is created ("Publish to PyPI" refuses a tag that differs from `__version__`; the Dockerfile pin follows a successful publish). Also update README badges. |
+| Version number | `src/t1prep/__init__.py` is the single source of truth — `pyproject.toml` derives via `setuptools.dynamic`, `scripts/T1Prep_utils.sh` awks it. `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release is created ("Publish to PyPI" refuses a tag that differs from `__version__`; the Dockerfile pin follows a successful publish). It stops first unless every file an install downloads is on GitHub as pinned (`scripts/check_release_assets.py`, run by "Publish to PyPI" too). Also update README badges. |
+| `TEMPLATE_RELEASE` / `TEMPLATE_SHA256` (`src/t1prep/templates.py`), `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` (`templates-2026.12`; "Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads |
 
 ## Command-Line Conventions
 

@@ -18,10 +18,13 @@ permissions:
 
 jobs:
   bump-dockerfile:
+    # head_branch is the release tag; a data release (templates-2026.12)
+    # skips "Publish to PyPI" and has no version to pin
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'release')
+       github.event.workflow_run.event == 'release' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main

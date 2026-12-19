@@ -16,7 +16,17 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import urlretrieve
 
-__all__ = ["download_with_progress", "folder_lock", "user_cache_dir", "write_atomically"]
+__all__ = [
+    "DOWNLOAD_TIMEOUT",
+    "download_with_progress",
+    "folder_lock",
+    "requests_verify",
+    "user_cache_dir",
+    "write_atomically",
+]
+
+#: Seconds requests waits for a connection or for the next bytes of a download.
+DOWNLOAD_TIMEOUT = 60
 
 
 def user_cache_dir() -> Path:
@@ -69,6 +79,20 @@ def folder_lock(folder: Path):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
+def requests_verify():
+    """requests' ``verify`` argument: the environment's CA bundle, else certifi's.
+
+    requests itself reads ``REQUESTS_CA_BUNDLE`` and ``CURL_CA_BUNDLE``, not
+    ``SSL_CERT_FILE``, where OpenSSL users point theirs.
+    """
+    return (
+        os.environ.get("REQUESTS_CA_BUNDLE")
+        or os.environ.get("CURL_CA_BUNDLE")
+        or os.environ.get("SSL_CERT_FILE")
+        or True
+    )
+
+
 def download_with_progress(url: str, dest: Path) -> None:
     """Download *url* to *dest*, printing a simple progress indicator.
 
@@ -106,13 +130,9 @@ def download_with_progress(url: str, dest: Path) -> None:
         print()
         return
 
-    verify = (
-        os.environ.get("REQUESTS_CA_BUNDLE")
-        or os.environ.get("CURL_CA_BUNDLE")
-        or os.environ.get("SSL_CERT_FILE")
-        or True
-    )
-    with requests.get(url, stream=True, timeout=60, verify=verify) as response:
+    with requests.get(
+        url, stream=True, timeout=DOWNLOAD_TIMEOUT, verify=requests_verify()
+    ) as response:
         response.raise_for_status()
         total_size = int(response.headers.get("Content-Length", 0))
         downloaded = 0
