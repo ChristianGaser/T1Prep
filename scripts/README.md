@@ -18,7 +18,9 @@ This directory contains the shell scripts behind the T1Prep command-line interfa
 The tools T1Prep ships answer the same way, with `CAT_VolView` as the template
 (the bootstrap helpers `install.sh`, `activate_env.sh` and `run_with_env.sh` and
 the dev scripts `qa_calibrate.py` and `mem_probe.py` do not; `install.sh` starts
-installing whatever its arguments are):
+installing whatever its arguments are; the release check
+`check_release_assets.py` answers `--help` and `--version`, but called bare it
+checks, like `t1prep-download-models`, whose downloads it checks):
 
 | You type | You get |
 |----------|---------|
@@ -43,6 +45,7 @@ in [`T1Prep_utils.sh`](#t1prep_utilssh) for the bash scripts and
 - [Longitudinal Processing](#longitudinal-processing)
 - [Evaluation](#evaluation)
 - [CAT Surface & Volume Tools](#cat-surface--volume-tools)
+- [Release](#release)
 - [Internal Utilities](#internal-utilities)
 
 ---
@@ -580,6 +583,44 @@ Extracts specific fields from T1Prep JSON report files (`report/log_<name>.json`
 | `subjectmeasures.vol_WMH` | WMH volume in mL |
 | `subjectmeasures.vol_rel_WMH` | WMH volume relative to WM |
 | `qualitymeasures` | All quality measures |
+
+---
+
+## Release
+
+### `check_release_assets.py`
+
+The release preflight. The wheel leaves out what is too large for PyPI, and an
+installed T1Prep downloads it from GitHub releases of their own: the shooting
+templates (one file per `TEMPLATE_SHA256` key, from the release
+`TEMPLATE_RELEASE` in `src/t1prep/templates.py`) and the network weights
+(`MODEL_ZIP_URL`, from the release `MODEL_RELEASE` in
+`src/t1prep/nn/models.py`). T1Prep 0.9.7 reached PyPI while `templates-2026.12`
+did not exist, so every pip-installed run failed, and so did `docker build`.
+
+The script reads these pins from the checkout and fetches every URL the way
+the runtime does (requests, redirects followed). It passes when each URL
+answers HTTP 200 and each template's SHA-256 is the pinned one; the model
+archive (~200 MB) is asked for its status only. `T1PREP_TEMPLATE_URL` and
+`T1PREP_MODEL_ZIP_URL` are ignored, since what counts is what a fresh install
+downloads.
+
+```bash
+make release VERSION=x.y.z              # runs it before it bumps, commits or tags
+make release-check                      # the check alone
+python scripts/check_release_assets.py  # the same, with this Python
+```
+
+It needs numpy and requests, like T1Prep. `make` takes the project venv `env/`
+when there is one and `python3` otherwise; `PYTHON=/path/to/python` picks
+another. "Publish to PyPI" runs the check before it builds as well, so a
+release made in the GitHub web UI is checked too. Publish a templates or
+weights release before the code that pins it, and tag it without a leading `v`
+(`templates-2026.12`): "Publish to PyPI" builds only for `v` tags.
+
+**Exit status:** 0 when every file is there; 1 otherwise, with each file that
+is missing (its HTTP status) or different (its SHA-256) listed under its
+release.
 
 ---
 

@@ -78,7 +78,8 @@ _DEEPMRIPREP_MODELS: Path | None = _deepmriprep_models()
 
 #: The GitHub release whose archive holds the weights.  They are kept in a
 #: folder named after it, so the weights of another release never mix with
-#: them or pass for them.
+#: them or pass for them.  ``make release`` stops unless the archive is there
+#: (``scripts/check_release_assets.py``).
 MODEL_RELEASE: str = "v0.2.0-beta"
 
 #: The release that holds deepmriprep's own networks, whose TorchScript

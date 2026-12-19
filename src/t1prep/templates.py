@@ -20,7 +20,10 @@ into place, so a broken or foreign file never passes for a template.
 New templates are a new release: upload the five files as its assets, set
 :data:`TEMPLATE_RELEASE` to its tag and :data:`TEMPLATE_SHA256` to their
 checksums.  ``tests/test_templates.py`` holds the checksums against the files
-of the source tree.
+of the source tree.  Publish that release before the code that pins it, with a
+tag that does not start with ``v`` ("Publish to PyPI" builds those):
+``make release`` stops unless ``scripts/check_release_assets.py`` downloads
+every template as pinned.
 """
 
 from __future__ import annotations
