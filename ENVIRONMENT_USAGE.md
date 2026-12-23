@@ -106,14 +106,14 @@ python --version
 
 ```bash
 # Method 1: Installed entry point (recommended)
-CAT_SurfView src/t1prep/data/templates_surfaces_32k/lh.central.freesurfer.gii
+CAT_SurfView surf/lh.central.sub-01.gii
 
 # Method 2: Using generic runner
-./scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py src/t1prep/data/templates_surfaces_32k/lh.central.freesurfer.gii
+./scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py surf/lh.central.sub-01.gii
 
 # Method 3: Manual activation
 source scripts/activate_env.sh
-python src/t1prep/gui/cat_surf_view.py src/t1prep/data/templates_surfaces_32k/lh.central.freesurfer.gii
+python src/t1prep/gui/cat_surf_view.py surf/lh.central.sub-01.gii
 ```
 
 ### Running the Launcher

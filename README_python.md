@@ -220,10 +220,15 @@ image by 0.14 mm and its WM volume by 7% (627 against 587 ml). T1Prep's own
 pipeline does not pass `peaks`.
 
 The six-class templates `Template_{0..4}_GS.nii.gz` are not in the PyPI
-package. `template_dir` names a folder that holds them; without it they are
-taken from `T1PREP_TEMPLATE_DIR`, or from the user cache, where an installed
-T1Prep downloads them at first use (`t1prep-download-models` does it ahead of
-time). A source checkout has them in its data folder.
+package. `template_dir` names a folder that holds them; without it they come
+with the other templates and atlases from
+[CAT-Templates](https://github.com/ChristianGaser/CAT-Templates),
+downloaded at first use (`t1prep-download-models` does it ahead of time).
+
+`t1prep.templates.folder(name)` returns the path of any of its folders and
+downloads the folder first if needed, e.g.
+`folder("templates_surfaces_32k") / "lh.sphere.freesurfer.gii"`. In a shell,
+`python -m t1prep.templates --folder templates_surfaces_32k` prints that path.
 
 ---
 
@@ -368,7 +373,7 @@ cli.surf_reduce("lh.central.sub-01.gii", "lh.reduced.gii", ratio=0.25)
 cli.surf_resample(
     "lh.central.sub-01.gii",            # the surface
     "lh.sphere.reg.sub-01.gii",         # its registered sphere
-    "lh.sphere.freesurfer.gii",         # target sphere (data/templates_surfaces_32k)
+    "lh.sphere.freesurfer.gii",         # target sphere (templates_surfaces_32k)
     None,                               # no resampled surface wanted
     input_values_file="lh.thickness.sub-01",
     output_values_file="lh.thickness.resampled.sub-01",
