@@ -50,6 +50,8 @@ try:
 except Exception as exc:  # pragma: no cover - depends on optional GUI deps
     raise unittest.SkipTest(f"cat_surf_view unavailable: {exc}")
 
+from t1prep.templates import folder  # noqa: E402
+
 
 class TestLogPDetection(unittest.TestCase):
 
@@ -168,7 +170,7 @@ class TestScalarsOnlyGifti(unittest.TestCase):
 
     def test_real_mesh_is_not_an_overlay(self):
         template = (
-            _SRC / "t1prep" / "data" / "templates_surfaces_32k" / "lh.central.freesurfer.gii"
+            folder("templates_surfaces_32k") / "lh.central.freesurfer.gii"
         )
         if not template.exists():  # pragma: no cover - depends on packaged data
             self.skipTest("template surfaces not installed")
@@ -328,8 +330,7 @@ class TestThresholdWidget(unittest.TestCase):
 class TestPresets(unittest.TestCase):
     """-preset applies several options at once."""
 
-    MESH = str(_SRC / "t1prep" / "data" / "templates_surfaces_32k"
-               / "lh.central.freesurfer.gii")
+    MESH = str(folder("templates_surfaces_32k") / "lh.central.freesurfer.gii")
 
     def _opts(self, *args):
         return parse_args([self.MESH, *args])
@@ -450,7 +451,7 @@ class TestCombinedHemisphereMesh(unittest.TestCase):
     hemisphere and the six-view montage showed only part of the surface.
     """
 
-    TEMPLATES = _SRC / "t1prep" / "data" / "templates_surfaces_32k"
+    TEMPLATES = folder("templates_surfaces_32k")
 
     def setUp(self):
         if not self.TEMPLATES.exists():  # pragma: no cover - depends on packaged data
@@ -1272,8 +1273,7 @@ class TestFoldedCurvature(unittest.TestCase):
     the curvature of the folded one.
     """
 
-    TEMPLATES = (Path(__file__).resolve().parents[1] / "src" / "t1prep" / "data"
-                 / "templates_surfaces_32k")
+    TEMPLATES = folder("templates_surfaces_32k")
 
     class _Stub:
         _folded_curvature = Viewer._folded_curvature
@@ -1444,8 +1444,7 @@ class TestAtlasBorders(unittest.TestCase):
         path = next((p for n, p in atlases.items() if "aparc_DK40" in n), None)
         if path is None:
             self.skipTest("DK40 atlas not installed")
-        templates = (Path(__file__).resolve().parents[1] / "src" / "t1prep" / "data"
-                     / "templates_surfaces_32k" / "lh.central.freesurfer.gii")
+        templates = (folder("templates_surfaces_32k") / "lh.central.freesurfer.gii")
         if not templates.exists():
             self.skipTest("surface templates not installed")
         poly = read_mesh_pair(str(templates))[0]
@@ -1462,8 +1461,7 @@ class TestAtlasHemisphereOrder(unittest.TestCase):
     every border — in the wrong place.
     """
 
-    ATLASES = (Path(__file__).resolve().parents[1] / "src" / "t1prep" / "data"
-               / "atlases_surfaces_32k")
+    ATLASES = folder("atlases_surfaces_32k")
 
     class _Stub:
         set_atlas = Viewer.set_atlas

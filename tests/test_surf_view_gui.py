@@ -23,9 +23,10 @@ _SRC = _ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-_DATA = _SRC / "t1prep" / "data"
-_SURFACES = _DATA / "templates_surfaces_32k"
-_ATLASES = _DATA / "atlases_surfaces_32k"
+from t1prep.templates import folder  # noqa: E402
+
+_SURFACES = folder("templates_surfaces_32k")
+_ATLASES = folder("atlases_surfaces_32k")
 
 if os.environ.get("QT_QPA_PLATFORM", "") in ("offscreen", "minimal"):
     raise unittest.SkipTest("no window system for an OpenGL viewer")

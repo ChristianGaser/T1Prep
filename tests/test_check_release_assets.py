@@ -32,7 +32,9 @@ if str(_SRC) not in sys.path:
 from t1prep import templates  # noqa: E402
 from t1prep.nn import models  # noqa: E402
 
-_GITHUB = "https://github.com/ChristianGaser/T1Prep/releases/download/"
+_GITHUB = "https://github.com/ChristianGaser/"
+_TEMPLATES = f"{_GITHUB}CAT-Templates/releases/download/"
+_MODELS = f"{_GITHUB}T1Prep/releases/download/"
 
 
 def _load_script():
@@ -208,17 +210,17 @@ class socket_closed:
 
 
 class TestReleaseFiles(unittest.TestCase):
-    def test_every_template_and_the_model_archive(self):
+    def test_every_template_archive_and_the_model_archive(self):
         files = check.release_files()
-        self.assertEqual(len(files), len(templates.TEMPLATE_SHA256) + 1)
-        for f, (name, sha256) in zip(files, templates.TEMPLATE_SHA256.items()):
+        self.assertEqual(len(files), len(templates.ARCHIVES) + 1)
+        for f, (name, pin) in zip(files, templates.ARCHIVES.items()):
             self.assertEqual(f.release, templates.TEMPLATE_RELEASE)
-            self.assertEqual(f.url, f"{_GITHUB}{templates.TEMPLATE_RELEASE}/{name}")
-            self.assertEqual(f.sha256, sha256)
+            self.assertEqual(f.url, f"{_TEMPLATES}{templates.TEMPLATE_RELEASE}/{name}")
+            self.assertEqual(f.sha256, pin.sha256)
         archive = files[-1]
         self.assertEqual(archive.release, models.MODEL_RELEASE)
         self.assertEqual(
-            archive.url, f"{_GITHUB}{models.MODEL_RELEASE}/T1Prep_Models.zip"
+            archive.url, f"{_MODELS}{models.MODEL_RELEASE}/T1Prep_Models.zip"
         )
         self.assertIsNone(archive.sha256)
 
@@ -240,7 +242,7 @@ class TestMain(_WithAServer):
     }
 
     def files(self, release="templates-2026.12", pin_1=b"level 1"):
-        pin = "TEMPLATE_RELEASE in src/t1prep/templates.py"
+        pin = "src/t1prep/data/templates.tsv"
         return [
             check.ReleaseFile(
                 release, pin, self.url(f"/{release}/T_0.nii.gz"), _sha256(b"level 0")
@@ -278,7 +280,7 @@ class TestMain(_WithAServer):
         self.assertIn("2 of 3 files", err)
         self.assertIn(
             "GitHub release templates-1999.01 "
-            "(TEMPLATE_RELEASE in src/t1prep/templates.py)",
+            "(src/t1prep/data/templates.tsv)",
             err,
         )
         self.assertIn("T_0.nii.gz: HTTP 404", err)
@@ -319,7 +321,7 @@ class TestCommandLine(unittest.TestCase):
     def test_help(self):
         result = self.run_script("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("TEMPLATE_SHA256", result.stdout)
+        self.assertIn("templates.tsv", result.stdout)
         self.assertIn("--version", result.stdout)
 
     def test_version(self):
@@ -347,10 +349,7 @@ class TestMakeRelease(_WithAServer):
 
     def setUp(self):
         super().setUp()
-        self.fake = {
-            name: f"level {k}".encode()
-            for k, name in enumerate(templates.TEMPLATE_SHA256)
-        }
+        self.fake = {name: f"archive {name}".encode() for name in templates.ARCHIVES}
         for name, data in self.fake.items():
             self.server.routes[f"/{templates.TEMPLATE_RELEASE}/{name}"] = data
         self.server.routes[f"/{models.MODEL_RELEASE}/T1Prep_Models.zip"] = b"zip"
@@ -368,11 +367,14 @@ class TestMakeRelease(_WithAServer):
         shutil.copy2(_ROOT / "Makefile", self.repo)
 
         # the downloads come from the test server, and the pins are its files'
-        self.edit(models.__file__, _GITHUB, self.server.base + "/")
-        self.edit(templates.__file__, _GITHUB, self.server.base + "/")
+        self.edit(models.__file__, _MODELS, self.server.base + "/")
+        self.edit(templates.__file__, _TEMPLATES, self.server.base + "/")
+        (self.repo / "src" / "t1prep" / "data").mkdir()
+        for path in (templates.MANIFEST_FILE, templates.MANIFEST_FILE.with_name("__init__.py")):
+            shutil.copy2(path, self.repo / "src" / "t1prep" / "data")
         for name, data in self.fake.items():
             self.edit(
-                templates.__file__, templates.TEMPLATE_SHA256[name], _sha256(data)
+                templates.MANIFEST_FILE, templates.ARCHIVES[name].sha256, _sha256(data)
             )
 
         self.env = dict(
@@ -424,9 +426,9 @@ class TestMakeRelease(_WithAServer):
 
     def test_a_missing_template_release_stops_before_the_bump(self):
         self.edit(
-            templates.__file__,
-            f'TEMPLATE_RELEASE: str = "{templates.TEMPLATE_RELEASE}"',
-            'TEMPLATE_RELEASE: str = "templates-1999.01"',
+            templates.MANIFEST_FILE,
+            f"release\t{templates.TEMPLATE_RELEASE}\n",
+            "release\t1999.01\n",
         )
         self.git("commit", "-q", "-am", "pin a release that does not exist")
         head, version = self.git("rev-parse", "HEAD"), self.version()
@@ -434,7 +436,7 @@ class TestMakeRelease(_WithAServer):
         result = self.make_release()
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("GitHub release templates-1999.01", result.stderr)
+        self.assertIn("GitHub release 1999.01", result.stderr)
         self.assertIn("Nothing was bumped, committed or tagged.", result.stderr)
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.git("tag"), "")
@@ -445,7 +447,7 @@ class TestMakeRelease(_WithAServer):
         result = self.make_release()
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        n_files = len(templates.TEMPLATE_SHA256) + 1
+        n_files = len(templates.ARCHIVES) + 1
         self.assertIn(f"All {n_files} files are there.", result.stdout)
         self.assertEqual(self.git("tag"), "v99.0.0")
         self.assertEqual(self.version(), '__version__ = "99.0.0"')

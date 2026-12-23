@@ -22,10 +22,10 @@ _SRC = _Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in _sys.path:
     _sys.path.insert(0, str(_SRC))
 
-from t1prep.utils import DATA_PATH_T1PREP
+from t1prep.templates import folder
 
-ATLAS_DIR = DATA_PATH_T1PREP / "atlases_surfaces_32k"
-TEMPLATE_DIR = DATA_PATH_T1PREP / "templates_surfaces_32k"
+ATLAS_DIR = folder("atlases_surfaces_32k")
+TEMPLATE_DIR = folder("templates_surfaces_32k")
 
 #: Atlases taken from their native fs_LR release, with the parcel count each
 #: publication defines per hemisphere.

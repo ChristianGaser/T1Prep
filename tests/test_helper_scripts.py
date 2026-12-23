@@ -18,18 +18,25 @@ real surfaces and look at exactly the part that was wrong:
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPTS = _ROOT / "scripts"
-_DATA = _ROOT / "src" / "t1prep" / "data"
+_SRC = _ROOT / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from t1prep.templates import folder  # noqa: E402
 
 # Stands in for the interpreter: keeps the program it is given on stdin and
-# the job it is given in the environment, and ends with $STUB_STATUS.
+# the job it is given in the environment, and ends with $STUB_STATUS.  Where
+# the templates are is asked of the real one.
 _STUB = '''\
 #!/bin/sh
+case "$*" in *t1prep.templates*) exec "$REAL_PYTHON" "$@" ;; esac
 n=$(ls "$STUB_DIR" | grep -c '\\.job$')
 cat > "$STUB_DIR/$n.program"
 {
@@ -73,7 +80,7 @@ class _WithAStandInInterpreter(unittest.TestCase):
             capture_output=True, text=True, timeout=120, cwd=self.cwd,
             # The helpers run "${python:-python3}"
             env=dict(os.environ, python=str(self.stub), STUB_DIR=str(self.calls),
-                     STUB_STATUS=str(status)))
+                     STUB_STATUS=str(status), REAL_PYTHON=sys.executable))
         jobs = []
         for path in sorted(self.calls.glob("*.job"), key=lambda p: int(p.stem)):
             job = dict(line.split("=", 1) for line in path.read_text().splitlines())
@@ -99,7 +106,7 @@ class TestResampling(_WithAStandInInterpreter):
         for res in ("32k", "4k"):
             with self.subTest(res=res):
                 _, jobs = self.run_script(self.SCRIPT, "--res", res, self.surface_data())
-                templates = _DATA / f"templates_surfaces_{res}"
+                templates = folder(f"templates_surfaces_{res}")
                 self.assertIn(f"resampled_{res}", jobs[0]["OUT_FILE"])
                 for hemi, unit in (("lh", "LH_UNIT"), ("rh", "RH_UNIT")):
                     self.assertIn(f"trg_sphere={templates}/{hemi}.sphere.freesurfer.gii",
@@ -157,7 +164,7 @@ class TestRegionTables(_WithAStandInInterpreter):
     def test_the_atlas_comes_from_the_data_of_this_t1prep(self):
         _, jobs = self.run_script(self.SCRIPT, "--annot", self.ATLAS,
                                   self.surface_data())
-        atlas = _DATA / "atlases_surfaces_32k" / f"lh.{self.ATLAS}.annot"
+        atlas = folder("atlases_surfaces_32k") / f"lh.{self.ATLAS}.annot"
         self.assertIn(f"annot={atlas},", jobs[0]["LH_UNIT"])
 
     def test_a_file_that_failed_fails_the_call(self):

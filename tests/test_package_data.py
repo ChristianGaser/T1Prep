@@ -1,10 +1,9 @@
 """What the wheel ships of ``src/t1prep/data``.
 
-The data folders are listed one by one in ``pyproject.toml``.  A folder that
-is renamed there but not here is silently left out of the wheel: the pattern
-``data/templates_surfaces/**`` matched nothing for months, so the 164k
-templates ``CAT_SurfView`` matches overlays against were missing from every
-installation.
+No folder: the network weights, the templates and the atlases are downloaded.
+A folder that is added there without a word in ``pyproject.toml`` would work
+in a source checkout and be missing from every installation, as the 164k
+templates once were for months.
 """
 
 import re
@@ -23,32 +22,32 @@ if str(_SRC) not in sys.path:
 _NOT_SHIPPED = {"models"}
 
 
-def shipped_folders():
-    """The ``data/<folder>/**`` patterns of the package data in pyproject.toml."""
+def shipped_patterns():
+    """The ``data/...`` patterns of the package data in pyproject.toml."""
     text = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     block = text[text.index("[tool.setuptools.package-data]"):]
-    return set(re.findall(r'"data/([\w.-]+)/\*\*"', block))
+    return re.findall(r'"data/([^"]+)"', block)
 
 
 @unittest.skipUnless(_DATA.is_dir(), "no source tree")
-class TestTheWheelShipsTheDataFolders(unittest.TestCase):
-    def folders(self):
-        return {path.name for path in _DATA.iterdir()
-                if path.is_dir() and path.name != "__pycache__"
-                and any(item.is_file() for item in path.iterdir())}
+class TestTheWheelShipsTheDataFiles(unittest.TestCase):
+    def test_every_file_beside_the_downloaded_folders_is_shipped(self):
+        files = [path for path in _DATA.rglob("*")
+                 if path.is_file() and not path.name.startswith((".", "__init__"))
+                 and not {"__pycache__", *_NOT_SHIPPED} & set(path.parts)]
+        self.assertIn(_DATA / "templates.tsv", files)
+        for path in files:
+            with self.subTest(file=path.name):
+                self.assertTrue(any(path.relative_to(_DATA).match(p)
+                                    for p in shipped_patterns()))
 
-    def test_every_data_folder_is_shipped(self):
-        self.assertEqual(self.folders() - _NOT_SHIPPED - shipped_folders(), set())
-
-    def test_every_pattern_names_a_folder_that_exists(self):
-        self.assertEqual(shipped_folders() - self.folders(), set())
-
-    def test_the_viewer_s_template_folders_are_among_them(self):
+    def test_the_viewer_s_template_folders_are_downloaded(self):
+        from t1prep import templates
         from t1prep.gui import cat_surf_view
 
-        for folder in cat_surf_view.TEMPLATE_HEMI_POINTS.values():
-            with self.subTest(folder=folder):
-                self.assertIn(folder, shipped_folders())
+        for name in cat_surf_view.TEMPLATE_HEMI_POINTS.values():
+            with self.subTest(folder=name):
+                self.assertIn("lh.central.freesurfer.gii", templates.listing(name))
 
 
 @unittest.skipUnless((_DATA / "models").is_dir(), "no model archives in this tree")
