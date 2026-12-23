@@ -295,7 +295,8 @@ def _build_surface_cmd(
     Uses ``-m t1prep.surface_estimation`` because the module uses relative
     imports which require it to run as part of a package, not as a bare script.
     """
-    from ._names import DATA_PATH_T1PREP, _resolve_names_tsv
+    from ._names import _resolve_names_tsv
+    from .templates import folder
 
     return [
         sys.executable, "-m", "t1prep.surface_estimation",
@@ -317,9 +318,9 @@ def _build_surface_cmd(
         "--names-tsv",           str(_resolve_names_tsv()),
         "--bids-naming",         str(int(use_bids)),
         "--report-log",          report_log,
-        "--surf-templates-dir",  str(DATA_PATH_T1PREP / "templates_surfaces_32k"),
-        "--atlas-templates-dir", str(DATA_PATH_T1PREP / "atlases_surfaces_32k"),
-        "--fslr-templates-dir",  str(DATA_PATH_T1PREP / "templates_surfaces_fsLR"),
+        "--surf-templates-dir",  str(folder("templates_surfaces_32k")),
+        "--atlas-templates-dir", str(folder("atlases_surfaces_32k")),
+        "--fslr-templates-dir",  str(folder("templates_surfaces_fsLR")) if fmriprep else "",
         "--atlas-surf",          atlas_surf,
         "--initial-surface",     initial_surf or "",
         "--fmriprep",            str(int(fmriprep)),
@@ -821,6 +822,20 @@ def run_t1prep(
         atlas_surf_str = "'aparc_DK40.freesurfer','aparc_a2009s.freesurfer'"
     else:
         atlas_surf_str = _as_atlas_str(atlas_surf)
+
+    # The templates and atlases of the surfaces, downloaded on the first run:
+    # before the minutes of segmentation rather than after them
+    if not no_surf and not skullstrip_only:
+        from .templates import prepare_template_files
+
+        try:
+            prepare_template_files(
+                "templates_surfaces_32k", "atlases_surfaces_32k",
+                *(["templates_surfaces_fsLR"] if fmriprep else []),
+            )
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return len(input_list)
 
     errors = 0
     total = len(input_list)

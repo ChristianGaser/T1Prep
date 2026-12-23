@@ -97,7 +97,6 @@ import os
 import re
 import sys
 import argparse
-from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 # Import minimal VTK modules explicitly (avoids large monolithic import)
@@ -196,12 +195,17 @@ except ImportError:  # direct invocation as a script
 # Command-line behaviour shared by every T1Prep tool: no argument prints the
 # synopsis, --help the full description, and only "--" options are advertised.
 try:
+    from .. import templates
     from ..cli_help import ArgumentParser
 except ImportError:  # direct invocation as a script
     if __package__:
         raise  # a real failure inside the package, not a missing script path
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from cli_help import ArgumentParser
+    # the folder that holds the package: inside it, t1prep.py would answer to
+    # "import t1prep"
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+    from t1prep import templates
+    from t1prep.cli_help import ArgumentParser
 
 try:
     from .controls import ControlPanel, LOGP_THRESHOLDS
@@ -1703,21 +1707,17 @@ class CatImageViewer:
     # ---------- Atlas lookup ----------
     @staticmethod
     def available_atlases() -> List[Tuple[str, str]]:
-        """The volume atlases shipped with T1Prep as (name, path) pairs.
+        """The volume atlases of T1Prep as (name, path) pairs.
 
         Only atlases with a region list (``<name>.csv``) are offered, since
-        without it there is nothing to report at the cursor.
+        without it there is nothing to report at the cursor.  The files may
+        still have to be downloaded (``templates.ensure``): a menu must not
+        wait for that.
         """
-        folder = (Path(__file__).resolve().parent.parent / 'data'
-                  / 'templates_MNI152NLin2009cAsym')
-        out: List[Tuple[str, str]] = []
-        if not folder.is_dir():
-            return out
-        for volume in sorted(folder.glob('*.nii.gz')):
-            name = volume.name[:-len('.nii.gz')]
-            if (folder / f'{name}.csv').exists():
-                out.append((name, str(volume)))
-        return out
+        folder = templates.root() / templates.MNI_FOLDER
+        files = templates.listing(folder.name)
+        return [(name[:-len('.nii.gz')], str(folder / name)) for name in files
+                if name.endswith('.nii.gz') and f"{name[:-len('.nii.gz')]}.csv" in files]
 
     @staticmethod
     def _read_region_names(csv_path: str) -> dict:
@@ -1765,6 +1765,7 @@ class CatImageViewer:
         self.atlas_error = None
         if atlas_path:
             try:
+                templates.ensure(atlas_path)  # one of T1Prep's may not be here yet
                 reader, image, _, _ = _read_volume(atlas_path)
                 vox2world, _ = _voxel_to_world_matrix(reader, image)
                 image, _ = _rescaled_image(reader, image)   # real label numbers

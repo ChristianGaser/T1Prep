@@ -64,7 +64,7 @@ import numpy as np
 import cat_surf
 from cat_surf import cli as cs_cli
 
-from . import fslr
+from . import fslr, templates
 from .bids_derivatives import write_sidecar
 
 # ---------------------------------------------------------------------------
@@ -910,8 +910,8 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
         if estimate_spherereg and not registered:
             bar.step("fsLR registration (skipped)")
         if registered:
-            fslr_dir = fslr_templates_dir or os.path.join(
-                os.path.dirname(surf_templates_dir), "templates_surfaces_fsLR"
+            fslr_dir = fslr_templates_dir or str(
+                templates.folder("templates_surfaces_fsLR")
             )
             with _run_step(log, "fsLR project-unproject", verbose=verbose):
                 fslr.write_reg_sphere(

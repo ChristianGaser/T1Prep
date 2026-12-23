@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from .. import templates
 from ..nn.backends import BACKEND_ENV, backend_names
 
 _PKG_DIR = Path(__file__).resolve().parents[1]              # .../t1prep
@@ -36,19 +37,6 @@ _REPO_ROOT = (
 # ---------------------------------------------------------------------------
 # The orchestrator, its defaults file and the shipped atlases
 # ---------------------------------------------------------------------------
-
-def data_dir() -> Path:
-    """The packaged ``t1prep/data`` folder (installed) or the source tree's."""
-    try:
-        from importlib.resources import files as _res_files
-
-        path = Path(str(_res_files("t1prep.data")))
-        if path.is_dir():
-            return path
-    except Exception:
-        pass
-    return _PKG_DIR / "data"
-
 
 def t1prep_command() -> str:
     """Locate the bash ``T1Prep`` orchestrator (needs --multi/--min-memory).
@@ -121,20 +109,29 @@ def format_command(cmd: Sequence[str]) -> str:
     return " ".join(formatted)
 
 
+def _files_in(directory: Optional[Path], folder: str) -> List[str]:
+    """Sorted file names in *directory*, or else in T1Prep's *folder*."""
+    if directory is None:
+        return templates.listing(folder)
+    directory = Path(directory)
+    return sorted(p.name for p in directory.iterdir()) if directory.is_dir() else []
+
+
 def list_atlas_names(directory: Optional[Path] = None) -> List[str]:
-    """Names of the volume atlases T1Prep ships: an image with a ``.csv``."""
-    directory = Path(directory) if directory else (
-        data_dir() / "templates_MNI152NLin2009cAsym")
-    if not directory.exists():
-        return []
+    """Names of the volume atlases: an image with a ``.csv``.
+
+    Those of T1Prep, downloaded or not, unless a *directory* is given.
+    """
+    files = _files_in(directory, templates.MNI_FOLDER)
     names: List[str] = []
-    for path in sorted(directory.glob("*.nii*")):
-        name = path.name
+    for name in files:
         if name.endswith(".nii.gz"):
             name = name[:-7]
         elif name.endswith(".nii"):
             name = name[:-4]
-        if not (directory / f"{name}.csv").exists():
+        else:
+            continue
+        if f"{name}.csv" not in files:
             continue
         if name and name not in names:
             names.append(name)
@@ -142,52 +139,49 @@ def list_atlas_names(directory: Optional[Path] = None) -> List[str]:
 
 
 def list_surface_atlas_names(directory: Optional[Path] = None) -> List[str]:
-    """Names of the surface atlases T1Prep ships (``lh.<name>.annot``)."""
-    directory = Path(directory) if directory else (
-        data_dir() / "atlases_surfaces_32k")
-    if not directory.exists():
-        return []
-    names: List[str] = []
-    for path in sorted(directory.glob("lh.*.annot")):
-        name = path.name[3:-6]
-        if name and name not in names:
-            names.append(name)
-    return names
+    """Names of the surface atlases (``lh.<name>.annot``).
+
+    Those of T1Prep, downloaded or not, unless a *directory* is given.
+    """
+    return [
+        name[len("lh."):-len(".annot")]
+        for name in _files_in(directory, "atlases_surfaces_32k")
+        if name.startswith("lh.") and name.endswith(".annot") and len(name) > 9
+    ]
 
 
 def atlas_description(name: str, surface: bool = False,
                       directory: Optional[Path] = None, max_lines: int = 20) -> str:
-    """The text that describes a shipped atlas: source, reference, licence.
+    """The text that describes an atlas: source, reference, licence.
 
     Every atlas comes with a text file next to it (``<name>.txt``, for a
     surface atlas ``lh.<name>.txt``); a form shows its beginning as the tool
-    tip of the atlas.
+    tip of the atlas.  Before the atlases have been downloaded there is none:
+    opening a form does not start a download.
 
     Args:
         name: An atlas of :func:`list_atlas_names` or, with *surface*, of
             :func:`list_surface_atlas_names`.  Any other name gives no text:
             the name ends up in a file path.
         surface: Whether *name* is a surface atlas.
-        directory: Folder of the atlases; the shipped one when not given.
+        directory: Folder of the atlases; T1Prep's when not given.
         max_lines: Lines after which the text is cut.
 
     Returns:
         The text, or an empty string when there is none.
     """
     if surface:
-        directory = Path(directory) if directory else (
-            data_dir() / "atlases_surfaces_32k")
         known = list_surface_atlas_names(directory)
+        directory = directory or templates.root() / "atlases_surfaces_32k"
         candidates = [f"{name}.txt", f"lh.{name}.txt", f"rh.{name}.txt"]
     else:
-        directory = Path(directory) if directory else (
-            data_dir() / "templates_MNI152NLin2009cAsym")
         known = list_atlas_names(directory)
+        directory = directory or templates.root() / templates.MNI_FOLDER
         candidates = [f"{name}.txt"]
     if name not in known:
         return ""
     for candidate in candidates:
-        path = directory / candidate
+        path = Path(directory) / candidate
         if not path.is_file():
             continue
         try:
