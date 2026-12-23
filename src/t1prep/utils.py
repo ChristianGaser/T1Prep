@@ -25,8 +25,6 @@ from ._names import (  # noqa: F401
     name_file,
 )
 
-TEMPLATE_PATH_T1PREP = DATA_PATH_T1PREP / "templates_MNI152NLin2009cAsym"
-
 
 def nifti_to_tensor(nifti: nib.Nifti1Image) -> torch.Tensor:
     """*nifti*'s data in RAS orientation as a float32 tensor (deepmriprep, MIT).

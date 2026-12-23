@@ -62,7 +62,7 @@ following commands are available:
 | `CAT_SurfView` | surface viewer |
 | `CAT_VolView` | volume viewer (3 orthogonal slices) |
 | `t1prep-make-apps` | macOS: build .app bundles for the viewers |
-| `t1prep-download-models` | fetch model weights and shooting templates |
+| `t1prep-download-models` | fetch model weights, templates and atlases |
 | `t1prep-bbreg` | BOLD reference, head-motion correction and boundary-based BOLD-to-T1w registration for fMRIPrep to reuse |
 | `CAT_PlotHistogram` | histograms of volumes, surfaces or text data |
 | `CAT_PlotBoxplot` | box and violin plots of volumes, surfaces or text data |
@@ -82,9 +82,9 @@ Models are stored in your user cache, in a folder named after the model release
 on Linux; `T1PREP_MODEL_DIR` overrides it) and are downloaded
 automatically on first pipeline use if this step is skipped.
 
-The same command fetches the six-class shooting templates
-(`Template_{0..4}_GS.nii.gz`, 44 MB, left out of the wheel) from the GitHub
-release `templates-2026.12` into `templates/<release>` of the same cache
+The same command fetches the templates and atlases (97 MB) from a release of
+[CAT-Templates](https://github.com/ChristianGaser/CAT-Templates) into
+`templates/<release>` of the same cache
 (`T1PREP_TEMPLATE_DIR` overrides the folder, `T1PREP_TEMPLATE_URL` the download
 location). A machine without internet needs this step beforehand.
 
@@ -188,3 +188,6 @@ the environment switch it off; details in
 ## License
 
 Distributed under the [Apache License 2.0](https://github.com/ChristianGaser/T1Prep/blob/main/LICENSE).
+The templates and atlases it downloads have
+[licenses of their own](https://github.com/ChristianGaser/CAT-Templates/blob/main/LICENSES.md),
+some for non-commercial use only.

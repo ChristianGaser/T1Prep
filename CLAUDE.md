@@ -130,7 +130,8 @@ See [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) for details.
 | Docker configuration | `docs/installation.md`, `Dockerfile` |
 | Supported Python range | `pyproject.toml` classifiers, `.github/workflows/tests.yml` matrix, `scripts/T1Prep_utils.sh`, `scripts/install.sh`, README badges, `docs/installation.md`, `Agents.md`; new Pythons also need cat-surf wheels (CAT-Surface `cat_surface_cython/pyproject.toml`) |
 | Version number | `src/t1prep/__init__.py` is the single source of truth — `pyproject.toml` derives via `setuptools.dynamic`, `scripts/T1Prep_utils.sh` awks it. `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release is created ("Publish to PyPI" refuses a tag that differs from `__version__`; the Dockerfile pin follows a successful publish). It stops first unless every file an install downloads is on GitHub as pinned (`scripts/check_release_assets.py`, run by "Publish to PyPI" too). Also update README badges. |
-| `TEMPLATE_RELEASE` / `TEMPLATE_SHA256` (`src/t1prep/templates.py`), `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` (`templates-2026.12`; "Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads |
+| Templates or atlases | They live in [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates), shared with CAT-Surface: change them there, build and publish a release (`tools/make_release.py`, its README has the steps), and only then replace `src/t1prep/data/templates.tsv`, which pins it, by the release's `templates.tsv`; `make release-check` confirms the downloads |
+| `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` ("Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads. Never delete `templates-2026.12`: T1Prep up to 0.9.7 downloads from it |
 
 ## Command-Line Conventions
 
@@ -174,8 +175,12 @@ and keeps any old single-dash spelling only as a hidden alias.
 
 ## Adding New Atlases
 
-- **Volume atlases** → `src/t1prep/data/templates_MNI152NLin2009cAsym/`: add `<name>.nii.gz` + `<name>.csv` (ROI table) + `<name>.txt`
-- **Surface atlases** → `src/t1prep/data/atlases_surfaces_32k/`: add `lh.<name>.annot`, `rh.<name>.annot` + `lh.<name>.txt`
+In a checkout of CAT-Templates beside this one, which T1Prep then uses instead of the download
+(`t1prep.templates.root()`; not used, with a warning, if it lacks a file of `templates.tsv`):
+
+- **Volume atlases** → `templates_MNI152NLin2009cAsym/`: add `<name>.nii.gz` + `<name>.csv` (ROI table) + `<name>.txt`
+- **Surface atlases** → `atlases_surfaces_32k/`: add `lh.<name>.annot`, `rh.<name>.annot` + `lh.<name>.txt`
+- Both: add the license to its `LICENSES.md`, then release it (see the sync table)
 
 ## Coding Style
 

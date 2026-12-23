@@ -165,12 +165,19 @@ from vtkmodules.vtkFiltersGeneral import vtkTransformPolyDataFilter
 # Command-line behaviour shared by every T1Prep tool: no argument prints the
 # synopsis, --help the full description, and only "--" options are advertised.
 try:
+    from .. import templates
+    from .._names import name_file
     from ..cli_help import ArgumentParser, RawTextHelpFormatter, add_hidden_aliases
 except ImportError:  # direct invocation as a script
     if __package__:
         raise  # a real failure inside the package, not a missing script path
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from cli_help import ArgumentParser, RawTextHelpFormatter, add_hidden_aliases
+    # the folder that holds the package: inside it, t1prep.py would answer to
+    # "import t1prep"
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+    from t1prep import templates
+    from t1prep._names import name_file
+    from t1prep.cli_help import ArgumentParser, RawTextHelpFormatter, add_hidden_aliases
 
 # The volume window is shared with the standalone CAT_VolView tool.  It also
 # selects the QVTKRWIBase used below, so it is imported before the widget.
@@ -359,8 +366,7 @@ def _bids_mid_surface_pattern() -> str:
     the viewer must not pay for at start-up.
     """
     try:
-        tsv = _get_template_surface_dir().parent / "Names.tsv"
-        with open(tsv, encoding="utf-8") as fh:
+        with open(name_file, encoding="utf-8") as fh:
             for line in fh:
                 parts = line.split()
                 if len(parts) >= 3 and parts[0] == "Mid_surface":
@@ -747,18 +753,16 @@ def atlas_border_lines(poly, labels) -> vtkPolyData:
 
 
 def available_surface_atlases() -> List[Tuple[str, str]]:
-    """The surface atlases shipped with T1Prep, as (name, left annot) pairs.
+    """The surface atlases of T1Prep, as (name, left annot) pairs.
 
     Only the left file is listed; the right one is found from its name, the
-    same way the hemispheres of a mesh are.
+    same way the hemispheres of a mesh are.  The files may still have to be
+    downloaded (``templates.ensure``): a menu must not wait for that.
     """
-    folder = Path(__file__).resolve().parent.parent / 'data' / 'atlases_surfaces_32k'
-    out: List[Tuple[str, str]] = []
-    if not folder.is_dir():
-        return out
-    for annot in sorted(folder.glob('lh.*.annot')):
-        out.append((annot.name[len('lh.'):-len('.annot')], str(annot)))
-    return out
+    folder = templates.root() / 'atlases_surfaces_32k'
+    return [(name[len('lh.'):-len('.annot')], str(folder / name))
+            for name in templates.listing(folder.name)
+            if name.startswith('lh.') and name.endswith('.annot')]
 
 
 def read_annotation(path: str) -> Tuple["np.ndarray", List[str]]:
@@ -968,6 +972,9 @@ DEFAULT_TEMPLATE_DIR = 'templates_surfaces_32k'
 def _get_template_surface_dir(n_points: Optional[int] = None) -> Path:
     """Return the directory holding the resampling template surfaces.
 
+    They are downloaded on first use.  When that fails, the reason is printed
+    and the directory lacks the files, which the callers check for.
+
     Args:
         n_points: Optional vertex count of the data to display.  Accepts either
             a per-hemisphere count (e.g. 32492) or a combined LH+RH count
@@ -977,12 +984,16 @@ def _get_template_surface_dir(n_points: Optional[int] = None) -> Path:
     Returns:
         Path to the ``templates_surfaces_*`` directory.
     """
-    data_dir = Path(__file__).resolve().parent.parent / 'data'
+    name = DEFAULT_TEMPLATE_DIR
     if n_points:
         for hemi_pts, dirname in TEMPLATE_HEMI_POINTS.items():
             if n_points in (hemi_pts, 2 * hemi_pts):
-                return data_dir / dirname
-    return data_dir / DEFAULT_TEMPLATE_DIR
+                name = dirname
+    try:
+        return templates.folder(name)
+    except (RuntimeError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return templates.root() / name
 
 
 #: How a file name says which hemisphere it holds, left form and right form
@@ -1133,8 +1144,7 @@ def _template_mesh_for_points(n_points: int, hemi: str = 'lh') -> Optional[Path]
         return None
     for hemi_pts, dirname in TEMPLATE_HEMI_POINTS.items():
         if n_points in (hemi_pts, 2 * hemi_pts):
-            cand = (Path(__file__).resolve().parent.parent / 'data' / dirname
-                    / f'{hemi}.central.freesurfer.gii')
+            cand = _get_template_surface_dir(n_points) / f'{hemi}.central.freesurfer.gii'
             return cand if cand.exists() else None
     return None
 
@@ -3915,6 +3925,7 @@ class Viewer(QtWidgets.QMainWindow):
             self._update_pick_label()
             return
         try:
+            templates.ensure(path)  # one of T1Prep's may not be here yet
             own, names = read_annotation(path)
             region_colours = read_annotation_colours(path)
             other_labels = None

@@ -73,7 +73,7 @@ python3 -m pip install T1Prep
 That places every command — `T1Prep` (aka `PyCAT`), `t1prep-gui` (aka `T1Prep_gui`), `t1prep-run`,
 `CAT_SurfView`, `CAT_VolView` and the helpers — into the active environment's
 `bin/`. Model
-weights and shooting templates are fetched on the first run (or ahead of time with
+weights, templates and atlases are fetched on the first run (or ahead of time with
 `t1prep-download-models`). `pip install "T1Prep[tinygrad]"` (Python 3.11+)
 adds tinygrad as a second backend for the networks; see
 [docs/usage.md](docs/usage.md#neural-networks).
@@ -119,7 +119,7 @@ Installed alongside the pipeline, and usable on their own:
 | `CAT_PlotBoxplot` | Box and violin plots of volumes, surfaces or text data |
 | `CAT_GrepJson` | Print a field of the JSON reports, e.g. the TIV of every subject |
 | `t1prep-bbreg` | BOLD reference and boundary-based BOLD-to-T1w registration for fMRIPrep |
-| `t1prep-download-models`, `t1prep-make-apps` | Fetch the model weights and shooting templates ahead of time; build the macOS apps of the viewers |
+| `t1prep-download-models`, `t1prep-make-apps` | Fetch the model weights, templates and atlases ahead of time; build the macOS apps of the viewers |
 
 ```bash
 CAT_SurfView lh.thickness.sub-01     # surface with an overlay
@@ -161,3 +161,8 @@ The networks of [DeepMriPrep](https://github.com/wwu-mmll/deepmriprep) and
 [deepbet](https://github.com/wwu-mmll/deepbet) that T1Prep runs, and the code
 ported from the two packages, are under the MIT License of the Medical Machine
 Learning Lab, University of Münster; see [NOTICE](NOTICE).
+
+The templates and atlases that T1Prep downloads from
+[CAT-Templates](https://github.com/ChristianGaser/CAT-Templates) have
+[licenses of their own](https://github.com/ChristianGaser/CAT-Templates/blob/main/LICENSES.md),
+some for non-commercial use only.

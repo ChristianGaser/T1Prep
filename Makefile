@@ -15,13 +15,13 @@
 #   "Update Dockerfile" workflow pins the Docker image to that version.
 #
 # An installed T1Prep downloads the templates and the network weights from
-# GitHub releases of their own (TEMPLATE_RELEASE in src/t1prep/templates.py,
+# GitHub releases of their own (CAT-Templates, src/t1prep/data/templates.tsv;
 # MODEL_RELEASE in src/t1prep/nn/models.py).  Publish such a release, with its
 # files as assets, before the code that pins it: `make release` stops unless
 # scripts/check_release_assets.py finds every file there as pinned (v0.9.7
 # reached PyPI without its templates).  `make release-check` runs the check
-# alone.  Name these releases without a leading "v" (templates-2026.12):
-# "Publish to PyPI" builds only for v-tags.
+# alone.  Tag a weights release without a leading "v": "Publish to PyPI"
+# builds only for v-tags.
 # ---------------------------------------------------------------------------
 CURRENT_VERSION := $(shell sed -n -E 's/^__version__ = "([^"]+)".*/\1/p' src/t1prep/__init__.py)
 VERSION ?= $(CURRENT_VERSION)

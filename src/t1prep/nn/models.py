@@ -292,8 +292,8 @@ def prepare_model_files(verbose: bool = True) -> None:
 def main() -> None:
     """Console script entry point for ``t1prep-download-models``.
 
-    Prepares the model weights in :data:`MODEL_DIR` and the shooting
-    templates in :data:`t1prep.templates.TEMPLATE_DIR` if not already
+    Prepares the model weights in :data:`MODEL_DIR` and the templates and
+    atlases in :data:`t1prep.templates.TEMPLATE_DIR` if not already
     present.  Pass ``--force`` to re-download them even if they are present.
     """
     from .. import templates
@@ -304,14 +304,16 @@ def main() -> None:
     # unified behaviour (--help, "--" options) is the same as everywhere.
     parser = ArgumentParser(
         prog="t1prep-download-models",
-        description=("Prepare the model weights and the shooting templates of "
-                     "T1Prep: convert the archives already on disk, or "
-                     "download them from GitHub when there are none."),
+        description=("Fetch the model weights, templates and atlases of T1Prep "
+                     "ahead of time, so that no run needs the network. Weights "
+                     "whose archives are already on disk are converted, not "
+                     "downloaded."),
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Re-download model weights and templates even if they are already present.",
+        help="Re-download model weights, templates and atlases even if they are "
+             "already present.",
     )
     parser.add_argument(
         "--model-dir",
@@ -323,7 +325,7 @@ def main() -> None:
         "--template-dir",
         type=str,
         default=None,
-        help="Override the target directory for the shooting templates.",
+        help="Override the target directory for the templates and atlases.",
     )
     args = parser.parse_args()
 
@@ -332,6 +334,7 @@ def main() -> None:
         MODEL_DIR = Path(args.model_dir)
     if args.template_dir is not None:
         templates.TEMPLATE_DIR = Path(args.template_dir)
+        templates.CHECKOUT_DIR = None  # asked for a copy there
 
     try:
         if all_models_present() and not args.force:
@@ -343,14 +346,8 @@ def main() -> None:
                     (MODEL_DIR / f).unlink(missing_ok=True)
                 download_models(verbose=True)
             prepare_model_files(verbose=True)
-        missing = [f for f in templates.TEMPLATE_SHA256
-                   if not (templates.TEMPLATE_DIR / f).is_file()]
-        if templates.in_source_tree():
-            print(f"The shooting templates are part of this source checkout: {templates._SOURCE_DIR}")
-        elif not missing and not args.force:
-            print(f"All shooting templates already present in {templates.TEMPLATE_DIR}")
-        else:
-            templates.prepare_template_files(verbose=True, force=args.force)
+        templates.prepare_template_files(verbose=True, force=args.force)
+        print(f"All templates and atlases present in {templates.root()}")
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

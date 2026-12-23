@@ -30,7 +30,10 @@ _ROOT = Path(__file__).resolve().parents[1]
 _SRC = _ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
-_TEMPLATE = _SRC / "t1prep" / "data" / "templates_surfaces_32k" / "lh.central.freesurfer.gii"
+
+from t1prep.templates import folder  # noqa: E402
+
+_TEMPLATE = folder("templates_surfaces_32k") / "lh.central.freesurfer.gii"
 
 try:
     import nibabel as nib

@@ -14,19 +14,16 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 
+from . import templates
 from ._device import gpu_exclusive, interpolate, stage_device
-from .utils import TEMPLATE_PATH_T1PREP, nifti_to_tensor
+from .utils import nifti_to_tensor
 
 
 def resolve_template_file(name: str, ext: str) -> str:
-    """Return the full path for *name* + *ext* inside TEMPLATE_PATH_T1PREP.
+    """Return the full path of the volume template or atlas *name* + *ext*.
 
-    Performs an exact lookup first and falls back to a case-insensitive scan
-    of the directory so that callers using different capitalisation (e.g.
-    ``"ibsr"`` vs the on-disk ``"IBSR"``) still resolve correctly.  The
-    shooting templates, which the wheel leaves out, come from
-    :mod:`t1prep.templates` when the directory lacks them: downloaded at
-    the first request.
+    Upper and lower case do not matter (``"ibsr"`` finds ``IBSR``).  A file
+    that is not there yet is downloaded (:mod:`t1prep.templates`).
 
     Parameters
     ----------
@@ -44,29 +41,11 @@ def resolve_template_file(name: str, ext: str) -> str:
     Raises
     ------
     FileNotFoundError
-        If no matching file is found in the template directory.
+        If there is no such template or atlas.
     RuntimeError
-        If a shooting template had to be downloaded and could not be.
+        If it had to be downloaded and could not be.
     """
-    # Fast exact path
-    candidate = os.path.join(TEMPLATE_PATH_T1PREP, f"{name}{ext}")
-    if os.path.exists(candidate):
-        return candidate
-
-    # Case-insensitive fallback
-    target = f"{name.lower()}{ext.lower()}"
-    for fname in os.listdir(TEMPLATE_PATH_T1PREP):
-        if fname.lower() == target:
-            return os.path.join(TEMPLATE_PATH_T1PREP, fname)
-
-    from . import templates
-
-    if templates.is_downloaded_template(f"{name}{ext}"):
-        return str(templates.template_file(f"{name}{ext}"))
-
-    raise FileNotFoundError(
-        f"Template file '{name}{ext}' not found in {TEMPLATE_PATH_T1PREP}"
-    )
+    return str(templates.find(templates.MNI_FOLDER, f"{name}{ext}"))
 
 
 def resolve_atlas(name: str) -> tuple:
@@ -232,8 +211,8 @@ def get_atlas(
     target_affine : np.ndarray
         Affine of the target image; used as transform for the returned atlas.
     atlas_name : str
-        Base file name of the atlas (``<atlas_name>.nii.gz`` located in
-        ``TEMPLATE_PATH_T1PREP``).
+        Base file name of the atlas (``<atlas_name>.nii.gz`` of
+        :mod:`t1prep.templates`).
     warp_yx : nib.Nifti1Image, optional
         Optional deformation field from atlas space to target space. If
         provided, the atlas is first warped using this field before
@@ -309,7 +288,7 @@ def get_regions_mask(
     """Return a binary mask for a set of regions in a label atlas.
 
     This helper reads the ROI definition CSV associated with ``atlas_name``
-    (``<atlas_name>.csv`` in ``TEMPLATE_PATH_T1PREP``), maps region
+    (``<atlas_name>.csv``), maps region
     name to their numeric IDs, and returns a boolean mask where
     voxels belonging to any of the requested regions are ``True``.
 
@@ -319,7 +298,7 @@ def get_regions_mask(
         Label atlas image in the same space as the desired mask.
     atlas_name : str
         Base name of the atlas (e.g. ``"ibsr"``). The corresponding CSV
-        file is expected at ``TEMPLATE_PATH_T1PREP/<atlas_name>.csv`` and
+        file is ``<atlas_name>.csv`` beside the atlas and
         must contain at least the columns ``ROIid`` and ``ROIabbr``.
     region_name : list of str
         List of ROI name (``"ROIname"``) to include in the mask (e.g.

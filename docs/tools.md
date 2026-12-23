@@ -20,7 +20,7 @@ in [viewers.md](viewers.md)).
 | `CAT_PlotHistogram` | Histograms of volumes, surfaces or text data |
 | `CAT_PlotBoxplot` | Box and violin plots of volumes, surfaces or text data |
 | `t1prep-make-apps` | macOS: build the viewer `.app` bundles |
-| `t1prep-download-models` | Fetch the model weights and the shooting templates ahead of time |
+| `t1prep-download-models` | Fetch the model weights, templates and atlases ahead of time |
 | `t1prep-bbreg`, `process_longitudinal.sh` and its helpers | fMRIPrep registration and the longitudinal pipeline — see [usage.md](usage.md) |
 
 They follow the same command-line convention as `T1Prep`: no argument prints
@@ -184,8 +184,10 @@ Common options:
 - `--annot <NAMES>` one or multiple atlas names
 - `--jobs <N>` / `--no-parallel` parallel control
 
-Atlas names for `--annot` are those of the shipped surface atlases, the files
-`lh.<name>.annot` and `rh.<name>.annot` in `t1prep/data/atlases_surfaces_32k`.
+Atlas names for `--annot` are those of the surface atlases, the files
+`lh.<name>.annot` and `rh.<name>.annot` in
+[`atlases_surfaces_32k`](https://github.com/ChristianGaser/CAT-Templates/tree/main/atlases_surfaces_32k)
+of CAT-Templates.
 
 Multi-atlas examples:
 

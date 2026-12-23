@@ -16,7 +16,7 @@ work when it finds them:
     replaces it with CAT-Surface's Spherical Demons, run against the fsLR
     average midthickness.
 
-See :mod:`t1prep.data.templates_surfaces_fsLR` for the provenance of the
+See ``templates_surfaces_fsLR.md`` in CAT-Templates for the provenance of the
 template surfaces both functions rely on.
 """
 
@@ -188,8 +188,8 @@ def _template(templates_dir: str, fshemi: str, name: str) -> str:
     path = os.path.join(templates_dir, f"{fshemi}.{name}.gii")
     if not os.path.exists(path):
         raise FileNotFoundError(
-            f"fsLR template surface not found: {path}. It ships in "
-            "t1prep/data/templates_surfaces_fsLR."
+            f"fsLR template surface not found: {path}. It is part of "
+            "CAT-Templates (t1prep.templates.folder('templates_surfaces_fsLR'))."
         )
     return path
 

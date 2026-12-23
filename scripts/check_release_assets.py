@@ -5,8 +5,8 @@ The wheel leaves out what is too large for PyPI, and an installed T1Prep
 downloads it at first use (or with t1prep-download-models) from GitHub
 releases of their own:
 
-  - the shooting templates: one file per TEMPLATE_SHA256 key, from the release
-    TEMPLATE_RELEASE (src/t1prep/templates.py), each checked against its pin;
+  - the templates and atlases: the archives of the CAT-Templates release that
+    src/t1prep/data/templates.tsv pins, each checked against its SHA-256;
   - the network weights: MODEL_ZIP_URL, from the release MODEL_RELEASE
     (src/t1prep/nn/models.py).
 
@@ -16,7 +16,7 @@ pip-installed run failed and so did `docker build`.  This check runs before
 
 It reads the pins of this checkout and fetches every URL the way the runtime
 does (requests, redirects followed).  It passes when every URL answers HTTP 200
-and every template's SHA-256 is the pinned one; the model archive (~200 MB) is
+and the SHA-256 of every template archive is the pinned one; the model archive (~200 MB) is
 asked for its status only.  T1PREP_TEMPLATE_URL and T1PREP_MODEL_ZIP_URL are
 ignored: what counts is what a fresh install downloads.  Nothing is written to
 disk.  It needs numpy and requests, like T1Prep itself.
@@ -65,10 +65,10 @@ _ADVICE = {
         "draft release are not public), or correct the pin."
     ),
     "checksum": (
-        "The release holds other files than the pinned ones: upload the "
-        "files of the source tree again (tests/test_templates.py holds the "
-        "pins against src/t1prep/data/templates_MNI152NLin2009cAsym), or pin "
-        "a new release."
+        "The release holds other files than the pinned ones: "
+        "src/t1prep/data/templates.tsv has to be the templates.tsv that was "
+        "built together with the uploaded archives (tools/make_release.py in "
+        "CAT-Templates).  Copy it from there, or pin a new release."
     ),
     "network": "These could not be checked: look at the network and try again.",
 }
@@ -98,11 +98,11 @@ def release_files() -> List[ReleaseFile]:
     files = [
         ReleaseFile(
             templates.TEMPLATE_RELEASE,
-            "TEMPLATE_RELEASE in src/t1prep/templates.py",
+            "src/t1prep/data/templates.tsv",
             f"{base}/{name}",
-            sha256,
+            archive.sha256,
         )
-        for name, sha256 in templates.TEMPLATE_SHA256.items()
+        for name, archive in templates.ARCHIVES.items()
     ]
     files.append(
         ReleaseFile(

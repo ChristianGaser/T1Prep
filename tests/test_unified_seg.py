@@ -30,6 +30,7 @@ from t1prep import unified_seg as useg  # noqa: E402
 from t1prep import report  # noqa: E402
 from t1prep import t1prep as orchestrator  # noqa: E402
 from t1prep.launch import options as opt  # noqa: E402
+from t1prep.templates import MNI_FOLDER, folder  # noqa: E402
 from t1prep.utils import centre_extent_volume, get_filenames  # noqa: E402
 
 
@@ -463,11 +464,6 @@ class TestThePublicNames(unittest.TestCase):
         self.assertIn("unified_seg", t1prep.__all__)
 
 
-_TEMPLATES = _SRC / "t1prep" / "data" / "templates_MNI152NLin2009cAsym"
-
-
-@unittest.skipUnless(all((_TEMPLATES / f"{n}.nii.gz").is_file() for n in useg.UNIFIED_TEMPLATES),
-                     "shooting templates not in this tree")
 class TestTemplates(unittest.TestCase):
     """The one template series of the default registration and of --unified-seg."""
 
@@ -476,10 +472,10 @@ class TestTemplates(unittest.TestCase):
         # registration reads what it always read; where they sum to more than
         # one (a few hundred voxels, up to 1.43) the other four classes are
         # zero, and unified_templates() renormalises.
-        grid = nib.load(_TEMPLATES / "Template_4_GS.nii.gz")
+        grid = nib.load(folder(MNI_FOLDER) / "Template_4_GS.nii.gz")
         for name in useg.UNIFIED_TEMPLATES:
             with self.subTest(template=name):
-                img = nib.load(_TEMPLATES / f"{name}.nii.gz")
+                img = nib.load(folder(MNI_FOLDER) / f"{name}.nii.gz")
                 self.assertEqual(img.shape, grid.shape[:3] + (useg.N_CLASSES,))
                 np.testing.assert_allclose(img.affine, grid.affine)
                 # stored as CAT12 stores its GM and WM: uint16, 2^-16 per unit

@@ -27,7 +27,7 @@ if str(_SRC) not in sys.path:
 import torch  # noqa: E402
 
 from t1prep._atlas import roi_table, roi_tissue_volumes  # noqa: E402
-from t1prep.utils import TEMPLATE_PATH_T1PREP  # noqa: E402
+from t1prep.templates import MNI_FOLDER, folder  # noqa: E402
 
 
 def _deepmriprep_get_volumes(case):
@@ -98,7 +98,7 @@ class TestRoiTable(unittest.TestCase):
         self.assertEqual(rois["ROIname"].tolist(), ["Region_3", "Region_7"])
 
     def test_every_shipped_atlas_reports_each_label_once(self):
-        for nii in sorted(glob.glob(os.path.join(TEMPLATE_PATH_T1PREP, "*.nii.gz"))):
+        for nii in sorted(glob.glob(os.path.join(folder(MNI_FOLDER), "*.nii.gz"))):
             csv = nii[: -len(".nii.gz")] + ".csv"
             if not os.path.exists(csv):
                 continue

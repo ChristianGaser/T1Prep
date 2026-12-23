@@ -74,9 +74,8 @@ from .utils import (
     get_volume_native_space,
     progress_bar,
     to_ras_storage,
-    TEMPLATE_PATH_T1PREP,
 )
-from ._atlas import get_atlas
+from ._atlas import get_atlas, resolve_template_file
 from ._intensity import (
     apply_LAS,
     correct_bias_field,
@@ -92,7 +91,7 @@ from .vessels import (
 )
 from .nn.backends import get_backend
 from .nn.models import prepare_model_files
-from .templates import prepare_template_files
+from .templates import MNI_FOLDER, prepare_template_files
 from .stages import Preprocess
 from . import unified_seg
 from ._telemetry import init_crash_reporting
@@ -992,21 +991,17 @@ def _save_deformations(
         # these stay two-element composites like the pair above.
         for code, disp_name, is_inverse in (
             ("Def6_h5_volume",
-             "tpl-MNI152NLin6Asym_to-MNI152NLin2009cAsym_desc-disp_xfm.nii.gz", False),
+             "tpl-MNI152NLin6Asym_to-MNI152NLin2009cAsym_desc-disp_xfm", False),
             ("invDef6_h5_volume",
-             "tpl-MNI152NLin2009cAsym_to-MNI152NLin6Asym_desc-disp_xfm.nii.gz", True),
+             "tpl-MNI152NLin2009cAsym_to-MNI152NLin6Asym_desc-disp_xfm", True),
         ):
-            disp_path = os.path.join(TEMPLATE_PATH_T1PREP, disp_name)
-            if not os.path.exists(disp_path):
-                print(f"Warning: {disp_name} not found; skipping MNI152NLin6Asym transform.")
-                continue
             save_deformation_h5(
                 warp_yx if is_inverse else warp_xy,
                 affine,
                 mask,
                 f"{mri_dir}/{native.get(code, '')}",
                 inverse=is_inverse,
-                template_displacement=nib.load(disp_path),
+                template_displacement=nib.load(resolve_template_file(disp_name, ".nii.gz")),
             )
 
     # save deformation as nifti-file
@@ -1366,12 +1361,12 @@ def run_segment():
     use_unified = args.unified_seg
 
     # An unknown or uninstalled network backend (--nn-backend), a cat-surf
-    # without the unified segmentation (--unified-seg) or shooting templates
+    # without the unified segmentation (--unified-seg) or templates
     # that cannot be downloaded are a setting, not a crash: one line, before
     # any work and before crash reporting.  The unified segmentation runs no
     # network, so the backend does not matter.
     try:
-        prepare_template_files()
+        prepare_template_files(MNI_FOLDER)
         if use_unified:
             unified_seg.check_available()
         else:

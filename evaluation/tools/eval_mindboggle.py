@@ -114,7 +114,8 @@ if _REPO_SRC.is_dir():
     sys.path.insert(0, str(_REPO_SRC))
 
 import cat_surf
-from t1prep.utils import DATA_PATH_T1PREP, NameTable, name_file
+from t1prep import templates
+from t1prep.utils import NameTable, name_file
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -154,7 +155,7 @@ def region_names() -> dict[int, str]:
     The Desikan-Killiany annot's label index *is* the aparc offset, so this
     gives DKT names without needing a FreeSurfer colour LUT on the machine.
     """
-    annot = (DATA_PATH_T1PREP / "atlases_surfaces_32k"
+    annot = (templates.folder("atlases_surfaces_32k")
              / "lh.aparc_DK40.freesurfer.annot")
     _, _, names = nib.freesurfer.read_annot(str(annot))
     return {i: (n.decode() if isinstance(n, bytes) else n).strip()
@@ -166,6 +167,17 @@ def region_names() -> dict[int, str]:
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=4)
+def _template_root(data_dir: str | None, folder: str) -> Path:
+    """The directory that holds the template folder *folder*.
+
+    ``--data-dir`` when the templates are in there, as they were up to T1Prep
+    0.9.7, else that of :mod:`t1prep.templates`.
+    """
+    if data_dir and (Path(data_dir) / folder).is_dir():
+        return Path(data_dir)
+    return templates.folder(folder).parent
+
+
 def _name_table(data_dir: str | None = None) -> NameTable:
     """Names.tsv, read once — the filename patterns come from the pipeline.
 
@@ -526,7 +538,7 @@ def wanted_subjects(args: argparse.Namespace) -> set | None:
 
 def cmd_project(args: argparse.Namespace) -> int:
     sphere_code, template_dir, template_pat = SPACES[args.space]
-    tmpl_root = Path(args.data_dir) if args.data_dir else DATA_PATH_T1PREP
+    tmpl_root = _template_root(args.data_dir, template_dir)
     routes = (["surface", "volume"] if args.labels == "auto"
               else [args.labels])
 
@@ -703,7 +715,7 @@ def cmd_dice(args: argparse.Namespace) -> int:
         subjects = [s for s in subjects if s in wanted]
     in_dir = Path(args.work) / args.space
 
-    tmpl_root = Path(args.data_dir) if args.data_dir else DATA_PATH_T1PREP
+    tmpl_root = _template_root(args.data_dir, "templates_surfaces_32k")
     names = region_names()
     k = len(DKT_OFFSETS) + 1
     rows: list[tuple] = []

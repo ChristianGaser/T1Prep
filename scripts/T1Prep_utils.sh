@@ -187,8 +187,29 @@ else
 fi
 
 name_file=${data_dir}/Names.tsv
-surf_templates_dir=${data_dir}/templates_surfaces_32k
-atlas_templates_dir=${data_dir}/atlases_surfaces_32k
+
+# The templates and atlases are not in data_dir: t1prep.templates downloads
+# them.  A name until template_folder has turned it into a path, since a tool
+# that only prints its help must not start a download.
+surf_templates_dir=templates_surfaces_32k
+atlas_templates_dir=atlases_surfaces_32k
+
+# ----------------------------------------------------------------------
+# Path of a template or atlas folder, downloaded first when it is missing
+# ----------------------------------------------------------------------
+# Usage: dir=$(template_folder templates_surfaces_32k) || exit 1
+# The progress and any error go to stderr.  The lookup needs no more than the
+# standard library, the download also requests.
+template_folder()
+{
+  local _py="${python:-${T1PREP_PYTHON:-python3}}"
+  if [ "${T1PREP_INSTALLED:-0}" -ne 1 ]; then
+    PYTHONPATH="${root_dir}/src${PYTHONPATH:+:${PYTHONPATH}}" \
+      ${_py} -m t1prep.templates --folder "$1"
+  else
+    ${_py} -m t1prep.templates --folder "$1"
+  fi
+}
 
 # Read T1Prep version from the Python package's __init__.py — the single
 # source of truth (pyproject.toml already derives its version from

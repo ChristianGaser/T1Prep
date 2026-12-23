@@ -918,6 +918,7 @@ def _defaults() -> dict[str, str]:
 def _surface_arm(work: Path, bname: str, env: dict) -> None:
     """Surface pipeline on the ground-truth hemispheres, both sides at once."""
     sys.path.insert(0, str(REPO / "src"))
+    from t1prep.templates import folder
     from t1prep.utils import DATA_PATH_T1PREP
 
     d = _defaults()
@@ -965,9 +966,9 @@ def _surface_arm(work: Path, bname: str, env: dict) -> None:
             "--report-log",
             str(gt / "report" / f"surface_{side}.log"),
             "--surf-templates-dir",
-            str(DATA_PATH_T1PREP / "templates_surfaces_32k"),
+            str(folder("templates_surfaces_32k")),
             "--atlas-templates-dir",
-            str(DATA_PATH_T1PREP / "atlases_surfaces_32k"),
+            str(folder("atlases_surfaces_32k")),
             "--atlas-surf",
             "'aparc_DK40.freesurfer'",
         ]
