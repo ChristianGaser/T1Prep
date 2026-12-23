@@ -22,8 +22,8 @@ T1Prep/
 │       ├── unified_seg.py          # --unified-seg: cat_surf.vol_unified_seg in place of
 │       │                           # skull-strip, affine and segmentation networks;
 │       │                           # public, with apply_LAS (README_python.md)
-│       ├── templates.py            # Six-class shooting templates, left out of the wheel:
-│       │                           # checked download into the user cache at first use
+│       ├── templates.py            # Templates and atlases of CAT-Templates: checked
+│       │                           # download into the user cache at first use
 │       ├── _download.py            # Cache folder, lock, download with progress (shared
 │       │                           # with nn/models.py)
 │       ├── _atlas.py               # Template lookup, atlas resampling, region masks
@@ -68,11 +68,10 @@ T1Prep/
 │       ├── realign_longitudinal.py
 │       ├── warp_longitudinal.py
 │       ├── modulate_longitudinal.py
-│       ├── data/                   # Templates, atlases, default files
+│       ├── data/                   # Default files, tables, logo
 │       │   ├── Names.tsv                       # Output file names, CAT12 and BIDS
-│       │   ├── templates_MNI152NLin2009cAsym/  # Templates, volume atlases (.nii.gz, .csv, .txt)
-│       │   ├── atlases_surfaces_32k/           # Surface atlases + .txt descriptions
-│       │   └── templates_surfaces_{32k,4k,164k,fsLR}/  # Surface templates
+│       │   └── templates.tsv                   # Pins the CAT-Templates release: archives,
+│       │                                       # files, SHA-256
 │       ├── launch/                 # What the launcher knows that is not Qt (no VTK either)
 │       │   ├── options.py          # Option table -> form and T1Prep arguments
 │       │   ├── progress.py         # Phases, bars and per-image states of a run
@@ -170,7 +169,8 @@ T1Prep/
 | Docker configuration | `docs/installation.md` -> Docker section |
 | Docker configuration | `Dockerfile` |
 | Version number | `src/t1prep/__init__.py` (canonical — pyproject.toml derives via setuptools attr, scripts/T1Prep_utils.sh reads it via awk); `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release ("Publish to PyPI" refuses a tag ≠ `__version__`; the Dockerfile is pinned after a successful publish), and stops first unless every file an install downloads is on GitHub as pinned (`scripts/check_release_assets.py`, which "Publish to PyPI" runs too); README badges |
-| `TEMPLATE_RELEASE` / `TEMPLATE_SHA256` (`src/t1prep/templates.py`), `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` (`templates-2026.12`; "Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads |
+| Templates or atlases | They live in [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates), shared with CAT-Surface: change them there, build and publish a release (`tools/make_release.py`, its README has the steps), and only then replace `src/t1prep/data/templates.tsv`, which pins it, by the release's `templates.tsv`; `make release-check` confirms the downloads |
+| `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` ("Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads. Never delete `templates-2026.12`: T1Prep up to 0.9.7 downloads from it |
 
 ### Core File Relationships
 
@@ -308,7 +308,9 @@ keep any old single-dash spelling only as a hidden alias.
 
 ## Adding New Atlases
 
-When adding atlas files to `src/t1prep/data/`:
+Templates and atlases live in [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates).
+T1Prep's source checkout uses a checkout of it that lies beside it instead of the download, so
+try a new atlas there first:
 
 1. **Volume atlases** go in `templates_MNI152NLin2009cAsym/`
    - Add `<atlas_name>.nii.gz` (the atlas file)
@@ -319,6 +321,9 @@ When adding atlas files to `src/t1prep/data/`:
 2. **Surface atlases** go in `atlases_surfaces_32k/`
    - Add `lh.<atlas_name>.annot` and `rh.<atlas_name>.annot`
    - Add `lh.<atlas_name>.txt` (description shown as the atlas's tool tip in the launcher)
+
+3. Add its license to `LICENSES.md`, publish a CAT-Templates release (the steps are in its
+   README) and replace `src/t1prep/data/templates.tsv` by the `templates.tsv` of that release.
 
 ## Neural Networks
 
