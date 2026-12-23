@@ -137,25 +137,14 @@ exclude = ["tests*"]
 version = {attr = "t1prep.__version__"}
 
 [tool.setuptools.package-data]
-# Explicitly list data patterns to exclude the large data/models/ directory
-# (model weights are downloaded at first use via `t1prep-download-models`).
+# Explicitly list data patterns to exclude the large data/models/ directory.
+# Model weights, templates and atlases are downloaded at first use, or ahead of
+# time with `t1prep-download-models`; data/templates.tsv pins the CAT-Templates
+# release they come from (t1prep.templates).
 t1prep = [
     "data/*.tsv",
     "data/*.csv",
     "data/*.txt",
     "data/*.png",
     "data/*.svg",
-    "data/atlases_surfaces_32k/**",
-    "data/templates_MNI152NLin2009cAsym/**",
-    "data/templates_surfaces_164k/**",
-    "data/templates_surfaces_32k/**",
-    "data/templates_surfaces_4k/**",
-    "data/templates_surfaces_fsLR/**",
 ]
-
-[tool.setuptools.exclude-package-data]
-# The six-class shooting templates (44 MB as uint16) would bring the wheel
-# within 5 MB of PyPI's 100 MB limit: an installed T1Prep downloads them at
-# first use, like the network weights (t1prep.templates).
-t1prep = ["data/templates_MNI152NLin2009cAsym/Template_?_GS.nii.gz"]
-

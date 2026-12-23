@@ -34,7 +34,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Install T1Prep from PyPI.  The weights are fetched and converted further
-# down, at build time, into T1PREP_MODEL_DIR, and the shooting templates into
+# down, at build time, into T1PREP_MODEL_DIR, and the templates and atlases into
 # T1PREP_TEMPLATE_DIR, so the image needs no network on first run and any uid
 # can read them — see t1prep.nn.models._resolve_model_dir() and
 # t1prep.templates._resolve_template_dir().
