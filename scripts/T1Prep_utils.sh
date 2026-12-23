@@ -552,10 +552,21 @@ activate_t1prep_env()
 # ----------------------------------------------------------------------
 # Check for python modules (e.g. pip)
 # ----------------------------------------------------------------------
+# Only for modules that run as "python -m <module> --help" (venv and pip):
+# that is how the installer calls them.  "python -c 'import pip'" is no test
+# for pip.  With SETUPTOOLS_USE_DISTUTILS=local the setuptools 58.1.0 of a
+# Python 3.9 venv hooks that import and looks for __file__ in every caller,
+# which "-c" does not have, so a pip that works was reported as missing.
+# importlib.util.find_spec runs into the same hook.
 
 check_python_module() {
-    ${python} -c "import $1" 2>/dev/null
-    if [ $? -ne 0 ]; then
+    # They are needed to build env/, which an installed T1Prep never does; its
+    # environment may well have no pip (uv venv, python -m venv --without-pip)
+    if [ "${T1PREP_INSTALLED:-0}" -eq 1 ]; then
+        return 0
+    fi
+
+    if ! ${python} -m "$1" --help >/dev/null 2>&1; then
         echo "Error: Python module '$1' is not installed."
         echo "On Linux use 'apt install $(basename "$python")-"$1"'"
         exit 1
