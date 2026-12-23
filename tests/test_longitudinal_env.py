@@ -40,6 +40,18 @@ def probe(script_dir, snippet, env=None):
     )
 
 
+def python_without_pip(folder):
+    """An interpreter in *folder* that is this one, but has no pip."""
+    python = folder / "python-without-pip"
+    python.write_text(
+        '#!/bin/sh\n'
+        'case "$*" in "-m pip"*|"-c import pip"*) exit 1 ;; esac\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    python.chmod(0o755)
+    return python
+
+
 class TestASourceCheckoutWithoutAVenv(unittest.TestCase):
     """A checkout whose <repo>/env was never created still has to work."""
 
@@ -183,6 +195,108 @@ class TestAnInstalledTree(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("MODE=1", done.stdout)
         self.assertIn(f"P={sys.executable}", done.stdout)
+
+    def test_t1prep_starts_without_pip(self):
+        # An installed T1Prep never builds env/, so it must not ask for the
+        # modules that takes: a "uv venv" has no pip, and T1Prep stopped there.
+        for name in ("T1Prep", "T1Prep_defaults.txt"):
+            folder = _ROOT / "scripts" if name == "T1Prep" else _ROOT
+            shutil.copy(folder / name, self.bin / name)
+        self.env["T1PREP_PYTHON"] = str(python_without_pip(self.tmp))
+        # --install ends right after the checks, and does nothing here
+        done = subprocess.run(
+            ["bash", str(self.bin / "T1Prep"), "--no-track", "--install"],
+            capture_output=True, text=True, timeout=120, env=self.env,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("is not installed", done.stdout + done.stderr)
+        self.assertIn("--install/--re-install ignored", done.stdout)
+
+
+# What the setuptools 58.1.0 of a Python 3.9 venv does to "import pip" when
+# SETUPTOOLS_USE_DISTUTILS=local: its finder reads __file__ of every caller,
+# and "python -c" has none.
+_SETUPTOOLS_HOOK = """\
+import sys
+
+
+class Finder:
+    def find_spec(self, name, path=None, target=None):
+        if name == "pip" and sys.argv[0] == "-c":
+            raise KeyError("__file__")
+
+
+sys.meta_path.insert(0, Finder())
+"""
+
+
+class TestTheModulesTheInstallerNeeds(unittest.TestCase):
+    """check_python_module reports what is missing, and only that."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.site = self.tmp / "site"
+        (self.site / "pip").mkdir(parents=True)
+        (self.site / "pip" / "__init__.py").write_text("")
+        (self.site / "pip" / "__main__.py").write_text("")
+        self.env = dict(os.environ, PYTHONPATH=str(self.site))
+
+    def check(self, module, python=sys.executable):
+        return probe(
+            _ROOT / "scripts",
+            f'python="{python}"; check_python_module {module}; echo "OK {module}"',
+            env=self.env,
+        )
+
+    def test_modules_that_are_there_pass(self):
+        for module in ("venv", "pip"):
+            with self.subTest(module=module):
+                done = self.check(module)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stdout, f"OK {module}\n")
+
+    def test_the_setuptools_hook_does_not_hide_pip(self):
+        (self.site / "sitecustomize.py").write_text(_SETUPTOOLS_HOOK)
+        hooked = subprocess.run(
+            [sys.executable, "-c", "import pip"],
+            capture_output=True, text=True, timeout=120, env=self.env,
+        )
+        self.assertIn("KeyError: '__file__'", hooked.stderr)
+
+        done = self.check("pip")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "OK pip\n")
+
+    def test_a_missing_module_is_reported(self):
+        done = self.check("t1prep_no_such_module")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(
+            "Python module 't1prep_no_such_module' is not installed", done.stdout
+        )
+        self.assertNotIn("OK", done.stdout)
+
+    def test_a_checkout_stops_before_it_removes_env(self):
+        # --re-install removes env/ first, so the check has to come before it
+        checkout = self.tmp / "checkout"
+        (checkout / "scripts").mkdir(parents=True)
+        package = checkout / "src" / "t1prep"
+        (package / "data").mkdir(parents=True)
+        (package / "__init__.py").write_text('__version__ = "9.9.9"\n')
+        for name in ("T1Prep", "T1Prep_utils.sh"):
+            shutil.copy(_ROOT / "scripts" / name, checkout / "scripts" / name)
+        shutil.copy(_ROOT / "T1Prep_defaults.txt", checkout)
+        (checkout / "env").mkdir()
+
+        python = python_without_pip(self.tmp)
+        done = subprocess.run(
+            ["bash", str(checkout / "scripts" / "T1Prep"), "--no-track",
+             "--python", str(python), "--re-install"],
+            capture_output=True, text=True, timeout=120, env=self.env,
+        )
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("Python module 'pip' is not installed", done.stdout)
+        self.assertTrue((checkout / "env").is_dir())
 
 
 class TestTheWrappersUseIt(unittest.TestCase):
