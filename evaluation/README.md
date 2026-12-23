@@ -183,7 +183,7 @@ tools/eval_mindboggle.py project --space fsaverage --out-space fs81 \
     --labels surface --subject-file data/subset19_fs81.txt \
     --mesh-file '<work>/fsmid/{subject}/{hemi}.mid.gii' \
     --sphere-file '<SUBJECTS_DIR>/{subject}/surf/{hemi}.sphere.reg' \
-    --template-sphere '../src/t1prep/data/templates_surfaces_164k/{fshemi}.sphere.freesurfer.gii' \
+    --template-sphere '../../CAT-Templates/templates_surfaces_164k/{fshemi}.sphere.freesurfer.gii' \
     --reference-glob none
 ```
 

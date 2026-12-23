@@ -68,14 +68,21 @@ def main(argv: list[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--t1prep", required=True,
                     help="root holding one T1Prep output directory per subject")
-    ap.add_argument("--data-dir", default=str(here / "src" / "t1prep" / "data"),
-                    help="t1prep/data holding the surface templates")
+    ap.add_argument("--data-dir",
+                    help="folder with templates_surfaces_32k and templates_surfaces_fsLR "
+                         "(default: that of t1prep.templates)")
     ap.add_argument("--subjects", nargs="+")
     ap.add_argument("--subject-file")
     ap.add_argument("--fslr-only", action="store_true",
                     help="skip the expensive msmsulc sphere")
     ap.add_argument("--jobs", type=int, default=4)
     a = ap.parse_args(argv)
+    if a.data_dir is None:
+        sys.path.insert(0, str(here / "src"))
+        from t1prep import templates
+
+        templates.prepare_template_files("templates_surfaces_32k", "templates_surfaces_fsLR")
+        a.data_dir = str(templates.root())
 
     root = Path(a.t1prep)
     subjects = a.subjects or (
