@@ -202,12 +202,19 @@ atlas_templates_dir=atlases_surfaces_32k
 # standard library, the download also requests.
 template_folder()
 {
-  local _py="${python:-${T1PREP_PYTHON:-python3}}"
+  local _py="${python:-${T1PREP_PYTHON:-}}"
+  if [ -z "${_py}" ]; then
+     if [ "${T1PREP_INSTALLED:-0}" -ne 1 ] && [ -x "${T1prep_env}/bin/python" ]; then
+       _py="${T1prep_env}/bin/python"
+     else
+       _py=python3
+     fi
+  fi
   if [ "${T1PREP_INSTALLED:-0}" -ne 1 ]; then
     PYTHONPATH="${root_dir}/src${PYTHONPATH:+:${PYTHONPATH}}" \
-      ${_py} -m t1prep.templates --folder "$1"
+      "${_py}" -m t1prep.templates --folder "$1"
   else
-    ${_py} -m t1prep.templates --folder "$1"
+    "${_py}" -m t1prep.templates --folder "$1"
   fi
 }
 
