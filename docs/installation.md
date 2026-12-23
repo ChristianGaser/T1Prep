@@ -70,20 +70,26 @@ model folder are no longer loaded from there; they are only read once, to
 convert them. `T1PREP_MODEL_DIR` points T1Prep at a folder
 of your choice, e.g. a shared one on a cluster.
 
-The six-class shooting templates (`Template_{0..4}_GS.nii.gz`, 44 MB) are not
-bundled either. They are downloaded at first use, or by
-`t1prep-download-models`, from the assets of the GitHub release
-`templates-2026.12`, each file checked against a SHA-256, into a folder named
-after that release beside the weights:
+The templates and atlases are not bundled either. They are kept in a repository
+of their own, [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates),
+and each T1Prep version uses one release of it. A run downloads the sets it needs
+(65 MB for the segmentation, 14 MB more for surfaces, 3 MB for `--fmriprep`),
+`t1prep-download-models` all of them (97 MB), each archive checked against a
+SHA-256, into a folder named after the release beside the weights:
 `~/Library/Caches/t1prep/templates/<release>` on macOS,
 `~/.cache/t1prep/templates/<release>` on Linux (under `$XDG_CACHE_HOME` when
-set), `%LOCALAPPDATA%\t1prep\Cache\templates\<release>` on Windows. `T1PREP_TEMPLATE_DIR` points T1Prep at a folder of your choice, and
+set), `%LOCALAPPDATA%\t1prep\Cache\templates\<release>` on Windows.
+`T1PREP_TEMPLATE_DIR` points T1Prep at a folder of your choice, and
 `T1PREP_TEMPLATE_URL` at another folder to download from (a mirror, or a
 `file://` folder). A first run therefore needs the network for the templates as
 well as for the weights; on a machine without internet run
 `t1prep-download-models` beforehand, or copy the files into
-`T1PREP_TEMPLATE_DIR`. A source checkout has the templates in its data folder
-and downloads nothing.
+`T1PREP_TEMPLATE_DIR`. A source checkout of T1Prep uses a checkout of
+CAT-Templates that lies beside it (`git clone https://github.com/ChristianGaser/CAT-Templates`)
+instead of the download, so that a changed template takes effect at once.
+
+The files have [licenses of their own](https://github.com/ChristianGaser/CAT-Templates/blob/main/LICENSES.md),
+some for non-commercial use only.
 
 Use it from Python:
 
@@ -262,7 +268,7 @@ export PATH="$PWD/env/bin:$PATH"                  # then use T1Prep, t1prep-gui,
 
 A Dockerfile is provided that installs T1Prep from PyPI on top of a slim
 Python 3.12 base image. No source checkout is needed — the image is a
-pure-Python distribution with the model weights and shooting templates baked
+pure-Python distribution with the model weights, templates and atlases baked
 in at build time, so a container needs no network access on first run.
 
 ### Build

@@ -47,8 +47,8 @@ no longer listed in the help.
 
 Three tools do a job rather than take a file, so calling them without an
 argument runs that job instead of printing the synopsis: `t1prep-gui` opens the
-launcher window, `t1prep-download-models` fetches the model weights and the
-shooting templates, and `t1prep-make-apps` builds the macOS app bundles of the
+launcher window, `t1prep-download-models` fetches the model weights, templates
+and atlases, and `t1prep-make-apps` builds the macOS app bundles of the
 viewers. All three still answer `--help`.
 
 ## Options
@@ -264,7 +264,8 @@ A retrained network is exported with
 `python -m t1prep.nn.convert model.pth --out-dir DIR` (a saved `state_dict`
 or a TorchScript archive) and placed in the model folder
 (`t1prep-download-models` prints it) under its name in
-`t1prep.nn.models.NETWORKS`. The shooting templates of an installed T1Prep are
+`t1prep.nn.models.NETWORKS`. The templates and atlases, a release of
+[CAT-Templates](https://github.com/ChristianGaser/CAT-Templates), are
 downloaded into a folder beside it, `templates/<release>` in the same user
 cache; `T1PREP_TEMPLATE_DIR` replaces it and `T1PREP_TEMPLATE_URL` replaces the
 folder they are downloaded from (a mirror, or a `file://` folder on a machine
@@ -313,8 +314,7 @@ six classes under `software.segmentation`.
 It needs cat-surf 1.2.4 or newer and the six-class shooting templates
 `Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
 as uint16). They are the same files the default shooting registration reads
-GM and WM from. A source checkout has them in `templates_MNI152NLin2009cAsym`;
-an installed T1Prep downloads them on first use (see above). From Python,
+GM and WM from, and are downloaded on first use (see above). From Python,
 `t1prep.unified_seg.segment(..., template_dir=DIR)` takes them from another
 folder.
 
