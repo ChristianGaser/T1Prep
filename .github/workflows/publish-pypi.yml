@@ -20,8 +20,8 @@ permissions:
 jobs:
   build:
     name: Build distribution
-    # Only code releases are tagged v<version>.  The templates and network
-    # weights an installed T1Prep downloads are releases of their own
+    # Only code releases are tagged v<version>.  The network weights, and the
+    # templates up to 0.9.7, are releases of their own in this repository
     # (templates-2026.12); publishing one must not start a PyPI upload that
     # then fails at the tag check.  workflow_dispatch has no release tag.
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
