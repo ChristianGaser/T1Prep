@@ -591,16 +591,16 @@ Extracts specific fields from T1Prep JSON report files (`report/log_<name>.json`
 ### `check_release_assets.py`
 
 The release preflight. The wheel leaves out what is too large for PyPI, and an
-installed T1Prep downloads it from GitHub releases of their own: the shooting
-templates (one file per `TEMPLATE_SHA256` key, from the release
-`TEMPLATE_RELEASE` in `src/t1prep/templates.py`) and the network weights
+installed T1Prep downloads it from GitHub releases of their own: the templates
+and atlases (the archives of the [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates)
+release that `src/t1prep/data/templates.tsv` pins) and the network weights
 (`MODEL_ZIP_URL`, from the release `MODEL_RELEASE` in
-`src/t1prep/nn/models.py`). T1Prep 0.9.7 reached PyPI while `templates-2026.12`
-did not exist, so every pip-installed run failed, and so did `docker build`.
+`src/t1prep/nn/models.py`). T1Prep 0.9.7 reached PyPI while its templates
+release did not exist, so every pip-installed run failed, and so did `docker build`.
 
 The script reads these pins from the checkout and fetches every URL the way
 the runtime does (requests, redirects followed). It passes when each URL
-answers HTTP 200 and each template's SHA-256 is the pinned one; the model
+answers HTTP 200 and each template archive's SHA-256 is the pinned one; the model
 archive (~200 MB) is asked for its status only. `T1PREP_TEMPLATE_URL` and
 `T1PREP_MODEL_ZIP_URL` are ignored, since what counts is what a fresh install
 downloads.
@@ -615,8 +615,9 @@ It needs numpy and requests, like T1Prep. `make` takes the project venv `env/`
 when there is one and `python3` otherwise; `PYTHON=/path/to/python` picks
 another. "Publish to PyPI" runs the check before it builds as well, so a
 release made in the GitHub web UI is checked too. Publish a templates or
-weights release before the code that pins it, and tag it without a leading `v`
-(`templates-2026.12`): "Publish to PyPI" builds only for `v` tags.
+weights release before the code that pins it. Weights are released in this
+repository: tag them without a leading `v`, since "Publish to PyPI" builds for
+`v` tags.
 
 **Exit status:** 0 when every file is there; 1 otherwise, with each file that
 is missing (its HTTP status) or different (its SHA-256) listed under its

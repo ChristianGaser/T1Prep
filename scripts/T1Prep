@@ -511,6 +511,7 @@ surface_estimation()
       --report-log "${report_log}" \
       --surf-templates-dir "${surf_templates_dir}" \
       --atlas-templates-dir "${atlas_templates_dir}" \
+      --fslr-templates-dir "${fslr_templates_dir}" \
       --atlas-surf "${atlas_surf}" \
       --initial-surface "${initial_surface:-}" \
       --fmriprep "${fmriprep:-0}" \
@@ -686,6 +687,17 @@ process()
       exit 1
     fi
     source ${T1prep_env}/bin/activate
+  fi
+
+  # The templates and atlases of the surfaces, downloaded on the first run:
+  # before the minutes of segmentation rather than after them
+  local fslr_templates_dir=""
+  if [ "${estimate_surf}" -eq 1 ]; then
+    surf_templates_dir=$(template_folder templates_surfaces_32k) || exit 1
+    atlas_templates_dir=$(template_folder atlases_surfaces_32k) || exit 1
+    if [ "${fmriprep:-0}" -eq 1 ]; then
+      fslr_templates_dir=$(template_folder templates_surfaces_fsLR) || exit 1
+    fi
   fi
 
   while [ "$i" -lt "$SIZE_OF_ARRAY" ]; do

@@ -207,14 +207,13 @@ parse_args()
     shift
   done
 
-  # refresh default paths after --res change if defaults are still selected.
-  # Below data_dir, not below root_dir/src: an installation has no src/, so
-  # no atlas was found there.
+  # The templates and atlases of --res, downloaded when they are missing;
+  # the sphere follows unless one was given
   local default_lh_trg
-  surf_templates_dir="${data_dir}/templates_surfaces_${res}"
-  atlas_templates_dir="${data_dir}/atlases_surfaces_${res}"
+  surf_templates_dir=$(template_folder "templates_surfaces_${res}") || exit 1
+  atlas_templates_dir=$(template_folder "atlases_surfaces_${res}") || exit 1
   default_lh_trg="${surf_templates_dir}/lh.sphere.freesurfer.gii"
-  if [[ "$lh_trg_sphere" == */templates_surfaces_*/lh.sphere.freesurfer.gii ]]; then
+  if [[ "$lh_trg_sphere" == *templates_surfaces_*/lh.sphere.freesurfer.gii ]]; then
     lh_trg_sphere="$default_lh_trg"
   fi
 
