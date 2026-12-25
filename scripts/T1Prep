@@ -82,7 +82,6 @@ main()
   if ! [[ "${estimate_surf}" =~ ^[0-9]+$ ]]; then estimate_surf=1; fi
   if ! [[ "${estimate_spherereg}" =~ ^[0-9]+$ ]]; then estimate_spherereg=1; fi
   if ! [[ "${save_pial_white}" =~ ^[0-9]+$ ]]; then save_pial_white=1; fi
-  if ! [[ "${thickness_method}" =~ ^-?[0-9]+$ ]]; then thickness_method=3; fi
   if ! [[ "${debug}" =~ ^[0-9]+$ ]]; then debug=0; fi
   if ! [[ "${retry}" =~ ^[0-9]+$ ]]; then retry=0; fi
   if ! [[ "${use_bids_naming}" =~ ^[0-9]+$ ]]; then use_bids_naming=0; fi
@@ -269,8 +268,13 @@ parse_args()
         shift
         ;;
       --thickness-method)
+        # PBT is the only method left; 3 is kept so existing command lines
+        # keep working.
         exit_if_empty "$optname" "$optarg"
-        thickness_method=$optarg
+        if [ "$optarg" != 3 ]; then
+          echo "`basename $0`: ERROR: --thickness-method ${optarg} was removed; the thickness is always projection-based (3)" >&2
+          exit 1
+        fi
         shift
         ;;
       --multi)
@@ -496,7 +500,6 @@ surface_estimation()
       --bname "${bname}" --side "${side}" \
       --mri-dir "${mri_dir}" --surf-dir "${surf_dir}" \
       --estimate-spherereg "${estimate_spherereg}" \
-      --thickness-method "${thickness_method}" \
       --save-pial-white "${save_pial_white}" \
       --pre-fwhm "${pre_fwhm}" \
       --median-filter "${median_filter}" \
@@ -809,10 +812,7 @@ process()
       else
         ((end_count+=4))
       fi
-      if [[ "${save_pial_white}" -eq 1 || "${thickness_method}" -eq 2 ]]; then
-        ((end_count++))
-      fi
-      if [ "${thickness_method}" -eq 2 ]; then
+      if [ "${save_pial_white}" -eq 1 ]; then
         ((end_count++))
       fi
     fi
@@ -1116,8 +1116,8 @@ usage() {
     "          --atlas <LIST>  --atlas-surf <LIST>" \
     "" \
     "${BOLD}Expert:${NC}   --initial-surface <FILE>  --amap  --unified-seg" \
-    "          --thickness-method <NUMBER>  --no-correct-folding" \
-    "          --pre-fwhm <NUMBER>  --no-vessel  --median-filter <NUMBER>" \
+    "          --no-correct-folding  --pre-fwhm <NUMBER>  --no-vessel" \
+    "          --median-filter <NUMBER>" \
     "          --nn-backend <NAME>  --fast" \
     "" \
     "${BOLD}Other:${NC}    --help  --version"
@@ -1456,12 +1456,6 @@ ${BOLD}${GREEN}Expert Options:${NC}
                    pip install "T1Prep[tinygrad]"; results differ in the
                    last digits
       T1PREP_NN_BACKEND in the environment overrides the defaults file.
-
-  --thickness-method <NUMBER> 
-      Set the cortical thickness estimation method (default: $thickness_method):  
-        1 = Tfs-distance (FreeSurfer) for PBT-based measure  
-        2 = Tfs-distance (FreeSurfer) based on pial-to-white surface distance  
-        3 = Pure PBT-based approach
 
   --no-correct-folding        
       Disable cortical thickness correction for folding effects.

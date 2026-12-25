@@ -49,7 +49,6 @@ use_unified_seg=0     # Skull-strip, register and segment with CAT-Surface's uni
                       # cat-surf >= 1.1.9; combines with use_amap)
 nn_backend='torch'    # Framework that runs the networks: torch, or tinygrad
                       # (experimental; pip install "T1Prep[tinygrad]")
-thickness_method=3    # Set the thickness method
 correct_folding=1     # Correct for cortical thickness by folding effects
 pre_fwhm=2            # Set the pre-smoothing FWHM size in CAT_VolMarchingCubes
 vessel=1              # Use vessel removal
