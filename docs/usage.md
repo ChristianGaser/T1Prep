@@ -411,8 +411,9 @@ is built only for an input inside an 'anat' folder, with or without '--bids'.
 The JSON report in `report/` carries a `qualitymeasures` block. Alongside the
 Euler numbers (`euler_lh`, `euler_rh`, `EC_abs`) it reports glued sulci, the
 shape of the thickness distribution and the reference of the sulcal barrier.
-The surface step writes these per hemisphere, and `T1Prep` as well as
-`t1prep-run` merge them into the report once both hemispheres are done (up to
+The surface step takes them from CAT-Surface (`cat_surf.glued_sulci`,
+`cat_surf.thickness_shape`) and writes them per hemisphere, and `T1Prep` as well
+as `t1prep-run` merge them into the report once both hemispheres are done (up to
 0.9.0 `T1Prep` left them in `report/<name>_glued-lh.json` and
 `report/<name>_glued-rh.json`):
 
@@ -433,10 +434,7 @@ area barely moves even when the defect count changes many-fold.
 
 Glued sulci originate upstream, in the distance map, so they are already
 present in the raw marching-cubes output. The measure is reported; the
-surface is not extracted again. Marching cubes runs once, with a
-`sulci_sigma_factor` of 0.75. The parameter responds as a step rather than a
-slope (measured: glued vertices roughly triple between 0.60 and 0.75), and
-lowering it does not help every hemisphere.
+surface is not extracted again.
 
 ### Thickness distribution
 

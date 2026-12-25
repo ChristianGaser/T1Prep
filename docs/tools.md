@@ -59,11 +59,11 @@ without installing: `./scripts/T1Prep_gui`, which takes the same arguments.
   on its own. What another choice forces is shown as it will be used (`--bids`
   compresses the volumes, `--fmriprep` implies BIDS names), and the options of
   a step that is switched off are disabled. The choices are remembered between
-  sessions; *Restore defaults* returns to the defaults file. Four settings of
-  the method are left out of the form on purpose — the thickness method, the
-  correction of the thickness for folding, the median filter passes and the
-  smoothing before Marching Cubes; `T1Prep` takes them from its defaults file
-  (or its command line), so a run from the launcher uses what is set there.
+  sessions; *Restore defaults* returns to the defaults file. Three settings of
+  the method are left out of the form on purpose — the correction of the
+  thickness for folding, the median filter passes and the smoothing before
+  Marching Cubes; `T1Prep` takes them from its defaults file (or its command
+  line), so a run from the launcher uses what is set there.
 - **Output.** Next to each image, as `T1Prep` does by default, or one folder
   for all results.
 - **Run.** The table numbers the images and shows for each whether the volume

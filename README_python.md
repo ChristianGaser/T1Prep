@@ -59,7 +59,7 @@ t1prep/
 ├── t1prep.py            # run_t1prep() – pipeline entry point
 ├── segment.py           # volume pipeline (python -m t1prep.segment)
 ├── unified_seg.py       # unified segmentation on the working grid (--unified-seg)
-├── surface_estimation.py  # surface pipeline per hemisphere
+├── surface_estimation.py  # surfaces and thickness per hemisphere
 ├── stages/              # skull-strip, affine registration, segmentation
 ├── nn/                  # the networks: weights, architectures, backends
 ├── utils.py             # shared utilities
@@ -152,7 +152,6 @@ run_t1prep(
     pre_fwhm=2.0,            # float (mm), smoothing before Marching Cubes
     median_filter=1,         # int, number of median filter passes
     vessel=1.0,              # float, vessel correction (0 switches it off)
-    thickness_method=3,      # 1 = Tfs, 2 = pial/white, 3 = PBT
     no_correct_folding=False,
     # longitudinal
     initial_surf=None,       # str | Path
@@ -312,6 +311,9 @@ cs.write_values("lh.thickness_s20.sub-01", smoothed)
 | `surf_to_pial_white(central_v, fcs, thickness, label)` | Derive pial/white from central surface, thickness and the label volume |
 | `central_to_pial(v, fcs, thickness)` | Expand central surface to pial |
 | `correct_thickness_folding(v, fcs, thickness)` | Correct thickness for folding artefacts |
+| `surf_estimate(label, contra, initial, template, ...)` | All of T1Prep's surface steps in one call: from a hemisphere label map to surfaces, thickness, area, the registered sphere and the quality measures |
+| `glued_sulci(v, fcs)` | Share of the vertices that touch a facing patch of the same surface |
+| `thickness_shape(thickness)` | Median, upper skewness and implausibly high share of the thickness |
 
 ### Volume Operations
 
@@ -403,6 +405,7 @@ Full list of `cli` functions:
 | `surf_curvature` | `CAT_SurfCurvature` |
 | `surf_deform` | `CAT_SurfDeform` |
 | `surf_distance` | `CAT_SurfDistance` |
+| `surf_estimate` | `CAT_SurfEstimate` |
 | `surf_fix_self_intersect` | `CAT_SurfFixSelfIntersect` |
 | `surf_fractal_dimension` | `CAT_SurfFractalDimension` |
 | `surf_info` | `CAT_SurfInfo` |
