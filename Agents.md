@@ -14,8 +14,9 @@ T1Prep/
 │       ├── cli_help.py             # Shared CLI behaviour: synopsis, --help,
 │       │                           # --version, "--" options (see below)
 │       ├── segment.py              # Volume pipeline (python -m t1prep.segment)
-│       ├── surface_estimation.py   # Surface pipeline per hemisphere
-│       │                           # (python -m t1prep.surface_estimation)
+│       ├── surface_estimation.py   # Surfaces and thickness per hemisphere: one call of
+│       │                           # cat_surf.cli.surf_estimate, plus the --fmriprep
+│       │                           # extras (python -m t1prep.surface_estimation)
 │       ├── nogm.py                 # Conventional non-cortical GM removal (replaces
 │       │                           # the DeepMRIPrep nogm model)
 │       ├── dura.py                 # Removes dura left outside the CSF by the skull-strip
@@ -36,8 +37,6 @@ T1Prep/
 │       ├── vessels.py              # Blood-vessel detection and correction
 │       ├── qa.py                   # Image quality measures and ratings
 │       ├── report.py               # JSON report writer
-│       ├── glued_sulci.py          # Glued (buried) sulci as a surface quality measure
-│       ├── thickness_qa.py         # Shape of the thickness distribution (quality measure)
 │       ├── bids_derivatives.py     # Sidecars and dataset description for --fmriprep
 │       ├── fslr.py                 # Registration of the surfaces to fsLR (--fmriprep)
 │       ├── bbreg.py                # BOLD-to-T1w boundary-based registration (t1prep-bbreg)
