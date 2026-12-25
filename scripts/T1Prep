@@ -1445,7 +1445,7 @@ ${BOLD}${GREEN}Expert Options:${NC}
       shooting templates (GM, WM, CSF, bone, soft tissue, air) deformed onto the image
       by geodesic shooting. The scan is denoised by SANLM, resampled onto the 0.5 mm
       grid the networks segment on, and segmented there; the parameters are
-      estimated on voxels 2 mm apart, and the bias field has a FWHM of 30 mm.
+      estimated on voxels 2 mm apart, and the bias field has a FWHM of 45 mm.
       The steps after the segmentation are the same. Experimental; needs
       cat-surf >= 1.1.9.
 
