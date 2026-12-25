@@ -941,8 +941,6 @@ def _surface_arm(work: Path, bname: str, env: dict) -> None:
             str(gt / "surf"),
             "--estimate-spherereg",
             d.get("estimate_spherereg", "1"),
-            "--thickness-method",
-            d.get("thickness_method", "3"),
             "--save-pial-white",
             d.get("save_pial_white", "1"),
             "--pre-fwhm",
