@@ -66,6 +66,7 @@ from .utils import (
     remove_file,
     resample_and_save_nifti,
     get_resampled_header,
+    lattice_transform,
     align_brain,
     centre_extent_volume,
     from_ras_storage,
@@ -1227,6 +1228,25 @@ def _save_hemispheres(
         )
 
 
+def _target_res_grid(inv_affine, native, header_resamp, affine_resamp):
+    """Sampling grid of the 0.5 mm lattice of :func:`get_resampled_header`.
+
+    ``inv_affine`` takes normalised coordinates on the lattice of the scan
+    (``native``) to those on the working grid.  The voxels of the 0.5 mm
+    lattice first have to be placed on that of the scan, where their header
+    puts them.
+    """
+    shape = [int(n) for n in header_resamp["dim"][1:4]]
+    to_native = lattice_transform(
+        affine_resamp, shape, native.affine, native.shape[:3]
+    )
+    return F.affine_grid(
+        (inv_affine @ torch.from_numpy(to_native).float())[None, :3],
+        [1, 3, *shape],
+        align_corners=True,
+    )
+
+
 def save_results(
     prep: Preprocess,
     opts: OutputOptions,
@@ -1481,17 +1501,12 @@ def run_segment():
     header_resamp, affine_resamp = get_resampled_header(
         brain.header, brain.affine, target_res
     )
-    dim_target_res = header_resamp["dim"]
     inv_affine = torch.linalg.inv(torch.from_numpy(affine.values).float())
 
     # ~1 GB for a 0.5 mm native grid and needed only by _save_hemispheres, so
     # it is built there, on demand, and freed right after.
     def grid_target_res():
-        return F.affine_grid(
-            inv_affine[None, :3],
-            [1, 3, *dim_target_res[1:4]],
-            align_corners=INTERP_KWARGS["align_corners"],
-        )
+        return _target_res_grid(inv_affine, brain, header_resamp, affine_resamp)
     shape = nib.as_closest_canonical(mask).shape
     grid_native = F.affine_grid(
         inv_affine[None, :3],

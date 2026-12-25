@@ -882,6 +882,44 @@ def get_resampled_header(header, aff, new_vox_size):
     return header2, aff2
 
 
+def lattice_transform(aff, shape, aff_from, shape_from):
+    """Where the voxels of one lattice lie on another one in the same world.
+
+    :func:`get_resampled_header` keeps the outer edges of the image, whereas
+    normalised coordinates with ``align_corners=True`` put -1 and +1 on the
+    centres of its corner voxels.  A grid made from the new matrix size alone
+    therefore spreads the voxels between the old corner centres, and what is
+    sampled there is not what the header says: up to 0.9.7 the hemisphere maps
+    and all surfaces came out larger by (old - new voxel size) / field of view,
+    0.2-0.4% for a 1 mm image.
+
+    Args:
+        aff (np.ndarray): Affine of the lattice to sample on.
+        shape (sequence of int): Its matrix size.
+        aff_from (np.ndarray): Affine of the other lattice, with the same axes.
+        shape_from (sequence of int): Its matrix size.
+
+    Returns:
+        np.ndarray: 4x4 matrix from the normalised coordinates of the first
+        lattice to those of the second, both in RAS order and, as torch has
+        them, with the last axis first (``align_corners=True``).
+    """
+    def normalised_to_world(affine, size):
+        size = [int(n) for n in size]
+        image = nib.as_closest_canonical(
+            nib.Nifti1Image(np.broadcast_to(np.uint8(0), size), affine)
+        )
+        half = (np.array(image.shape) - 1) / 2.0
+        voxel = np.zeros((4, 4))
+        voxel[[0, 1, 2], [2, 1, 0]] = half
+        voxel[:3, 3] = half
+        voxel[3, 3] = 1.0
+        return image.affine @ voxel
+
+    return (np.linalg.inv(normalised_to_world(aff_from, shape_from))
+            @ normalised_to_world(aff, shape))
+
+
 def align_brain(data, aff, header, aff_ref, do_flip=1):
     """Align ``data`` to the orientation defined by ``aff_ref``.
 
