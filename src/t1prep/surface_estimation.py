@@ -1,12 +1,13 @@
 """
-t1prep.surface_estimation — Python port of the bash surface_estimation()
-function from scripts/T1Prep, using the cat_surf in-process wrappers
-instead of the CAT_* command-line binaries.
+t1prep.surface_estimation — cortical surfaces and thickness of one hemisphere.
 
-The function mirrors the bash original step-for-step.  Each former
-``cmd="CAT_Foo …"; run_cmd_log "$cmd"`` block becomes a call to the
-matching :mod:`cs_cli` shim, wrapped in :func:`_run_step` for
-logging and timing parity with the bash side.
+The surfaces themselves come from one call, ``cat_surf.cli.surf_estimate``
+(CAT-Surface's ``CAT_SurfEstimate``): projection-based thickness, marching
+cubes and reduction, deformation, pial and white surfaces, folding correction,
+the spherical map and its registration, the surface atlases and the quality
+measures.  This module resolves the file names, reports the steps to the log
+and the progress bar, and adds what is T1Prep's own: the extra outputs of
+``--fmriprep`` and the sidecar the report is completed from.
 
 Invocation
 ----------
@@ -18,7 +19,6 @@ This module is normally driven from the T1Prep bash script::
         --mri-dir mri \
         --surf-dir surf \
         --estimate-spherereg 1 \
-        --thickness-method 3 \
         --save-pial-white 1 \
         --pre-fwhm 1.0 \
         --median-filter 2 \
@@ -40,8 +40,8 @@ This module is normally driven from the T1Prep bash script::
         --progress-end-count 12
 
 The bash side updates a count file in lock-step with the progress
-bar; the Python port increments the same file so the multi-process
-bar across hemispheres still works without code changes in T1Prep.
+bar; this module increments the same file, so the bar works across the
+two hemisphere processes.
 """
 from __future__ import annotations
 
@@ -50,8 +50,8 @@ import contextlib
 import json
 import logging
 import os
-import shutil
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from typing import Optional
@@ -66,14 +66,12 @@ from cat_surf import cli as cs_cli
 
 from . import fslr, templates
 from .bids_derivatives import write_sidecar
+from .report import HIGH_FACTOR
 
 # ---------------------------------------------------------------------------
 # Shared utilities (NameTable and ProgressBar live in utils to avoid duplication)
 # ---------------------------------------------------------------------------
 from .utils import NameTable, ProgressBar
-from .glued_sulci import glued_sulci
-from .thickness_qa import HIGH_FACTOR, thickness_shape
-from .vessels import suppress_vessels_for_surface
 
 
 # ===========================================================================
@@ -115,8 +113,9 @@ def _setup_logger(report_log: Optional[str], show_steps: bool = False,
 
 
 @contextmanager
-def _no_output():
-    """Redirect both C-level stdout (fd 1) and stderr (fd 2) to /dev/null.
+def _no_output(target: Optional[int] = None):
+    """Redirect both C-level stdout (fd 1) and stderr (fd 2) to /dev/null,
+    or to the file descriptor *target*.
 
     Used to silence C-extension console output (e.g. "Euler
     characteristics…") when not running in verbose/debug mode.  Both
@@ -127,7 +126,8 @@ def _no_output():
     sys.stdout.flush()
     sys.stderr.flush()
     try:
-        devnull = os.open(os.devnull, os.O_WRONLY)
+        devnull = (os.open(os.devnull, os.O_WRONLY) if target is None
+                   else os.dup(target))
         saved1 = os.dup(1)
         saved2 = os.dup(2)
     except OSError:
@@ -170,160 +170,82 @@ def _run_step(log: logging.Logger, description: str, verbose: bool = False):
 
 
 # ===========================================================================
-# PBT input and the shared sulcal-barrier reference
+# Steps of the surface chain
 # ===========================================================================
 
-def _fix_self_intersect(vertices, faces, reference=None, verbose=False):
-    """Repair self-intersections, retreating stubborn defects to *reference*.
+#: Text of the progress bar for the steps of ``cs_cli.surf_estimate`` that
+#: advance it, by the name the library gives them; ``end_count`` in
+#: ``scripts/T1Prep`` counts them.  The thickness estimation is not among them:
+#: it is announced before the call, which starts with the barrier reference of
+#: the other hemisphere.
+BAR_LABELS = {
+    "marching cubes": "Extract surface",
+    "deformation": "Refine central surface",
+    "thickness on the surface": "Map thickness values",
+    "pial and white surfaces": "Estimate pial and white surface",
+    "spherical map": "Spherical inflation",
+    "spherical registration": "Spherical registration",
+}
 
-    Local smoothing cannot separate two sheets that a deformation drove
-    through each other -- the two sides of a thin gyral blade -- so those
-    defects move part of the way back to the surface the deformation started
-    from.  Falls back to the plain repair with a cat-surf that has no
-    ``reference``.
+
+class _ChainSteps:
+    """Report the steps of ``cs_cli.surf_estimate``: its ``step`` callback.
+
+    Every step and its run time go to the log, and those in
+    :data:`BAR_LABELS` to the progress bar.  Used as a context manager around
+    the call.  Unless *verbose*, what the C library prints is kept away from
+    the console, where it would disrupt the progress bar, and shown only if
+    the call fails: its error messages are not part of the exception.
     """
-    if reference is None:
-        return cat_surf.fix_self_intersect(vertices, faces, verbose=verbose)
-    try:
-        return cat_surf.fix_self_intersect(vertices, faces, verbose=verbose,
-                                           reference=reference)
-    except TypeError:
-        return cat_surf.fix_self_intersect(vertices, faces, verbose=verbose)
 
+    def __init__(self, log: logging.Logger, bar: ProgressBar,
+                 initial_surface: str = "", verbose: bool = False):
+        self.log = log
+        self.bar = bar
+        self.initial_surface = initial_surface
+        self.verbose = verbose
+        self._output = None
+        self._muted = None
 
-def _inflate_to_sphere(vertices, faces, log, verbose=False):
-    """Relaxed spherical map of the central surface, or None if there is none.
+    def _mute(self) -> None:
+        if not self.verbose:
+            self._muted = _no_output(self._output.fileno())
+            self._muted.__enter__()
 
-    The inflation of cat-surf can fail on a valid genus-0 surface: it folds the
-    surface back onto itself, so the "sphere" covers a cap twice in opposite
-    directions and about half of its triangles are flipped (seen on a
-    lesion-masked, a motion-corrupted and an MP2RAGE scan).  From cat-surf
-    1.2.4 on, ``surf_to_sphere`` checks the map and then makes the sphere
-    again by flowing the surface to a sphere, which handles a brain with a
-    large lesion cavity.  Only if that fails too -- seen on surfaces that are
-    no longer brain-shaped, with gaps from a failed segmentation -- does it
-    raise ``SphereMapError``, a ``RuntimeError``; such a sphere cannot be
-    registered, and both methods are deterministic, so it is not retried.
-    Older versions write the sphere, and the registration then runs on NaN.
+    def _unmute(self) -> None:
+        if self._muted is not None:
+            muted, self._muted = self._muted, None
+            muted.__exit__(None, None, None)
 
-    Any other ``RuntimeError`` is the fold removal of cat-surf <= 1.1.6, which
-    aborts on the first patch around a handle (see the genus-0 check)
-    instead of leaving its folds.  Folds are what the registration unfolds
-    anyway, so the sphere keeps them rather than the hemisphere being lost.
+    def __enter__(self) -> "_ChainSteps":
+        self._output = tempfile.TemporaryFile()
+        self._mute()
+        return self
 
-    Returns:
-        ``(sphere, failure)``: ``sphere`` is ``(vertices, faces)`` or None;
-        ``failure`` is None, or a dict with the map degree and the share of
-        flipped triangles of the failed sphere.
-    """
-    map_error = getattr(cat_surf, "SphereMapError", None)
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._unmute()
+        with self._output as output:
+            if exc is not None and isinstance(exc, Exception):
+                output.seek(0)
+                printed = output.read().decode("utf-8", "replace").splitlines()
+                self.log.error("\n".join([f"FAILED: {exc}", *printed[-20:]]))
 
-    def failed(exc):
-        log.warning("Spherical inflation failed, no spherical registration "
-                    "for this hemisphere: %s", exc)
-        return None, {"degree": getattr(exc, "degree", None),
-                      "folded": getattr(exc, "folded", None)}
-
-    try:
-        return cat_surf.surf_to_sphere(vertices, faces, stop_at=6, relax=True,
-                                       verbose=verbose), None
-    except RuntimeError as exc:
-        if map_error is not None and isinstance(exc, map_error):
-            return failed(exc)
-        log.warning("%s: the sphere keeps its folds", exc)
-    try:
-        return cat_surf.surf_to_sphere(vertices, faces, stop_at=6, relax=True,
-                                       remove_folds=False,
-                                       verbose=verbose), None
-    except RuntimeError as exc:
-        if map_error is not None and isinstance(exc, map_error):
-            return failed(exc)
-        raise
-
-
-def _euler_characteristic(vertices, faces) -> int:
-    """Euler characteristic of a closed triangle mesh: 2 for genus 0.
-
-    Every edge of a closed mesh borders two triangles (E = 3F/2), so
-    V - E + F = V - F/2, and every handle lowers it by 2.
-    """
-    return len(vertices) - len(faces) // 2
-
-
-def _pbt_input(hemi_vol: str, vessel: int):
-    """Load a hemisphere label map the way PBT receives it.
-
-    Returns ``(img, vol, zooms)``.  With ``vessel`` the two vessel nets are
-    applied in the order CAT12 uses: the connectivity test removes bright
-    islands the region growing cannot reach; the divergence test then catches
-    the tubular residue that is still attached to the cortex, which is what
-    breaks PBT.
-    """
-    import nibabel as nib
-    img = nib.load(hemi_vol)
-    vol = img.get_fdata().astype(np.float32)
-    zooms = img.header.get_zooms()[:3]
-    if vessel:
-        vol = cat_surf.vol_blood_vessel_correction(vol, voxelsize=zooms)
-        vol = suppress_vessels_for_surface(vol, zooms, strength=float(vessel))
-    return img, vol, zooms
-
-
-def _pbt_kwargs(*, median_filter: int, amap: int, verbose: bool) -> dict:
-    """Keywords of the PBT call.  The barrier reference is derived with the
-    very same ones, so that it is the value a full run would derive."""
-    return dict(
-        n_avgs=5,
-        n_median_filter=median_filter,
-        median_subsample=2,
-        range_val=0.45,
-        sulcal_barrier=True,
-        barrier_gmtfactor=1.2,
-        barrier_gmtpct=90.0,
-        barrier_q=0.7,
-        barrier_ramp=0.5,
-        oriented_filter=True,
-        # Additive thickness correction in mm.  It compensates the
-        # systematic border shift of the segmentation, so it depends on
-        # which segmentation produced the label map.
-        correct_thickness=0.0 if amap else -0.05,
-        sulcal_width=5.0,
-        pve_distance=False,
-        verbose=verbose,
-    )
-
-
-def _barrier_references(*, own_vol, own_zooms, other_src: str, vessel: int,
-                        pbt_kw: dict):
-    """Sulcal-barrier references of this and the other hemisphere, in mm.
-
-    The barrier gate is a multiple of a reference thickness estimated from the
-    label map.  Estimated per hemisphere it differs by up to 9% between the
-    two, mostly because they contain different amounts of fused sulci, so the
-    hemisphere with more fusion would be gated by a looser criterion.  Gating
-    both with the mean of the two references applies the same criterion to
-    both; at a factor of 1.3 that reduced the mean |lh - rh| of the band
-    thickness from 0.080 to 0.069 mm on 19 test subjects (at most 0.04 mm),
-    leaving the mean thickness unchanged.
-
-    The two hemispheres run as concurrent processes, so each simply estimates
-    both references itself (about 20 s for the other one).  The estimate is
-    deterministic, which makes both processes arrive at the same mean.
-
-    Returns ``(own, other)``, with ``other`` ``None`` when the other label map
-    does not exist, or ``None`` when the installed cat-surf cannot estimate a
-    reference.
-    """
-    if not hasattr(cat_surf, "vol_pbt_barrier_reference"):
-        return None
-    own = cat_surf.vol_pbt_barrier_reference(own_vol, voxelsize=own_zooms,
-                                             **pbt_kw)
-    if not os.path.exists(other_src):
-        return own, None
-    _, other_vol, other_zooms = _pbt_input(other_src, vessel)
-    other = cat_surf.vol_pbt_barrier_reference(other_vol,
-                                               voxelsize=other_zooms, **pbt_kw)
-    return own, other
+    def __call__(self, name: str, seconds: Optional[float]) -> None:
+        self._unmute()
+        try:
+            if seconds is None:
+                if name == "deformation" and self.initial_surface:
+                    # takes the place of marching cubes
+                    self.log.info("Use %s as initial surface",
+                                  self.initial_surface)
+                    self.bar.step("Use initial surface")
+                self.log.info("%s", name[:1].upper() + name[1:])
+                if name in BAR_LABELS:
+                    self.bar.step(BAR_LABELS[name])
+            else:
+                self.log.info("Execution time: %ds", int(seconds))
+        finally:
+            self._mute()
 
 
 # ===========================================================================
@@ -358,7 +280,6 @@ def surface_estimation(
     mri_dir: str,
     surf_dir: str,
     estimate_spherereg: int = 1,
-    thickness_method: int = 3,
     save_pial_white: int = 1,
     pre_fwhm: float = 1.0,
     median_filter: int = 0,
@@ -384,14 +305,13 @@ def surface_estimation(
     shared_barrier_ref: int = 1,
     show_steps: int = 0,
 ) -> int:
-    """Port of ``surface_estimation()`` from T1Prep's bash script.
+    """Make the surfaces of one hemisphere from its label map.
 
     With *show_steps* every step and its run time are printed on the console
     as they are written to the report log (``T1Prep --verbose``); the output
     of the C library stays with *debug*.
 
-    Returns 0 on success, non-zero on failure (matching the bash
-    function's ``return`` behaviour).
+    Returns 0 on success and 1 without a label map; a step that fails raises.
     """
     log = _setup_logger(report_log, show_steps=bool(show_steps),
                         prefix="lh: " if side == "left" else "rh: ")
@@ -414,7 +334,6 @@ def surface_estimation(
             bname=bname, side=side,
             mri=mri_rel, surf=surf_rel,
             estimate_spherereg=estimate_spherereg,
-            thickness_method=thickness_method,
             save_pial_white=save_pial_white,
             pre_fwhm=pre_fwhm, median_filter=median_filter,
             vessel=vessel, amap=amap,
@@ -448,7 +367,7 @@ def surface_estimation(
 
 
 def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
-         thickness_method, save_pial_white, pre_fwhm, median_filter,
+         save_pial_white, pre_fwhm, median_filter,
          vessel, amap, correct_folding, debug, multi, nii_ext,
          names_tsv, bids_naming, surf_templates_dir, atlas_templates_dir,
          fslr_templates_dir,
@@ -476,8 +395,8 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
              "Hemi_volume mT1_volume PPM_volume GMT_volume Mid_surface "
              "Pial_surface WM_surface Sphere_surface Spherereg_surface "
              "SphereregFsLR_surface SphereregMSM_surface "
-             "Inflated_surface Intensity_Mid Intensity_Pial Intensity_WM "
-             "Topochange_volume").split()
+             "Inflated_surface Intensity_Mid Intensity_Pial "
+             "Intensity_WM").split()
     paths = {code: f(code) for code in codes}
 
     p = lambda d, c: os.path.join(d, paths[c])
@@ -513,230 +432,111 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
             init_surf = ""
         else:
             init_surf = adapted
-          
-    # =====================================================================
-    # 1) Thickness estimation (CAT_VolThicknessPbt)
-    # =====================================================================
-    bar.step("Calculate thickness")
-    pbt_kw = _pbt_kwargs(median_filter=median_filter, amap=amap,
-                         verbose=verbose)
-    with _run_step(log, "Prepare PBT input (vessel correction)",
-                   verbose=verbose):
-        img, vol, zooms = _pbt_input(hemi_vol, vessel)
 
-    # Both hemispheres are gated by the same reference thickness.
-    barrier_refs = {}
+    # =====================================================================
+    # Surfaces, thickness, sphere and atlases (CAT_SurfEstimate)
+    # =====================================================================
+    # Both hemispheres are gated by the mean of their reference thickness in
+    # the sulcal barrier of PBT.  They run as concurrent processes, so each
+    # estimates the reference of the other one as well; the estimate is
+    # deterministic, which makes both arrive at the same mean.
+    contra_vol = None
     if shared_barrier_ref:
         other_hemi = (("R" if side == "left" else "L") if bids_naming
                       else ("rh" if fshemi == "lh" else "lh"))
-        other_vol = os.path.join(mri, names.substitute(
+        contra_vol = os.path.join(mri, names.substitute(
             "Hemi_volume", name_columns, bname=bname, hemi=other_hemi,
             nii_ext=nii_ext))
-        try:
-            with _run_step(log, "Shared sulcal-barrier reference",
-                           verbose=verbose):
-                refs = _barrier_references(own_vol=vol, own_zooms=zooms,
-                                           other_src=other_vol, vessel=vessel,
-                                           pbt_kw=pbt_kw)
-            if refs is None:
-                log.info("Shared barrier reference needs cat-surf with "
-                         "vol_pbt_barrier_reference; gating per hemisphere")
-            elif refs[1] is None:
-                barrier_refs = {"barrier_reference": refs[0]}
-                log.info("Barrier reference %.3f mm (no contralateral "
-                         "hemisphere)", refs[0])
-            else:
-                shared = 0.5 * (refs[0] + refs[1])
-                pbt_kw["barrier_gmtref"] = shared
-                barrier_refs = {"barrier_reference": refs[0],
-                                "barrier_reference_shared": shared}
-                log.info("Barrier reference %.3f mm, contralateral %.3f mm "
-                         "-> shared %.3f mm", refs[0], refs[1], shared)
-        except Exception as exc:   # never fail the run over the shared gate
-            log.warning("Shared barrier reference skipped: %s", exc)
+        if not os.path.exists(contra_vol):
+            log.info("No contralateral hemisphere: its barrier reference is "
+                     "not shared")
+            contra_vol = None
 
-    with _run_step(log, f"CAT_VolThicknessPbt -> {p(mri, 'GMT_volume')}, "
-                        f"{p(mri, 'PPM_volume')}", verbose=verbose):
-        import nibabel as nib
-        gmt, ppm, dcsf, dwm = cat_surf.vol_thickness_pbt(
-            vol, voxelsize=zooms, **pbt_kw)
-
-        def _save_like(arr, out_path, dtype=np.float32):
-            nib.save(nib.Nifti1Image(arr.astype(dtype), img.affine,
-                                     img.header),
-                     out_path)
-        _save_like(gmt, p(mri, "GMT_volume"))
-        _save_like(ppm, p(mri, "PPM_volume"))
-
-    if not os.path.exists(p(mri, "PPM_volume")):
-        log.error("Surface estimation for %s hemisphere failed: "
-                  "PPM volume not produced", side)
-        return 1
-
-    # =====================================================================
-    # 2) Marching cubes or copy of initial surface
-    # =====================================================================
-    glued_sigma = None
-    if init_surf:
-        bar.step("Use initial surface")
-        log.info("Use %s as initial surface", init_surf)
-        shutil.copy(init_surf, p(surf, "Mid_surface"))
-    else:
-        bar.step("Extract surface")
-        topochange = p(mri, "Topochange_volume") if debug else None
-        # Note: change-map output (3rd positional arg of CAT_VolMarchingCubes)
-        # is debug-only and currently not surfaced through cat_surf — skip.
-        with _run_step(log, f"CAT_VolMarchingCubes -> "
-                            f"{p(surf, 'Mid_surface')}", verbose=verbose):
-            v, fcs = cat_surf.vol_marching_cubes(
-                p(mri, "PPM_volume"),
-                label=p(mri, "Hemi_volume"),
-                threshold=0.5,
-                pre_fwhm=pre_fwhm,
-                iter_laplacian=50,
-                n_median_filter=median_filter,
-                strength_gyri_mask=0.1,
-                strength_sulci=1.0,
-                sulci_sheet_strength=1.0,
-                sheet_offset=0.2,
-                sulci_sigma_factor=0.75,
-                sulci_skeleton=False,
-                sulci_cutoff=0.2,
-                verbose=verbose,
-            )
-            cat_surf.write_surface(p(surf, "Mid_surface"), v, fcs)
-        # Up to cat-surf 1.1.6 the genus-0 correction can stop with handles
-        # left (lh of 2 of 120 subjects in ds000228/ds005270) and says so only
-        # in verbose mode.  Every later step keeps them, and the sphere folds
-        # around each.
-        euler = _euler_characteristic(v, fcs)
-        if euler != 2:
-            log.warning("Central surface is not genus 0: Euler characteristic "
-                        "%d (%d handles)", euler, (2 - euler) // 2)
-        if topochange:
-            log.info("Topochange volume output skipped (not surfaced)")
-
-        with _run_step(log, "CAT_SurfReduce ratio=0.25 aggr=7", verbose=verbose):
-            v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-            target = int(round(0.25 * fcs.shape[0]))
-            v, fcs = cat_surf.reduce_mesh(
-                v, fcs, target_faces=target,
-                aggressiveness=7.0, preserve_sharp=True,
-                verbose=verbose)
-            cat_surf.write_surface(p(surf, "Mid_surface"), v, fcs)
-
-    # =====================================================================
-    # 3) Refine central surface with SurfDeform
-    # =====================================================================
-    bar.step("Refine central surface")
-    with _run_step(log, "CAT_SurfDeform", verbose=verbose):
-        v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-        before_deform = v
-        v, fcs = cat_surf.surf_deform(
-            v, fcs, p(mri, "PPM_volume"),
-            w1=0.1, w2=0.1, w3=1.0, sigma=0.2,
-            isovalue=0.5, iterations=75,
-            remove_intersect=True, verbose=verbose,
+    outputs = {
+        "central_file": p(surf, "Mid_surface"),
+        "thickness_file": p(surf, "GMT_shape"),
+        "pbt_file": p(surf, "PBT_shape"),
+        "area_file": p(surf, "Area_shape"),
+    }
+    if save_pial_white:
+        outputs.update(pial_file=p(surf, "Pial_surface"),
+                       white_file=p(surf, "WM_surface"))
+    if estimate_spherereg:
+        # The shipped annots are named lh./rh., so the template lookup uses
+        # ``fshemi``; ``hemi`` is L/R under --bids and only belongs in the
+        # output filename.
+        atlas_names = [a.strip().strip("'")
+                       for a in (atlas_surf or "").split(",") if a.strip()]
+        outputs.update(
+            sphere_file=p(surf, "Sphere_surface"),
+            sphere_reg_file=p(surf, "Spherereg_surface"),
+            template_files=(Fsavg, Fsavgsphere),
+            annots=[(os.path.join(atlas_templates_dir,
+                                  f"{fshemi}.{atl}.annot"),
+                     os.path.join(surf, names.substitute(
+                         "ATLAS_label", name_columns, bname=bname, hemi=hemi,
+                         atlas=atl, nii_ext=nii_ext)))
+                    for atl in atlas_names],
         )
-        cat_surf.write_surface(p(surf, "Mid_surface"), v, fcs)
+    if debug:
+        outputs.update(gmt_file=p(mri, "GMT_volume"),
+                       ppm_file=p(mri, "PPM_volume"))
 
-    # Self-intersection cleanup.  Topology preserving, so the vertex count of
-    # the central surface is unchanged and later per-vertex data stays valid.
-    with _run_step(log, "CAT_SurfFixSelfIntersect", verbose=verbose):
-        v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-        v, fcs = _fix_self_intersect(v, fcs, reference=before_deform,
-                                     verbose=verbose)
-        cat_surf.write_surface(p(surf, "Mid_surface"), v, fcs)
-
-    # =====================================================================
-    # 4) Map thickness values onto the surface (CAT_Vol2Surf)
-    # =====================================================================
-    bar.step("Map thickness values")
-    with _run_step(log, "CAT_Vol2Surf -weighted-avg -start -0.4 -end 0.4 -steps 5", verbose=verbose):
-        v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-        values, _grid = cat_surf.vol2surf(
-            p(mri, "GMT_volume"), v, fcs,
-            grid_start=-0.4, grid_end=0.4, grid_steps=5,
-            map_func="waverage",
+    bar.step("Calculate thickness")
+    with _ChainSteps(log, bar, init_surf, verbose=verbose) as steps:
+        info = cs_cli.surf_estimate(
+            hemi_vol, **outputs,
+            contra_file=contra_vol,
+            initial_surf_file=init_surf or None,
+            pre_fwhm=pre_fwhm,
+            median_filter=median_filter,
+            # sets the thickness correction of PBT, which compensates the
+            # border shift of the segmentation that made the label map
+            amap=bool(amap),
+            vessel=bool(vessel),
+            pial_white=bool(save_pial_white),
+            correct_folding=bool(correct_folding),
+            step=steps,
+            verbose=verbose,
         )
-        cat_surf.write_values(p(surf, "PBT_shape"), values)
 
-    if thickness_method == 3:
-        shutil.copy(p(surf, "PBT_shape"), p(surf, "GMT_shape"))
-    else:
-        with _run_step(log, "CAT_SurfDistance -thickness -mean -max 6.0", verbose=verbose):
-            cs_cli.surf_distance(
-                p(surf, "Mid_surface"), None,
-                p(surf, "GMT_shape"),
-                thickness_file=p(surf, "PBT_shape"),
-                mode="mean", max_dist=6.0,
-                check_intersect=True, verbose=verbose,
-            )
+    if info["barrier_reference_shared"] is not None:
+        log.info("Barrier reference %.3f mm, shared with the other hemisphere "
+                 "%.3f mm", info["barrier_reference"],
+                 info["barrier_reference_shared"])
+    elif contra_vol is not None:
+        log.warning("No barrier reference from %s: this hemisphere is gated "
+                    "by its own", contra_vol)
+    # Every later step keeps the handles, and the sphere folds around each.
+    if info["euler"] != 2:
+        log.warning("Central surface is not genus 0: Euler characteristic "
+                    "%d (%d handles)", info["euler"], (2 - info["euler"]) // 2)
 
-    # =====================================================================
-    # 5) Pial + white surfaces (CAT_Surf2PialWhite) + central by averaging
-    # =====================================================================
-    if save_pial_white or thickness_method == 2:
-        bar.step("Estimate pial and white surface")
-        with _run_step(log, "CAT_Surf2PialWhite method=2 -remove_intersect",
-                       verbose=verbose):
-            v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-            t = cat_surf.read_values(p(surf, "GMT_shape"))
-            pv, pf, wv, wf = cat_surf.surf_to_pial_white(
-                v, fcs, t, p(mri, "Hemi_volume"),
-                w1=0.05, w2=0.05, w3=0.05, sigma=0.2,
-                iterations=100,
-                method=2, remove_intersect=True, verbose=verbose,
-            )
-            cat_surf.write_surface(p(surf, "Pial_surface"), pv, pf)
-            cat_surf.write_surface(p(surf, "WM_surface"), wv, wf)
-        with _run_step(log, "CAT_SurfAverage (pial+white -> central)", verbose=verbose):
-            before_average = cat_surf.read_surface(p(surf, "Mid_surface"))[0]
-            cs_cli.surf_average(
-                p(surf, "Mid_surface"),
-                p(surf, "Pial_surface"), p(surf, "WM_surface"),
-            )
-
-        # Averaging replaces the central surface that step 3 had already
-        # cleaned, and the pial and white surfaces it averages are the most
-        # self-intersected of the pipeline, so the result needs its own pass.
-        # Topology preserving, so per-vertex data stays valid.  Note this
-        # addresses intersections only: it does not reduce glued sulci, which
-        # are contact without crossing (measured: it leaves a glued pial
-        # surface bit-for-bit unchanged).
-        with _run_step(log, "CAT_SurfFixSelfIntersect (post-average)",
-                       verbose=verbose):
-            v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-            v, fcs = _fix_self_intersect(v, fcs, reference=before_average,
-                                         verbose=verbose)
-            cat_surf.write_surface(p(surf, "Mid_surface"), v, fcs)
+    registered = bool(estimate_spherereg) and not info["sphere_failed"]
+    if info["sphere_failed"]:
+        # The inflation can fail on a valid genus-0 surface that is no longer
+        # brain-shaped, with gaps from a failed segmentation: the "sphere"
+        # is folded back onto itself.  Such a sphere cannot be registered, and
+        # everything that maps through the registration is left out.
+        bar.step("Spherical registration (skipped)")
+        log.warning("Spherical inflation failed, no spherical registration "
+                    "for this hemisphere: the sphere covers itself %.2f times "
+                    "with %.1f%% of its triangles flipped",
+                    info["sphere_map"]["degree"],
+                    100.0 * info["sphere_map"]["folded"])
+        # files of an earlier run would not belong to this surface
+        for code in ("SphereregFsLR_surface", "SphereregMSM_surface",
+                     "Mask_label"):
+            if os.path.exists(p(surf, code)):
+                os.remove(p(surf, code))
+                info["removed"].append(p(surf, code))
+    elif info["sphere_folds_kept"]:
+        log.warning("The sphere keeps folds that could not be removed")
+    for stale in info["removed"]:
+        log.warning("Removed %s of an earlier run", stale)
 
     # =====================================================================
-    # 6) Optional refined thickness via Tfs distance between pial and white
-    # =====================================================================
-    if thickness_method == 2:
-        bar.step("Refine thickness")
-        with _run_step(log, "CAT_SurfDistance pial vs white -max 6.0 -mean", verbose=verbose):
-            v1, f1 = cat_surf.read_surface(p(surf, "Pial_surface"))
-            v2, f2 = cat_surf.read_surface(p(surf, "WM_surface"))
-            d, _ = cat_surf.point_distance_mean(v1, f1, v2, f2,
-                                                symmetric=False,
-                                                max_dist=6.0)
-            cat_surf.write_values(p(surf, "GMT_shape"), d)
-
-    # =====================================================================
-    # 7) Folding-based thickness correction
-    # =====================================================================
-    if correct_folding:
-        with _run_step(log, "CAT_SurfCorrectThicknessFolding -slope 1 -max 6", verbose=verbose):
-            v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-            t = cat_surf.read_values(p(surf, "GMT_shape"))
-            t = cat_surf.correct_thickness_folding(
-                v, fcs, t, slope=1.0, max_dist=6.0)
-            cat_surf.write_values(p(surf, "GMT_shape"), t)
-
-    # =====================================================================
-    # 8) Debug intensity mapping
+    # Debug intensity mapping
     # =====================================================================
     if debug and os.path.exists(p(mri, "mT1_volume")):
         with _run_step(log, "CAT_Vol2Surf debug intensity mapping", verbose=verbose):
@@ -756,88 +556,8 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
                 cat_surf.write_values(p(surf, out_key), values)
 
     # =====================================================================
-    # 9) Surface area
-    # =====================================================================
-    with _run_step(log, "CAT_SurfArea", verbose=verbose):
-        v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-        area, _total = cat_surf.get_area(v, fcs)
-        cat_surf.write_values(p(surf, "Area_shape"), area)
-
-    # =====================================================================
-    # 10) Spherical inflation + Spherical Demons registration + atlas
-    #     resampling
-    # =====================================================================
-    sphere_failure = None
-    registered = False
-    if estimate_spherereg:
-        bar.step("Spherical inflation")
-        with _run_step(log, "CAT_Surf2Sphere -relax stop_at=6",
-                       verbose=verbose):
-            # The inflation alone leaves the poles compressed and the medial
-            # wall expanded, and the registration inherits that.  -relax
-            # pulls the neighbour distances of the sphere towards those of
-            # the central surface, as FreeSurfer's mris_sphere does.  On the
-            # 20 Mindboggle-101 subjects in evaluation/ it raises the Dice of
-            # the registration by 0.033 (LOO) and 0.039 (pairs), with every
-            # subject better and the right middle/inferior temporal gyri
-            # most (+0.23/+0.18), for ~9 s more per hemisphere.
-            v, fcs = cat_surf.read_surface(p(surf, "Mid_surface"))
-            sphere, sphere_failure = _inflate_to_sphere(v, fcs, log,
-                                                        verbose=verbose)
-            if sphere is not None:
-                cat_surf.write_surface(p(surf, "Sphere_surface"), *sphere)
-
-    atlas_names = [a.strip().strip("'") for a in (atlas_surf or "").split(",")
-                   if a.strip()]
-    atlas_files = [os.path.join(surf, names.substitute(
-                       "ATLAS_label", name_columns, bname=bname, hemi=hemi,
-                       atlas=atl, nii_ext=nii_ext)) for atl in atlas_names]
-
-    if estimate_spherereg and sphere_failure is not None:
-        # Everything below that maps through the registration is skipped;
-        # files of an earlier run would not belong to this surface.
-        bar.step("Spherical registration (skipped)")
-        for stale in [p(surf, "Sphere_surface"), p(surf, "Spherereg_surface"),
-                      p(surf, "SphereregFsLR_surface"),
-                      p(surf, "SphereregMSM_surface"),
-                      p(surf, "Mask_label")] + atlas_files:
-            if os.path.exists(stale):
-                log.warning("Removing %s of an earlier run", stale)
-                os.remove(stale)
-    elif estimate_spherereg:
-        bar.step("Spherical registration")
-        with _run_step(log, "CAT_SurfSphericalDemon -unfold", verbose=verbose):
-            cs_cli.surf_spherical_demon(
-                source_file=p(surf, "Mid_surface"),
-                source_sphere_file=p(surf, "Sphere_surface"),
-                target_file=Fsavg,
-                target_sphere_file=Fsavgsphere,
-                output_sphere_file=p(surf, "Spherereg_surface"),
-                unfold=True,
-                verbose=verbose,
-            )
-        registered = True
-
-        # Atlas annot resampling — in-process via cs_cli.
-        for atl, atlas_file in zip(atlas_names, atlas_files):
-            # The shipped annots are named lh./rh., so the template lookup
-            # uses ``fshemi``; ``hemi`` is L/R under --bids and only belongs in
-            # the output filename.  Getting this wrong is not a caught error:
-            # CAT-Surface exits the process from C when the file is missing.
-            annot_in = os.path.join(atlas_templates_dir,
-                                    f"{fshemi}.{atl}.annot")
-            with _run_step(log, f"CAT_SurfResample -label {atl}", verbose=verbose):
-                cs_cli.surf_resample_annot(
-                    source_surface_file=Fsavg,
-                    source_sphere_file=Fsavgsphere,
-                    target_sphere_file=p(surf, "Spherereg_surface"),
-                    annot_in_file=annot_in,
-                    annot_out_file=atlas_file,
-                )
-
-    # =====================================================================
-    # 11) fmriprep additions (CAT_SurfCurvature + extra Surf2Sphere + mask
-    #     resampling) — fully in-process via cs_cli.
+    # fMRIPrep additions (CAT_SurfCurvature + extra Surf2Sphere + mask
+    # resampling) — fully in-process via cs_cli.
     # =====================================================================
     if fmriprep:
         with _run_step(log, "CAT_SurfCurvature (curvtype=11)", verbose=verbose):
@@ -936,76 +656,44 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
     # =====================================================================
     # Surface QA: glued sulci and the shape of the thickness distribution
     # =====================================================================
-    # Measured on the surface and thickness as shipped, so the numbers
-    # describe what the user actually gets.  Written to a per-hemisphere
-    # sidecar rather than straight into the report: t1prep.py runs the two
-    # hemispheres as concurrent subprocesses and both resolve the same
-    # ``Report_file``.  Each measure is optional, and QA must never fail the
-    # run.
+    # Measured on the surface and thickness as shipped.  Written to a
+    # per-hemisphere sidecar rather than straight into the report: the two
+    # hemispheres run as concurrent subprocesses, and both resolve the same
+    # ``Report_file`` (see t1prep.report.merge_surface_measures).  QA must
+    # never fail the run.
     qa_record = {
         "hemi": fshemi,
         "report_file": f("Report_file"),
-        "sulci_sigma_factor": glued_sigma,
+        "barrier_reference": info["barrier_reference"],
+        "barrier_reference_shared": info["barrier_reference_shared"],
     }
-    qa_base = len(qa_record)
-    qa_record.update(barrier_refs)
-    if sphere_failure is not None:
-        qa_record.update({
-            "sphere_map_degree": sphere_failure["degree"],
-            "sphere_map_folded": sphere_failure["folded"],
-        })
+    if info["sphere_failed"]:
+        qa_record["sphere_map_degree"] = info["sphere_map"]["degree"]
+        qa_record["sphere_map_folded"] = info["sphere_map"]["folded"]
+    glued = info["glued_sulci"]
+    if glued is not None:
+        for key in ("glued_vertices", "glued_fraction", "n_vertices", "area"):
+            qa_record[key] = glued[key]
+        log.info("Glued sulci: %d of %d vertices (%.3f%%)",
+                 glued["glued_vertices"], glued["n_vertices"],
+                 100.0 * glued["glued_fraction"])
+    shape = info["thickness_shape"]
+    if shape is not None:
+        for key in ("median", "upper_skewness", "high_fraction"):
+            qa_record[f"thickness_{key}"] = shape[key]
+        if shape["upper_skewness"] is not None:
+            log.info("Thickness: median %.3f mm, upper skewness %.3f, "
+                     "%.2f%% above %.1fx median",
+                     shape["median"], shape["upper_skewness"],
+                     100.0 * shape["high_fraction"], HIGH_FACTOR)
     try:
-        with _run_step(log, "Glued-sulcus QA", verbose=verbose):
-            v_qa, f_qa = cat_surf.read_surface(p(surf, "Mid_surface"))
-            measure = glued_sulci(v_qa, f_qa)
-            qa_record.update({
-                "glued_vertices": measure["glued_vertices"],
-                "glued_fraction": measure["glued_fraction"],
-                "n_vertices": measure["n_vertices"],
-                "area": measure["area"],
-            })
-            log.info("Glued sulci: %d of %d vertices (%.3f%%)",
-                     measure["glued_vertices"], measure["n_vertices"],
-                     100.0 * measure["glued_fraction"])
-    except Exception as exc:
-        log.warning("Glued-sulcus QA skipped: %s", exc)
-
-    try:
-        with _run_step(log, "Thickness distribution QA", verbose=verbose):
-            shape = thickness_shape(cat_surf.read_values(p(surf, "GMT_shape")))
-            qa_record.update({
-                "thickness_median": shape["median"],
-                "thickness_upper_skewness": shape["upper_skewness"],
-                "thickness_high_fraction": shape["high_fraction"],
-            })
-            if shape["upper_skewness"] is not None:
-                log.info("Thickness: median %.3f mm, upper skewness %.3f, "
-                         "%.2f%% above %.1fx median",
-                         shape["median"], shape["upper_skewness"],
-                         100.0 * shape["high_fraction"], HIGH_FACTOR)
-    except Exception as exc:
-        log.warning("Thickness distribution QA skipped: %s", exc)
-
-    if len(qa_record) > qa_base:
-        try:
-            report_dir = os.path.dirname(report_log) if report_log else surf
-            os.makedirs(report_dir, exist_ok=True)
-            sidecar = os.path.join(report_dir, f"{bname}_glued-{fshemi}.json")
-            with open(sidecar, "w") as fh:
-                json.dump(qa_record, fh, indent=2)
-        except OSError as exc:
-            log.warning("Surface QA sidecar not written: %s", exc)
-
-    # =====================================================================
-    # Clean up
-    # =====================================================================
-    if not debug:
-        for f_ in (p(mri, "GMT_volume"), p(mri, "PPM_volume")):
-            if os.path.exists(f_):
-                try:
-                    os.remove(f_)
-                except OSError:
-                    pass
+        report_dir = os.path.dirname(report_log) if report_log else surf
+        os.makedirs(report_dir, exist_ok=True)
+        sidecar = os.path.join(report_dir, f"{bname}_glued-{fshemi}.json")
+        with open(sidecar, "w") as fh:
+            json.dump(qa_record, fh, indent=2)
+    except OSError as exc:
+        log.warning("Surface QA sidecar not written: %s", exc)
 
     return 0
 
@@ -1021,7 +709,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--mri-dir", required=True)
     ap.add_argument("--surf-dir", required=True)
     ap.add_argument("--estimate-spherereg", type=int, default=1)
-    ap.add_argument("--thickness-method", type=int, default=3)
     ap.add_argument("--save-pial-white", type=int, default=1)
     ap.add_argument("--pre-fwhm", type=float, default=1.0)
     ap.add_argument("--median-filter", type=int, default=2)
@@ -1051,7 +738,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--shared-barrier-ref", type=int, default=1,
                     help="Gate the sulcal barrier of both hemispheres with "
                          "their mean reference thickness (default 1)")
-    return ap.parse_args(argv)
+    # PBT is the only method left; 3 is kept for callers that still pass it
+    ap.add_argument("--thickness-method", type=int, choices=(3,),
+                    help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    del args.thickness_method
+    return args
 
 
 def main(argv: Optional[list[str]] = None) -> int:

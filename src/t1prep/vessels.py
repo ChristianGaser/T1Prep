@@ -109,7 +109,6 @@ __all__ = [
     "cat_divergence",
     "vessel_weight",
     "apply_blood_vessel_correction",
-    "suppress_vessels_for_surface",
 ]
 
 
@@ -212,7 +211,6 @@ PRIOR_RAMP = (0.85, 1.05)
 # few that actually separate a sulcal vessel from a gyral blade (48.4% against
 # 0.8%).  Using it as a multiplier instead, as an earlier version did, made it
 # suppress real vessels rather than false positives.
-SURFACE_RIDGE_RAMP = (0.35, 0.70)  # -divergence x CSF context, 0..3 map
 
 # The three independent routes by which CAT12 admits a voxel as vessel.  Every
 # one of its rules requires one of these *in addition to* looking vessel-like,
@@ -742,7 +740,8 @@ def apply_blood_vessel_correction(
     roughly GM level: CAT12's cap is ``1 - Ybv/4``, which bottoms out at 0.75
     even at full weight.  That is deliberate.  Driving the intensity to CSF
     here would fight AMAP rather than inform it; what finishes the job is the
-    label correction plus :func:`suppress_vessels_for_surface` before PBT.
+    label correction plus the vessel correction before PBT
+    (``vessel`` of ``cat_surf.cli.surf_estimate``).
 
     CAT12's gate is reproduced: nothing is changed unless at least 1000 mm^3 of
     confident vessel is found *and* those voxels are actually bright.  Without
@@ -858,60 +857,3 @@ def apply_blood_vessel_correction(
         nib.Nifti1Image(ym_new.astype(np.float32), brain.affine, brain.header),
         nib.Nifti1Image(yp0_new.astype(np.float32), label.affine, label.header),
     )
-
-
-def suppress_vessels_for_surface(vol, vx, strength=1.0, device="cpu"):
-    """Last-resort vessel suppression right before PBT.
-
-    Port of ``cat_surf_createCS2.m`` l. 1709-1711::
-
-        Ybv = cat_vol_morph(Ymf + Ydiv./max(1,Ymf) > 3.5, 'd') & Ymf > 2;
-        Ymf(Ybv) = 1.4;
-        Ymfs = cat_vol_median3(Ymf, Ysroi | Ybv, ...);
-
-    Two deviations, both deliberate:
-
-    * **Sign.**  ``Ydiv`` is negative on bright ridges -- that is the
-      convention every other use in CAT12 relies on
-      (``max(0, 8*-Ydiv)`` at ``cat_vol_partvol.m`` l. 357, ``(Ym - Ydiv) >
-      3.4`` at l. 345).  With ``Ymf`` capped at 3 and ``Ydiv`` negative,
-      ``Ymf + Ydiv/max(1,Ymf) > 3.5`` cannot be satisfied, so the criterion is
-      inverted here to select bright ridges as intended.
-    * **Threshold.**  Measured on a 2.5 mm vessel phantom, ``-Ydiv`` of the
-      0..3 map is 0.60 at the vessel, 0.08 at a thin gyral crown and 0.00 in
-      WM, so the cut is placed on the divergence directly instead of on the
-      3.5 sum, which has almost no margin against WM.
-
-    Once the correction upstream of AMAP is doing its job this should rarely
-    fire; it is kept because residue costs the most at exactly this point.
-
-    Parameters
-    ----------
-    vol : np.ndarray
-        PVE label map on the 0..3 scale (the PBT input).
-
-    Returns
-    -------
-    np.ndarray
-        Copy of *vol* with vessel-like structures pulled down to CSF/GM level.
-    """
-    vol = np.asarray(vol, dtype=np.float32)
-    if strength <= 0:
-        return vol
-
-    ydiv = cat_divergence(vol, vx, floor=None, device=device)
-    ridge = -ydiv * _csf_context(vol, vx)
-    outside = ~_wm_tree(vol, vol, vx)
-    detected = (box_dilate(_ramp(ridge, SURFACE_RIDGE_RAMP) > 0.5, 1)
-                & (vol > 2.5) & outside)
-    if not detected.any():
-        return vol
-
-    out = vol.copy()
-    out[detected] = 1.4
-    out = _masked_median(out, detected)
-
-    # Scale back towards the original where the correction is only partly
-    # wanted, and never let this step brighten a voxel.
-    weight = float(np.clip(strength, 0.0, 1.0))
-    return np.minimum(vol, weight * out + (1.0 - weight) * vol).astype(np.float32)

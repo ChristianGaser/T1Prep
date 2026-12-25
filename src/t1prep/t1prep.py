@@ -276,7 +276,6 @@ def _build_surface_cmd(
     report_log: str,
     *,
     estimate_spherereg: bool = True,
-    thickness_method: int = 3,
     save_pial_white: bool = True,
     pre_fwhm: float = 2.0,
     median_filter: int = 1,
@@ -305,7 +304,6 @@ def _build_surface_cmd(
         "--mri-dir",             mri_dir,
         "--surf-dir",            surf_dir,
         "--estimate-spherereg",  str(int(estimate_spherereg)),
-        "--thickness-method",    str(thickness_method),
         "--save-pial-white",     str(int(save_pial_white)),
         "--pre-fwhm",            str(pre_fwhm),
         "--median-filter",       str(int(median_filter)),
@@ -359,7 +357,6 @@ def _process_single(
     pre_fwhm: float = 2.0,
     median_filter: int = 1,
     vessel: float = 1.0,
-    thickness_method: int = 3,
     seed: int = 0,
     atlas: str = "",
     atlas_surf: str = "",
@@ -493,7 +490,6 @@ def _process_single(
         # this list as well, so t1prep-run and T1Prep disagreed.)
         surf_kwargs = dict(
             estimate_spherereg=estimate_spherereg,
-            thickness_method=thickness_method,
             save_pial_white=pial_white,
             pre_fwhm=pre_fwhm,
             median_filter=median_filter,
@@ -599,7 +595,6 @@ def run_t1prep(
     pre_fwhm: float = 2.0,
     median_filter: int = 1,
     vessel: float = 1.0,
-    thickness_method: int = 3,
     seed: int = 0,
     # atlas options
     atlas: Optional[Union[str, Sequence[str]]] = None,
@@ -673,8 +668,6 @@ def run_t1prep(
         Number of median-filter passes to reduce topology artefacts (default 1).
     vessel:
         Blood-vessel-correction weight; set to 0 to disable (default 1).
-    thickness_method:
-        Cortical thickness algorithm (1 = Tfs, 2 = pial/white, 3 = PBT; default 3).
     seed:
         Random seed for reproducibility (default 0).
     atlas:
@@ -857,7 +850,6 @@ def run_t1prep(
             pre_fwhm=float(pre_fwhm),
             median_filter=int(median_filter),
             vessel=float(vessel),
-            thickness_method=int(thickness_method),
             seed=int(seed),
             atlas=atlas_str,
             atlas_surf=atlas_surf_str,
@@ -990,10 +982,10 @@ def _build_parser() -> ArgumentParser:
     g3.add_argument("--no-vessel", "--no-vessels", dest="vessel",
                     action="store_const", const=0.0,
                     help="Disable the blood-vessel correction (--vessel 0)")
-    g3.add_argument("--thickness-method", type=int, default=3, metavar="N",
-                    choices=[1, 2, 3],
-                    help="Thickness algorithm: 1=Tfs, 2=pial/white, 3=PBT "
-                         "(default 3)")
+    # PBT is the only method left; 3 is kept so existing command lines keep
+    # working
+    g3.add_argument("--thickness-method", type=int, choices=(3,),
+                    help=argparse.SUPPRESS)
     g3.add_argument("--no-correct-folding", action="store_true",
                     help="Disable folding-based thickness correction")
     g3.add_argument("--pial-white", dest="pial_white", action="store_true",
@@ -1061,7 +1053,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         pre_fwhm=args.pre_fwhm,
         median_filter=args.median_filter,
         vessel=args.vessel,
-        thickness_method=args.thickness_method,
         seed=args.seed,
         atlas=args.atlas,
         atlas_surf=args.atlas_surf,

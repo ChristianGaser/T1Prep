@@ -402,10 +402,10 @@ OPTIONS: Tuple[Option, ...] = (
            needs="seg",
            help="Framework that runs the networks. tinygrad is experimental "
                 "and needs pip install 'T1Prep[tinygrad]'."),
-    # Not in the form on purpose: the thickness method, the correction of
-    # the thickness for folding, the median filter passes and the smoothing
-    # before Marching Cubes.  They are settings of the method, not of a run;
-    # T1Prep takes them from its defaults file or its command line.
+    # Not in the form on purpose: the correction of the thickness for folding,
+    # the median filter passes and the smoothing before Marching Cubes.  They
+    # are settings of the method, not of a run; T1Prep takes them from its
+    # defaults file or its command line.
     Option("hemi", "Keep hemisphere partitions", "expert",
            variable="save_hemi", on="--hemi",
            help="Keep the left and right partitions of the segmentation, "

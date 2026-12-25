@@ -19,6 +19,13 @@ from pathlib import Path
 
 from .utils import get_filenames
 
+#: What the measures of the thickness distribution are taken over: the lower
+#: cut in mm leaves out the medial wall and other near-zero values, and
+#: vertices beyond this multiple of the median count as implausibly thick.
+#: The defaults of ``cat_surf.thickness_shape``, which computes them.
+LOWER_CUT = 1.0
+HIGH_FACTOR = 1.6
+
 #: Distributions whose versions determine the numerical result of a run.
 #: ``pyproject.toml`` only sets lower bounds, so two installs can differ here.
 PROVENANCE_PACKAGES = (
@@ -229,9 +236,9 @@ def merge_surface_measures(report_dir: str, bname: str) -> None:
     """Fold the per-hemisphere surface QA sidecars into the report JSON.
 
     The sidecars carry the glued-sulcus measure, the shape of the thickness
-    distribution (see :mod:`t1prep.thickness_qa`), the reference the
-    sulcal-barrier gate of PBT was derived from and, where the spherical
-    inflation failed, the degree of the sphere it produced.
+    distribution, the reference the sulcal-barrier gate of PBT was derived from
+    and, where the spherical inflation failed, the degree of the sphere it
+    produced.
     ``surface_estimation`` runs the two hemispheres as concurrent subprocesses
     that both resolve the same ``Report_file``, so each writes its own sidecar
     and the merge happens here, once both have finished.  Purely additive: a
@@ -248,8 +255,6 @@ def merge_surface_measures(report_dir: str, bname: str) -> None:
         report_dir: Folder of the report and the sidecars.
         bname: Name of the subject as the sidecars carry it.
     """
-    from .thickness_qa import HIGH_FACTOR, LOWER_CUT
-
     sidecars = sorted(
         glob.glob(os.path.join(report_dir, f"{bname}_glued-*.json"))
     )
@@ -298,14 +303,6 @@ def merge_surface_measures(report_dir: str, bname: str) -> None:
                         "desc": (
                             f"Percentage of vertices thicker than {HIGH_FACTOR:g}x "
                             "the median thickness of this hemisphere"
-                        ),
-                    }
-                if data.get("sulci_sigma_factor") is not None:
-                    qa[f"glued_{hemi}_sigma"] = {
-                        "value": data["sulci_sigma_factor"],
-                        "desc": (
-                            "sulci_sigma_factor used by CAT_VolMarchingCubes "
-                            "for this hemisphere"
                         ),
                     }
                 if data.get("barrier_reference") is not None:
