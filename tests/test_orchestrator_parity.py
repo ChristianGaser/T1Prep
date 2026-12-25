@@ -151,7 +151,7 @@ class TestTheReportGetsTheSurfaceMeasures(_InATempDir):
                 "hemi": hemi, "report_file": "log_SUB01.json",
                 "glued_fraction": glued, "thickness_upper_skewness": skew,
                 "thickness_high_fraction": 0.0003, "barrier_reference": 2.4,
-                "barrier_reference_shared": 2.45, "sulci_sigma_factor": None,
+                "barrier_reference_shared": 2.45,
             }))
         return report
 

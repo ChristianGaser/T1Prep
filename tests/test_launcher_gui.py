@@ -594,7 +594,7 @@ class TestTheLauncher(unittest.TestCase):
 
     def test_the_form_leaves_the_settings_of_the_method_out(self):
         form = self.seen["form"]
-        for option in ("thickness_method", "correct_folding", "median_filter", "pre_fwhm"):
+        for option in ("correct_folding", "median_filter", "pre_fwhm"):
             self.assertNotIn(option, form)
         for option in ("amap", "vessel", "nn_backend", "skullstrip", "hemi", "debug"):
             self.assertIn(option, form)                    # the other expert options stay

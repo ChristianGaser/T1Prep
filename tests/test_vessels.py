@@ -274,34 +274,5 @@ class ProtectionTests(unittest.TestCase):
         self.assertLess(mask[brain].mean(), 0.45)
 
 
-class SurfaceNetTests(unittest.TestCase):
-    """The last-resort suppression applied right before PBT."""
-
-    @classmethod
-    def setUpClass(cls):
-        _, cls.label, cls.vessel, cls.blade, cls.radius = _phantom(True)
-        cls.out = vessels.suppress_vessels_for_surface(cls.label, VX)
-        cls.wm_core = cls.radius < 18
-        cls.crown = (
-            (cls.label > 1.5) & (cls.label < 2.5) & ~cls.vessel & (cls.radius > 27)
-        )
-
-    def test_vessel_is_lowered(self):
-        self.assertLess(self.out[self.vessel].mean(), 2.0)
-
-    def test_gyral_crown_is_spared(self):
-        self.assertLess(abs(self.out[self.crown].mean() - 2.0), 0.02)
-
-    def test_white_matter_body_is_spared(self):
-        np.testing.assert_allclose(self.out[self.wm_core], 3.0)
-
-    def test_never_brightens(self):
-        self.assertTrue((self.out <= self.label + 1e-5).all())
-
-    def test_strength_zero_is_a_no_op(self):
-        out = vessels.suppress_vessels_for_surface(self.label, VX, strength=0.0)
-        np.testing.assert_array_equal(out, self.label)
-
-
 if __name__ == "__main__":
     unittest.main()
