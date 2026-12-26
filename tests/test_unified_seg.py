@@ -312,7 +312,7 @@ def _current_cat_surf(**kw):
 class TestAvailability(unittest.TestCase):
     def test_an_old_cat_surf_is_named(self):
         with mock.patch.object(useg, "cat_surf", mock.Mock(spec=[], __version__="1.1.8")):
-            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.4.*1\.1\.8"):
+            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.7.*1\.1\.8"):
                 useg.check_available()
 
     def test_a_cat_surf_without_an_option_is_named(self):
@@ -322,7 +322,7 @@ class TestAvailability(unittest.TestCase):
                                _current_cat_surf(vol_unified_seg_defaults=lambda: known,
                                                  __version__="1.2.1")):
             with self.assertRaisesRegex(RuntimeError,
-                                        r"cat-surf >= 1\.2\.4.*1\.2\.1.*not know skullstripped"):
+                                        r"cat-surf >= 1\.2\.7.*1\.2\.1.*not know skullstripped"):
                 useg.check_available()
 
     def test_a_cat_surf_without_step_control_is_refused(self):
@@ -334,6 +334,25 @@ class TestAvailability(unittest.TestCase):
                                                  __version__="1.2.3")):
             with self.assertRaisesRegex(RuntimeError, "not know step_control"):
                 useg.check_available()
+
+    def test_a_cat_surf_without_the_coarse_to_fine_field_is_refused(self):
+        # cat-surf 1.2.6 fits the bias field at its final resolution only
+        known = {k: None for k in {*useg.AFFINE_PASS, *useg.UNIFIED_SETTINGS}
+                 if k != "bias_levels"}
+        with mock.patch.object(useg, "cat_surf",
+                               _current_cat_surf(vol_unified_seg_defaults=lambda: known,
+                                                 __version__="1.2.6")):
+            with self.assertRaisesRegex(RuntimeError,
+                                        r"cat-surf >= 1\.2\.7.*1\.2\.6.*not know bias_levels"):
+                useg.check_available()
+
+    def test_the_required_version_is_the_one_of_the_package(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("pyproject.toml", "requirements.txt"):
+            pins = re.findall(r"cat-surf>=([0-9.]+)", (root / name).read_text())
+            self.assertEqual(len(pins), 1, name)
+            self.assertGreaterEqual(tuple(map(int, pins[0].split("."))),
+                                    tuple(map(int, useg.MIN_CAT_SURF.split("."))), name)
 
     def test_missing_templates_are_named(self):
         with mock.patch.object(useg, "cat_surf", _current_cat_surf()), \
