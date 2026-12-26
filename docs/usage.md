@@ -383,8 +383,9 @@ Results are written to **CAT12-style subfolders** (`mri/`, `surf/`, etc.) in:
 or in `<DIR>` if `--out-dir <DIR>` is specified.
 
 3. **Naming Conventions**  
-- **Default (CAT12)**: Uses classic names like `mri/p0<name>.nii` and `surf/lh.thickness.<name>`.
-- **With `--bids`**: Uses BIDS derivatives naming, e.g.:
+- **Default (CAT12)**: Uses classic names like `mri/p0<name>.nii` and `surf/lh.thickness.<name>`,
+  where `<name>` is the name of the image, a `_T1w` at its end included (dropped up to version 0.9.8).
+- **With `--bids`**: Uses BIDS derivatives naming without the `_T1w` of the image, e.g.:
   ```
   sub-01_ses-1_label-seg.nii.gz
   sub-01_ses-1_hemi-L_thickness.shape.gii
