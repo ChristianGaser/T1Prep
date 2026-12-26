@@ -46,7 +46,7 @@ track=1               # Send telemetry: file counts, crash type and location,
 use_amap=0            # Refine the DeepMRIPrep segmentation with CAT12's AMAP
 use_unified_seg=0     # Skull-strip, register and segment with CAT-Surface's unified
                       # segmentation instead of the DeepMRIPrep networks (needs
-                      # cat-surf >= 1.1.9; combines with use_amap)
+                      # cat-surf >= 1.2.7; combines with use_amap)
 nn_backend='torch'    # Framework that runs the networks: torch, or tinygrad
                       # (experimental; pip install "T1Prep[tinygrad]")
 correct_folding=1     # Correct for cortical thickness by folding effects

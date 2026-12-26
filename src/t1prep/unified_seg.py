@@ -1,7 +1,7 @@
 """Unified segmentation in place of deepbet, the affine fit and deepmriprep's networks.
 
 ``--unified-seg`` hands the first stages of the volume pipeline to
-``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.2): SPM's unified segmentation
+``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.7): SPM's unified segmentation
 -- a mixture of Gaussians per class, a smooth bias field and tissue priors --
 whose priors, a series of shooting templates with six classes (GM, WM, CSF,
 bone, soft tissue, air), are deformed onto the image by geodesic shooting.
@@ -108,10 +108,16 @@ TEMPLATE_FLOOR = 1e-4
 #:
 #: - ``samp``, ``biasfwhm``: estimate the parameters on voxels 2 mm apart
 #:   (cat-surf: 3 mm) and allow a bias field as fine as 45 mm FWHM (cat-surf:
-#:   60 mm).  It was 30 mm: on simulated scans of three brains that made the
-#:   label map less accurate unless the field was strong and very local, and
-#:   in one atrophic brain it added 38 ml of white matter.  20 mm was tested
-#:   on one brain and worse still.
+#:   60 mm up to 1.2.6, 45 mm since).  It was 30 mm: on simulated scans of
+#:   three brains that made the label map less accurate unless the field was
+#:   strong and very local, and in one atrophic brain it added 38 ml of white
+#:   matter.  20 mm was tested on one brain and worse still.
+#: - ``bias_levels`` 2: the bias field is fitted from coarse to fine, first
+#:   with knots four times as far apart as ``biasfwhm`` asks for, then twice,
+#:   then at the final distance.  T1Prep 0.9.8 fitted the final field at once.
+#:   On six simulated scans the label map got a little more accurate (RMSE
+#:   0.163 -> 0.161); on 18 real scans the thickness is as far from CAT26's
+#:   and FreeSurfer 8's as before.
 #: - ``sanlm``, ``ornlm``, ``est_noise``: the image is denoised by T1Prep's
 #:   initial SANLM filter before, at the resolution of the scan, so neither
 #:   filter of the library runs, and no noise is added for the estimation
@@ -120,6 +126,12 @@ TEMPLATE_FLOOR = 1e-4
 #:   CAT-SPM's ``cleanup_brain``.
 #: - ``pve_gm_vote``: the intensity of pure grey matter is the middle one of
 #:   three estimates, which corrects atrophic brains.
+#: - ``pve_gm_tol`` 0.32: if that intensity still lies further than this from
+#:   where the templates find grey matter (as a share of the way from CSF to
+#:   white matter), theirs replaces it.  At 0.35, cat-surf's default up to
+#:   1.2.6, a hydrocephalus with 0.348 was missed.  With the field from
+#:   coarse to fine the vote corrects that scan already; the largest distance
+#:   left among 19 scans is 0.18, on one with motion artefacts.
 #: - ``pve_mrf`` -1: the Markov random field inside the partial volume model,
 #:   with its weight from the noise of the image.  On the SANLM-filtered
 #:   scans measured (eight) the weight came out 0, so it changed nothing
@@ -136,10 +148,10 @@ TEMPLATE_FLOOR = 1e-4
 #:   determinants up to 1638) and 300 ml of its brain became bone and soft
 #:   tissue; the template's soft tissue and grey matter have the same
 #:   intensity there.  :func:`shooting_qa` flags such a run.
-UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 45.0,
+UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 45.0, "bias_levels": 2,
                     "sanlm": False, "ornlm": False, "est_noise": 0.0,
-                    "cleanup": 3, "pve_gm_vote": True, "pve_mrf": -1.0,
-                    "regstr": 1.0, "step_control": True}
+                    "cleanup": 3, "pve_gm_vote": True, "pve_gm_tol": 0.32,
+                    "pve_mrf": -1.0, "regstr": 1.0, "step_control": True}
 
 #: The first pass, of which only the affine and the decision whether the scan
 #: is skull-stripped are kept (see the module notes).  ``nits`` below 5 is
@@ -152,7 +164,7 @@ AFFINE_PASS = {"sanlm": False, "ornlm": False, "samp": 8.0, "lowres": 6.0,
                "affine_weight": True, "tpl_affine": 1, "skullstripped": -1}
 
 #: The first cat-surf release that knows every option above.
-MIN_CAT_SURF = "1.2.4"
+MIN_CAT_SURF = "1.2.7"
 
 #: :func:`shooting_qa` flags a deformation of the priors with Jacobian
 #: determinants above this (template volume per template volume): the
