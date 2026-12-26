@@ -294,8 +294,10 @@ It runs in two passes:
 2. The segmentation, on the scan denoised by T1Prep's SANLM filter (at the
    resolution of the scan) and resampled onto the 0.5 mm grid on which the
    networks segment, with the parameters estimated on voxels 2 mm apart and
-   a bias field of 45 mm FWHM, cat-surf's cleanup level 3, the intensity of
-   pure grey matter as the middle of three estimates, and the MRF of the
+   a bias field of 45 mm FWHM fitted from coarse to fine, cat-surf's cleanup
+   level 3, the intensity of pure grey matter as the middle of three
+   estimates (or the one of the templates, where the two are too far apart,
+   as in a hydrocephalus), and the MRF of the
    partial volume model weighted by the noise (a weight of 0 on the eight
    SANLM-filtered scans measured, so it did nothing there). cat-surf's own denoising
    (ORNLM, and noise added for the estimation) stays off: on the resampled
