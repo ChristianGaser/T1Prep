@@ -62,6 +62,20 @@ name_file = _resolve_names_tsv()
 # Names.tsv: pattern lookup and substitution (shared with surface_estimation)
 # ===========================================================================
 
+#: Column of ``Names.tsv`` with the BIDS names; 1 holds the CAT12 ones
+BIDS_COLUMN = 2
+
+
+def output_bname(bname: str, bids: bool) -> str:
+    """The ``{bname}`` of the output names of the image *bname*.
+
+    A BIDS name ends in a suffix of its own, so the ``_T1w`` of the input has
+    to go.  CAT12 names keep the name of the image as it is.  Mirrors
+    ``substitute_pattern`` in ``scripts/T1Prep_utils.sh``.
+    """
+    return bname.removesuffix("_T1w") if bids and bname else bname
+
+
 class NameTable:
     """In-memory representation of ``Names.tsv``.
 
@@ -97,9 +111,8 @@ class NameTable:
                    space: str = "", atlas: str = "",
                    nii_ext: str = "") -> str:
         pat = self.pattern(code, column)
-        bname_clean = bname[:-4] if bname.endswith("_T1w") else bname
         out = (pat
-               .replace("{bname}", bname_clean)
+               .replace("{bname}", output_bname(bname, column == BIDS_COLUMN))
                .replace("{side}", hemi)
                .replace("{desc}", desc)
                .replace("{space}", space)

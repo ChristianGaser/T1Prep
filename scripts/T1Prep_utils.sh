@@ -865,7 +865,11 @@ substitute_pattern() {
   local desc="$3"
   local space="$4"
   local atlas_surf="$5"
-  local bname_clean="${bname%_T1w}"
+  # BIDS names end in a suffix of their own, so the _T1w of the input goes;
+  # CAT12 names keep the name of the image.  Mirrors output_bname() in
+  # src/t1prep/_names.py.
+  local bname_clean="${bname}"
+  [ "${use_bids_naming:-0}" -eq 1 ] && bname_clean="${bname%_T1w}"
   pattern="${pattern//\{bname\}/$bname_clean}"
   pattern="${pattern//\{side\}/$hemi}"
   pattern="${pattern//\{space\}/$space}"

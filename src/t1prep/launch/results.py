@@ -232,6 +232,8 @@ def results_on_disk(subject: Subject) -> Subject:
     version.  Looked for in that order -- the place of *subject* itself, the
     other names there, then the other versions, newest first, with either
     names -- and the first with a report or with surfaces is returned.
+    T1Prep up to 0.9.8 dropped a ``_T1w`` of the image from the CAT12 names
+    too, so these are looked for with and without it.
 
     Returns:
         The subject the results are found under; *subject* itself when there
@@ -240,9 +242,13 @@ def results_on_disk(subject: Subject) -> Subject:
     places = [subject.folder] + _other_versions(subject)
     for folder in places:
         for bids in (subject.bids, not subject.bids):
-            candidate = replace(subject, folder=folder, bids=bids)
-            if candidate.stage_done(VOLUME) or candidate.stage_done(SURFACE):
-                return candidate
+            names = [subject.name]
+            if not bids and subject.name.endswith("_T1w"):
+                names.append(subject.name.removesuffix("_T1w"))
+            for name in names:
+                candidate = replace(subject, name=name, folder=folder, bids=bids)
+                if candidate.stage_done(VOLUME) or candidate.stage_done(SURFACE):
+                    return candidate
     return subject
 
 

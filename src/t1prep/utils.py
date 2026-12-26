@@ -23,6 +23,7 @@ from ._names import (  # noqa: F401
     _res_files,
     _resolve_names_tsv,
     name_file,
+    output_bname,
 )
 
 
@@ -284,7 +285,7 @@ def substitute_pattern(pattern, bname, side, desc, space, nii_ext):
         return ""
     result = pattern
     replacements = {
-        "bname": bname.removesuffix("_T1w") if bname else bname,
+        "bname": bname,
         "side": side,
         "desc": desc,
         "space": space,
@@ -301,7 +302,7 @@ def get_filenames(use_bids_naming, bname, side, desc, space, nii_ext):
 
     Args:
         use_bids_naming (bool): Whether to use BIDS naming conventions.
-        bname (str): The base name.
+        bname (str): The base name of the image; BIDS names drop its ``_T1w``.
         side (str): The hemisphere side ('left' or 'right').
         desc (str): The description.
         space (str): The space.
@@ -330,7 +331,8 @@ def get_filenames(use_bids_naming, bname, side, desc, space, nii_ext):
         pattern = patterns[name_columns]
         if not pattern:
             continue
-        value = substitute_pattern(pattern, bname, hemi, desc, space, nii_ext)
+        value = substitute_pattern(
+            pattern, output_bname(bname, use_bids_naming), hemi, desc, space, nii_ext)
         code_vars[code] = value
 
     return code_vars
