@@ -26,6 +26,8 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from t1prep import t1prep as orchestrator  # noqa: E402
+from t1prep._names import NameTable, name_file  # noqa: E402
+from t1prep.utils import get_filenames  # noqa: E402
 
 _UTILS = _ROOT / "scripts" / "T1Prep_utils.sh"
 
@@ -213,10 +215,52 @@ class TestNoOverwriteLooksForThisSubject(_InATempDir):
         self.check(self.tmp, "subA", "surf/lh.thickness.", False, True)
         self.check(self.tmp, "subB", "surf/lh.thickness.", False, False)
 
+    def test_the_names_t1prep_writes_are_found(self):
+        # CAT12 names used to lose the _T1w of the image, which the search for
+        # them kept: --no-overwrite never skipped such an image
+        for bids, pattern in ((False, "surf/lh.thickness."), (True, "hemi-L_thickness")):
+            folder = self.tmp / f"bids{int(bids)}"
+            name = NameTable(name_file).substitute(
+                "GMT_shape", 2 if bids else 1, bname="sub-01_T1w", hemi="L" if bids else "lh")
+            written = folder / ("" if bids else "surf") / name
+            written.parent.mkdir(parents=True)
+            written.write_bytes(b"")
+            self.check(folder, "sub-01_T1w", pattern, bids, True)
+
     def test_bids_names(self):
         (self.tmp / "sub-01_label-GM_probseg.nii.gz").write_bytes(b"")
         self.check(self.tmp, "sub-01_T1w", "label-GM_probseg", True, True)
         self.check(self.tmp, "sub-02_T1w", "label-GM_probseg", True, False)
+
+
+class TestOutputNames(unittest.TestCase):
+    """bash, the surfaces (NameTable) and the volumes (get_filenames) name a
+    file alike, and only BIDS names drop the ``_T1w`` of the image."""
+
+    def test_every_name_of_the_table(self):
+        table = NameTable(name_file)
+        codes = [code for code in table.codes() if code != "Name"]
+        for bids in (False, True):
+            hemi = "L" if bids else "lh"
+            done = subprocess.run(
+                ["bash", "-c",
+                 f'source "{_UTILS}"; name_file="$1"; use_bids_naming=$2; hemi=$3; '
+                 'bname=sub-01_T1w; nii_ext=nii; shift 3; for code in "$@"; do '
+                 'substitute_pattern "$(get_pattern "$code" $((use_bids_naming + 2)))" '
+                 '"$hemi" "" "" ""; done',
+                 "bash", str(name_file), str(int(bids)), hemi, *codes],
+                capture_output=True, text=True, timeout=120)
+            names = done.stdout.splitlines()
+            self.assertEqual(len(names), len(codes), done.stderr)
+            volumes = get_filenames(bids, "sub-01_T1w", "left", "", "", "nii")
+            for code, by_bash in zip(codes, names):
+                with self.subTest(bids=bids, code=code):
+                    expected = table.substitute(code, 2 if bids else 1, bname="sub-01_T1w",
+                                                hemi=hemi, nii_ext="nii")
+                    self.assertEqual(by_bash, expected)
+                    self.assertEqual(volumes.get(code, expected).replace("{atlas}", ""), expected)
+                    if "{bname}" in table.pattern(code, 1):
+                        self.assertEqual("sub-01_T1w" in by_bash, not bids)
 
 
 class TestPresets(_InATempDir):

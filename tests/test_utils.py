@@ -127,6 +127,14 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(legacy["Hemi_volume"], "lh.seg.sub-01.nii.gz")
         self.assertEqual(bids["Hemi_volume"], "sub-01_hemi-L_seg.nii.gz")
 
+    def test_only_bids_names_drop_the_t1w_of_the_image(self):
+        legacy, bids = (
+            get_filenames(use_bids, "sub-01_T1w", "left", "", "", "nii") for use_bids in (False, True))
+        self.assertEqual(legacy["Hemi_volume"], "lh.seg.sub-01_T1w.nii")
+        self.assertEqual(legacy["Report_file"], "log_sub-01_T1w.json")
+        self.assertEqual(bids["Hemi_volume"], "sub-01_hemi-L_seg.nii")
+        self.assertEqual(bids["mT1_volume"], "sub-01_desc-preproc_T1w.nii")
+
     def test_get_packaged_data_path_exists(self):
         # Should resolve both in editable (repo) mode and when installed.
         p = get_packaged_data_path("cat_surf_view_defaults.txt")

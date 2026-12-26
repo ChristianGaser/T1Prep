@@ -230,7 +230,7 @@ class TestBidsOverlayNames(unittest.TestCase):
         self.assertEqual(got, self.folder / "sub-01_hemi-R_midthickness.surf.gii")
 
     def test_t1w_suffix_is_stripped_like_the_producer_does(self):
-        # substitute_pattern() drops a trailing _T1w from the base name.
+        # output_bname() drops a trailing _T1w from the base name of BIDS names.
         from t1prep.gui.cat_surf_view import _bids_overlay_to_mesh
         got = _bids_overlay_to_mesh(self.folder / "sub-01_T1w_hemi-L_thickness.shape.gii")
         self.assertEqual(got, self.folder / "sub-01_hemi-L_midthickness.surf.gii")

@@ -190,6 +190,18 @@ class TestTheResultsOfAnImageWhereverTheyAre(_Folders):
         with_amap = res.results_on_disk(res.subject_for_input(image, amap=True))
         self.assertEqual(with_amap.folder.parents[1].name, "T1PrepAmap-v0.8.99")
 
+    def test_the_name_without_t1w_of_an_earlier_version(self):
+        # Up to 0.9.8 the CAT12 names dropped the _T1w of the image as well;
+        # what carries the name of the image comes first
+        image = self.touch(self.tmp / "data" / "sub-01_T1w.nii")
+        report = self.tmp / "data" / "report"
+        subject = res.subject_for_input(image)
+        self.touch(report / "log_sub-01.json", json.dumps(REPORT))
+        self.assertFalse(subject.stage_done("volume"))
+        self.assertEqual(res.results_on_disk(subject).name, "sub-01")
+        self.touch(report / "log_sub-01_T1w.json", json.dumps(REPORT))
+        self.assertEqual(res.results_on_disk(subject), subject)
+
     def test_the_other_names(self):
         image, anat = self.dataset("0.6.0", bids_names=True)
         for chosen in (False, True):

@@ -230,7 +230,7 @@ seen["details"] = {"name": details.name.full_text(),
                    "open": details.open_button.isEnabled()}
 
 # -- the pictures: there before they are asked for, in a box of one size ---
-# (as T1Prep names the results of sub-..._T1w.nii.gz: without the _T1w)
+# (as T1Prep up to 0.9.8 named the results of sub-..._T1w.nii.gz: without the _T1w)
 LONG = "sub-0123456789_ses-baseline_acq-MPRAGE_run-01_desc-aVeryLongDescriptionOfTheScanAndItsSite"
 report = {"qualitymeasures": {"IQR": {"value": 2.08, "grade": "A-"}}}
 
