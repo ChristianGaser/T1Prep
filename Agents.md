@@ -104,6 +104,7 @@ T1Prep/
 │   ├── qa_calibrate.py             # Derive QA rating bounds from BrainWeb Phantom runs
 │   ├── mem_probe.py                # Per-stage time and memory probe of the volume pipeline (dev)
 │   ├── check_release_assets.py     # Release preflight: the downloads of an install are on GitHub (make release)
+│   ├── make_onnx_release.py        # Release files with the networks as ONNX files, for CAT-Surface and CAT
 │   ├── process_longitudinal.sh     # Batch longitudinal processing
 │   ├── realign_longitudinal.sh     # Longitudinal rigid realignment
 │   ├── warp_longitudinal.sh       # Longitudinal low-dimensional non-linear registration

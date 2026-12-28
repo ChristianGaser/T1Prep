@@ -623,6 +623,25 @@ repository: tag them without a leading `v`, since "Publish to PyPI" builds for
 is missing (its HTTP status) or different (its SHA-256) listed under its
 release.
 
+### `make_onnx_release.py`
+
+Builds the files of a release with the 21 networks as ONNX files, which
+[CAT-Surface](https://github.com/ChristianGaser/CAT-Surface) and CAT run without
+Python (`CAT_VolSegment -models`, `CAT_VolSkullstrip`). T1Prep itself does not
+download them.
+
+```bash
+python scripts/make_onnx_release.py --out-dir DIR   # needs pip install "T1Prep[onnx]"
+```
+
+It writes `networks_onnx.tar.gz` (networks, license, README), `networks.tsv` (the
+SHA-256 of the archive and of every file, in the format of CAT-Templates) and
+`notes.md` (the text of the release), and uploads nothing. Tag the release
+`onnx-<YYYY.MM>`, without a leading `v`, and **mark it as a pre-release**:
+`install.sh` installs T1Prep from what GitHub calls the latest release, and a
+pre-release never is. Needed again only when the networks change
+(`MODEL_RELEASE`) or `nn/onnx_graph.py` writes other graphs.
+
 ---
 
 ## Internal Utilities
