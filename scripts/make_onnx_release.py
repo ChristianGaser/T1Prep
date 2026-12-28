@@ -186,12 +186,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / FOLDER
         write_models(folder)
-        (folder / "README.md").write_text(readme(), encoding="utf-8")
+        (folder / "README.md").write_bytes(readme().encode())
         notice = (_ROOT / "NOTICE").read_text(encoding="utf-8")
-        (folder / "LICENSE").write_text(license_text(notice), encoding="utf-8")
+        (folder / "LICENSE").write_bytes(license_text(notice).encode())
         pack(folder, archive)
         text = manifest(folder, archive)
-    (out / "networks.tsv").write_text(text, encoding="utf-8", newline="\n")
+    # as bytes: line ends must not depend on the system, the checksum covers them
+    (out / "networks.tsv").write_bytes(text.encode())
     sha256 = _sha256(text.encode())
     size = archive.stat().st_size
     notes = _NOTES.format(mb=round(size / 1e6), sha256=sha256)

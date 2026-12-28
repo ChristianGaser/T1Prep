@@ -5,7 +5,10 @@ import importlib.util
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = importlib.util.spec_from_file_location(
@@ -75,6 +78,42 @@ class TestTheTexts(unittest.TestCase):
         text = release.readme()
         for name in NETWORKS:
             self.assertIn(f"| `{name}.onnx` |", text)
+
+
+class TestTheProgram(unittest.TestCase):
+    def test_it_writes_the_three_files_of_the_release(self):
+        """All of ``main()`` on every Python T1Prep supports, without the weights."""
+        try:
+            from t1prep.nn import onnx_graph
+        except ImportError:
+            self.skipTest("onnx not installed")
+
+        def write_models(folder):
+            folder.mkdir()
+            (folder / "brain_extraction_model.onnx").write_bytes(b"network")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            with mock.patch.object(onnx_graph, "write_models", write_models):
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(release.main(["--out-dir", str(out)]), 0)
+            self.assertEqual(
+                sorted(path.name for path in out.iterdir()),
+                ["networks.tsv", "networks_onnx.tar.gz", "notes.md"],
+            )
+            text = (out / "networks.tsv").read_bytes()
+            self.assertNotIn(b"\r", text)
+            self.assertEqual(
+                [line.split(b"\t")[-1] for line in text.splitlines()],
+                [
+                    b"networks_onnx.tar.gz",
+                    b"networks_onnx/LICENSE",
+                    b"networks_onnx/README.md",
+                    b"networks_onnx/brain_extraction_model.onnx",
+                ],
+            )
+            notes = (out / "notes.md").read_text(encoding="utf-8")
+            self.assertIn(hashlib.sha256(text).hexdigest(), notes)
 
 
 if __name__ == "__main__":
