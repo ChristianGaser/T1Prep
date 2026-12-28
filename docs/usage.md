@@ -255,11 +255,14 @@ at 15 GB. Without a GPU, tinygrad's segmentation was about six times slower
 than torch's.
 
 `onnx` runs the networks with ONNX Runtime, always on the CPU, also where there
-is a GPU. On four cores of a Xeon server (2.1 GHz) the segmentation took 49
-instead of torch's 247 s, at about the same memory peak (4.0 and 4.3 GB). The
-input was the simulated HR075, masked with its label; 10 of 14.5 million labels
-differed, and the volumes of CSF, GM and WM agreed to 0.0001 ml. It has not been
-compared with torch on a Mac's CPU or on a GPU.
+is a GPU. On four cores of a Xeon server (2.1 GHz) the segmentation took 38 and
+41 s in two runs against torch's 146 and 162 s, at about the same memory peak
+(4.0 and 4.3 GB). The input was the simulated HR075, masked with its label; 10 of
+14.5 million labels differed, and the volumes of CSF, GM and WM agreed to
+0.0001 ml. A whole run of one 1 mm scan of an adult took 216 instead of 301 s for
+the volumes; the surfaces do not use the networks. It gave the same ROI volumes to
+0.001 ml and the same mean thickness to 0.0001 mm. The speed has not been compared
+on a Mac.
 
 ```bash
 T1Prep --nn-backend onnx --out-dir out sub-01_T1w.nii.gz
