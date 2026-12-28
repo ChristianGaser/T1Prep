@@ -185,6 +185,27 @@ class TestSegmentation(unittest.TestCase):
         self.assertEqual(float(p0[0, 0, 0, 0, 0]), 0.0)  # in the padding
 
 
+class TestTheGpuLock(unittest.TestCase):
+    def test_a_stage_that_computes_on_mps_locks_it(self):
+        """Also where the networks run on the CPU: the masking after them does not."""
+        mps = torch.device("mps")
+        for backend in ("torch", "tinygrad", "onnx"):
+            for requested, stage in ((None, "cpu"), ("mps", "mps")):
+                env = {"T1PREP_NN_BACKEND": backend, "T1PREP_DEVICE": requested or ""}
+                with (
+                    self.subTest(backend=backend, device=requested),
+                    mock.patch.dict(os.environ, env),
+                    mock.patch.object(preprocess, "resolve_device", lambda: (mps, False)),
+                    mock.patch("t1prep._device.resolve_device", lambda: (mps, False)),
+                ):
+                    prep = preprocess.Preprocess.__new__(preprocess.Preprocess)
+                    prep._no_gpu, prep.device = False, preprocess.stage_device()
+                    self.assertEqual(prep.device.type, stage)
+                    # ONNX Runtime leaves the GPU alone, the other backends use it
+                    expected = stage if backend == "onnx" else "mps"
+                    self.assertEqual(prep._network_device().type, expected)
+
+
 class _StubRegistration:
     """Stands in for torchreg's AffineRegistration: identity, no optimisation."""
 
