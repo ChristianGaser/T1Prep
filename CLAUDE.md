@@ -69,7 +69,8 @@ python scripts/qa_calibrate.py /path/to/BWP/report
 # Networks (src/t1prep/nn): backend per run, export (re)trained weights as safetensors
 T1Prep --nn-backend tinygrad ...          # default torch (nn_backend in the defaults file, T1PREP_NN_BACKEND); tinygrad, onnx (CPU only): pip install 'T1Prep[tinygrad]' or 'T1Prep[onnx]'
 python -m t1prep.nn.convert model.pth --out-dir DIR
-python -m t1prep.nn.onnx_graph --out-dir DIR   # the networks as ONNX files, for CAT-Surface's CAT_VolSkullstrip
+python -m t1prep.nn.onnx_graph --out-dir DIR   # the networks as ONNX files, for CAT-Surface's CAT_VolSkullstrip and CAT_VolSegment -models
+python scripts/make_onnx_release.py --out-dir DIR   # the files of their GitHub release (tag onnx-<YYYY.MM>, as a pre-release)
 
 # Histogram of volumes, surfaces or text data (CAT12's cat_plot_histogram.m)
 CAT_PlotHistogram [--dist kernel|gaussian_kde|none|normal|...] [--mean] [--ridgeline] [--save PREFIX] file...
@@ -132,7 +133,7 @@ See [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) for details.
 | Supported Python range | `pyproject.toml` classifiers, `.github/workflows/tests.yml` matrix, `scripts/T1Prep_utils.sh`, `scripts/install.sh`, README badges, `docs/installation.md`, `Agents.md`; new Pythons also need cat-surf wheels (CAT-Surface `cat_surface_cython/pyproject.toml`) |
 | Version number | `src/t1prep/__init__.py` is the single source of truth — `pyproject.toml` derives via `setuptools.dynamic`, `scripts/T1Prep_utils.sh` awks it. `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release is created ("Publish to PyPI" refuses a tag that differs from `__version__`; the Dockerfile pin follows a successful publish). It stops first unless every file an install downloads is on GitHub as pinned (`scripts/check_release_assets.py`, run by "Publish to PyPI" too). Also update README badges. |
 | Templates or atlases | They live in [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates), shared with CAT-Surface: change them there, build and publish a release (`tools/make_release.py`, its README has the steps), and only then replace `src/t1prep/data/templates.tsv`, which pins it, by the release's `templates.tsv`; `make release-check` confirms the downloads |
-| `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` ("Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads. Never delete `templates-2026.12`: T1Prep up to 0.9.7 downloads from it |
+| `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` ("Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads. Never delete `templates-2026.12`: T1Prep up to 0.9.7 downloads from it. New networks also need a new ONNX release for CAT-Surface (`scripts/make_onnx_release.py`): a pre-release, since `scripts/install.sh` installs the latest release |
 
 ## Command-Line Conventions
 
