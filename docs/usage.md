@@ -268,6 +268,13 @@ T1Prep --nn-backend onnx --out-dir out sub-01_T1w.nii.gz
 A backend that is unknown or not installed stops the segmentation of each
 file with a one-line error naming the fix.
 
+The networks can also be written as ONNX files, which run without Python, for
+example in CAT-Surface's `CAT_VolSkullstrip`:
+
+```bash
+python -m t1prep.nn.onnx_graph --out-dir onnx
+```
+
 A retrained network is exported with
 `python -m t1prep.nn.convert model.pth --out-dir DIR` (a saved `state_dict`
 or a TorchScript archive) and placed in the model folder

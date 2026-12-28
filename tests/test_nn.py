@@ -276,6 +276,32 @@ class TestOnnxBackend(unittest.TestCase):
         exact = (exact - exact.mean()) / np.sqrt(exact.var() + 1e-5)
         np.testing.assert_allclose(got, exact, atol=2e-5)
 
+    @unittest.skipIf(ARCHIVE_DIR is None, "deepmriprep's TorchScript archives not on disk")
+    def test_a_written_network_runs_without_t1prep(self):
+        """The file holds the graph of the backend, at the stages' input shape."""
+        import onnxruntime
+        from t1prep.nn import onnx_graph
+
+        name = "brain_extraction_bbox_model"
+        tmp = _tmpdir(self)
+        convert.convert_model(ARCHIVE_DIR / f"{name}.pt", tmp / f"{name}.safetensors")
+        with (
+            mock.patch.object(models, "MODEL_DIR", tmp),
+            mock.patch.object(models, "prepare_model_files"),
+        ):
+            (path,) = onnx_graph.write_models(tmp / "onnx", [name])
+        self.assertEqual(path, tmp / "onnx" / f"{name}.onnx")
+        shape = models.INPUT_SHAPES[name]
+        x = np.random.default_rng(0).random(shape, dtype=np.float32)
+        session = onnxruntime.InferenceSession(
+            str(path), providers=["CPUExecutionProvider"]
+        )
+        network = nn.Network(tmp / f"{name}.safetensors", "onnx")
+        np.testing.assert_allclose(
+            session.run(["y"], {"x": x})[0], network(x), atol=1e-6
+        )
+        self.assertEqual(set(models.INPUT_SHAPES), set(models.NETWORKS))
+
     def test_every_operation_is_recorded(self):
         """Operations and arithmetic, numbers and tensors on either side."""
 

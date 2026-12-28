@@ -368,7 +368,11 @@ stages free of framework details.
   (`nn/onnx_graph.py`) and runs it with ONNX Runtime on the CPU. Never use ONNX's
   `InstanceNormalization` there: ONNX Runtime's CPU kernel is too inaccurate on
   whole volumes (`tests/test_nn.py::TestOnnxBackend`). An operation added to
-  `Backend` needs its node in the recorder as well.
+  `Backend` needs its node in the recorder as well. `python -m t1prep.nn.onnx_graph
+  --out-dir DIR` writes the shipped networks as files, which CAT-Surface's
+  `CAT_VolSkullstrip` runs (`Lib/CAT_BrainNet.c`, a port of `stages/skullstrip.py`:
+  a change of that stage has to be made there too, with
+  `tests/brainnet_reference/make_reference.py`).
 - **New architecture**: write `forward(ops, weights, x)` in a new module of
   `nn/architectures/`, decorate it with `@register(name, signature=...)`, and
   import it at the bottom of `architectures/__init__.py`. Use only the

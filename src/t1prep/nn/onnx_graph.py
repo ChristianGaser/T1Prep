@@ -3,9 +3,9 @@
 :func:`build_model` calls an architecture's forward pass once with a recorder
 in place of a backend: every operation becomes an ONNX node.  The graph holds
 the weights and has one input, ``x``, of a fixed shape, and one output, ``y``.
-The ``onnx`` backend runs these graphs in memory; written to a file with
-``onnx.save``, the same graph runs without Python, for example through ONNX
-Runtime's C API.
+The ``onnx`` backend runs these graphs in memory.  ``python -m
+t1prep.nn.onnx_graph --out-dir DIR`` writes those of the shipped networks to
+files, which run without Python: CAT-Surface's ``CAT_VolSkullstrip`` reads them.
 
 Instance norm is not ONNX's ``InstanceNormalization``: ONNX Runtime's CPU
 kernel for it (1.32) loses precision on whole volumes.  On the coarse
@@ -17,13 +17,16 @@ short: 9e-6 and no label.
 
 from __future__ import annotations
 
-import numpy as np
-from onnx import TensorProto, checker, helper, numpy_helper
+import sys
+from pathlib import Path
 
-__all__ = ["build_model"]
+import numpy as np
+from onnx import TensorProto, checker, helper, numpy_helper, save
+
+__all__ = ["build_model", "write_models"]
 
 #: Old enough for every ONNX Runtime the ``onnx`` extra admits, and the last
-#: opset whose ReduceMean takes its axes as an attribute.
+#: opset whose ReduceMean and ReduceMax take their axes as an attribute.
 OPSET, IR_VERSION = 17, 9
 
 
@@ -71,6 +74,12 @@ class _Recorder:
         name = name or f"const_{len(self.initializers)}"
         self.initializers[name] = value
         return _Value(self, name, value.shape)
+
+    def axes(self, values):
+        """The axes of a reduction that takes them as an input."""
+        name = f"axes_{'_'.join(map(str, values))}"
+        self.initializers[name] = np.asarray(values, dtype=np.int64)
+        return _Value(self, name)
 
     def node(self, op, *inputs, **attributes):
         """Append a node; optional inputs that are ``None`` are left out."""
@@ -122,7 +131,10 @@ class _Recorder:
         return self.node("Sigmoid", x)
 
     def softmax(self, x):
-        return self.node("Softmax", x, axis=1)
+        # ONNX Runtime transposes the volume for a Softmax over the channels,
+        # which took half the time of the brain extraction network
+        x = self.node("Exp", x - self.node("ReduceMax", x, axes=[1], keepdims=1))
+        return self.node("Div", x, self.node("ReduceSum", x, self.axes([1])))
 
 
 def build_model(forward, weights: dict, shape):
@@ -159,3 +171,67 @@ def build_model(forward, weights: dict, shape):
     )
     checker.check_model(model)
     return model
+
+
+def write_models(out_dir, names=None) -> list:
+    """Write shipped networks as ``<name>.onnx`` files into *out_dir*.
+
+    The graphs are those the ``onnx`` backend runs, at the input shapes
+    T1Prep's stages use.  The weights are prepared first if they are missing.
+
+    Args:
+        out_dir: Output folder, made if it does not exist.
+        names: Networks of :data:`~t1prep.nn.models.NETWORKS`; default: all.
+
+    Returns:
+        The paths of the files.
+    """
+    from . import models
+    from .architectures import get_architecture
+    from .weights import load_safetensors
+
+    models.prepare_model_files()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name in names or models.NETWORKS:
+        arrays, metadata = load_safetensors(models.model_path(name))
+        architecture = get_architecture(metadata.get("arch"), arrays)
+        model = build_model(
+            architecture.forward,
+            architecture.canonical(arrays),
+            models.INPUT_SHAPES[name],
+        )
+        paths.append(out_dir / f"{name}.onnx")
+        save(model, str(paths[-1]))
+    return paths
+
+
+def main(argv: list | None = None) -> int:
+    """``python -m t1prep.nn.onnx_graph``: write the networks as ONNX files."""
+    from ..cli_help import ArgumentParser
+    from .models import NETWORKS
+
+    argv = sys.argv[1:] if argv is None else argv
+    parser = ArgumentParser(
+        prog="python -m t1prep.nn.onnx_graph",
+        description="Write T1Prep's networks as ONNX files (<network>.onnx), which run "
+        "without Python, for example in CAT-Surface's CAT_VolSkullstrip.",
+    )
+    parser.add_argument("--out-dir", required=True, help="output folder")
+    parser.add_argument(
+        "--networks",
+        nargs="+",
+        choices=NETWORKS,
+        metavar="NAME",
+        help="networks to write, e.g. brain_extraction_model (default: all)",
+    )
+    parser.exit_without_arguments(argv)
+    args = parser.parse_args(argv)
+    for path in write_models(args.out_dir, args.networks):
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
