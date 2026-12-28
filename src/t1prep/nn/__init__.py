@@ -11,7 +11,10 @@ run them.  The layers, from the bottom up:
 ``backends``
     an operation table (convolution, instance norm, ...) per framework:
     ``torch`` (default, bit-identical to the archives on CPU and MPS) and ``tinygrad``
-    (optional; Metal, CUDA, AMD).  ``T1PREP_NN_BACKEND`` selects one.
+    (optional; Metal, CUDA, AMD), ``onnx`` (optional; ONNX Runtime on the CPU).
+    ``T1PREP_NN_BACKEND`` selects one.
+``onnx_graph``
+    an architecture with its weights as an ONNX model.
 ``architectures``
     each network family written once, against a backend's operations.
 ``network``

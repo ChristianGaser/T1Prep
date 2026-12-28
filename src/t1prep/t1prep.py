@@ -749,8 +749,9 @@ def run_t1prep(
         ``False`` switches it off, as does ``T1PREP_NO_TRACK=1`` or
         ``DO_NOT_TRACK=1`` in the environment.
     nn_backend:
-        Framework that runs the networks: ``"torch"`` or ``"tinygrad"``
-        (experimental).  Default: ``T1PREP_NN_BACKEND``, else torch.
+        Framework that runs the networks: ``"torch"``, ``"tinygrad"``
+        (experimental) or ``"onnx"`` (ONNX Runtime, CPU only).
+        Default: ``T1PREP_NN_BACKEND``, else torch.
 
     Returns
     -------
@@ -1001,8 +1002,9 @@ def _build_parser() -> ArgumentParser:
                          "unified segmentation instead of the DeepMRIPrep "
                          "networks (needs cat-surf >= 1.2.7)")
     g3.add_argument("--nn-backend", metavar="NAME", choices=backend_names(),
-                    help="Framework that runs the networks: torch or tinygrad "
-                         "(experimental); default: T1PREP_NN_BACKEND, else torch")
+                    help="Framework that runs the networks: torch, tinygrad "
+                         "(experimental) or onnx (CPU only); default: "
+                         "T1PREP_NN_BACKEND, else torch")
     g3.add_argument("--seed", type=int, default=0,
                     help="Random seed for reproducibility (default 0)")
     g3.add_argument("--long-data", metavar="FILE",

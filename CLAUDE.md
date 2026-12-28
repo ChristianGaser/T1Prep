@@ -67,8 +67,9 @@ CAT_VolDiff [--rel] [--glob] tp1.nii.gz tp2.nii.gz
 python scripts/qa_calibrate.py /path/to/BWP/report
 
 # Networks (src/t1prep/nn): backend per run, export (re)trained weights as safetensors
-T1Prep --nn-backend tinygrad ...          # default torch (nn_backend in the defaults file, T1PREP_NN_BACKEND); tinygrad: pip install 'T1Prep[tinygrad]'
+T1Prep --nn-backend tinygrad ...          # default torch (nn_backend in the defaults file, T1PREP_NN_BACKEND); tinygrad, onnx (CPU only): pip install 'T1Prep[tinygrad]' or 'T1Prep[onnx]'
 python -m t1prep.nn.convert model.pth --out-dir DIR
+python -m t1prep.nn.onnx_graph --out-dir DIR   # the networks as ONNX files, for CAT-Surface's CAT_VolSkullstrip
 
 # Histogram of volumes, surfaces or text data (CAT12's cat_plot_histogram.m)
 CAT_PlotHistogram [--dist kernel|gaussian_kde|none|normal|...] [--mean] [--ridgeline] [--save PREFIX] file...

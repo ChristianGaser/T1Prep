@@ -58,7 +58,8 @@ jobs:
         # The PyTorch CPU wheel index keeps the download small and avoids CUDA
         # packages the runner cannot use.  The conditional torch pin in
         # pyproject.toml selects 2.8 on 3.9 and 2.9.1+ from 3.10 on automatically.
-        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu .
+        # The onnx extra is there for the comparison of that backend with torch.
+        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu ".[onnx]"
 
       - name: Byte-compile sources
         run: python -m compileall -q src

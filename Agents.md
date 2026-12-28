@@ -45,8 +45,9 @@ T1Prep/
 │       │                           # (cat_surf.vol_shoot, replaces deepmriprep's warp)
 │       ├── nn/                     # Neural networks (see "Neural Networks" below)
 │       │   ├── weights.py          # safetensors <-> numpy, no framework
-│       │   ├── backends/           # Backend base class + registry; torch, tinygrad
+│       │   ├── backends/           # Backend base class + registry; torch, tinygrad, onnx
 │       │   ├── architectures/      # Registry; unet3d (deepmriprep), linknet3d (deepbet)
+│       │   ├── onnx_graph.py       # Architecture + weights -> ONNX model (onnx backend)
 │       │   ├── network.py          # Network = architecture + weights + backend
 │       │   ├── models.py           # The shipped networks: files, download, conversion
 │       │   │                       # (t1prep-download-models, with templates.py)
@@ -337,7 +338,7 @@ unpickles only their weights (a handful of allowed globals) and takes each
 module's parameters from its TorchScript code, giving the same `state_dict`
 as `torch.jit.load` did (`tests/test_nn.py` checks it wherever torch still
 has `torch.jit`). `T1PREP_NN_BACKEND`
-(`torch`, default, or `tinygrad`) selects the backend: `T1Prep --nn-backend`
+(`torch`, default, `tinygrad` or `onnx`) selects the backend: `T1Prep --nn-backend`
 and `nn_backend` in the defaults file set it, `t1prep-run`/`run_t1prep` pass
 it to `segment.py`; the device follows `T1PREP_DEVICE`. The package
 docstring (`nn/__init__.py`) is the map.
@@ -363,6 +364,15 @@ stages free of framework details.
 - **New backend**: subclass `nn.backends.Backend` in a new module of
   `nn/backends/` (implement its abstract operations, `load` and `run`) and add
   it to `_BACKENDS` there. Add a comparison against torch to `tests/test_nn.py`.
+- **ONNX**: the `onnx` backend records an architecture as an ONNX graph
+  (`nn/onnx_graph.py`) and runs it with ONNX Runtime on the CPU. Never use ONNX's
+  `InstanceNormalization` there: ONNX Runtime's CPU kernel is too inaccurate on
+  whole volumes (`tests/test_nn.py::TestOnnxBackend`). An operation added to
+  `Backend` needs its node in the recorder as well. `python -m t1prep.nn.onnx_graph
+  --out-dir DIR` writes the shipped networks as files, which CAT-Surface's
+  `CAT_VolSkullstrip` runs (`Lib/CAT_BrainNet.c`, a port of `stages/skullstrip.py`:
+  a change of that stage has to be made there too, with
+  `tests/brainnet_reference/make_reference.py`).
 - **New architecture**: write `forward(ops, weights, x)` in a new module of
   `nn/architectures/`, decorate it with `@register(name, signature=...)`, and
   import it at the bottom of `architectures/__init__.py`. Use only the

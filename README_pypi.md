@@ -39,6 +39,7 @@ For full documentation, CLI usage, Docker instructions, and helper scripts see t
 ```bash
 pip install T1Prep
 pip install "T1Prep[tinygrad]"   # optional (Python 3.11+): tinygrad backend, T1Prep --nn-backend tinygrad
+pip install "T1Prep[onnx]"       # optional: ONNX Runtime backend, faster on the CPU, T1Prep --nn-backend onnx
 ```
 
 > **Multiple Python versions?** Install with the exact interpreter you will run

@@ -33,6 +33,7 @@ __all__ = [
     "MODEL_FILES",
     "MODEL_RELEASE",
     "NETWORKS",
+    "INPUT_SHAPES",
     "all_models_present",
     "download_models",
     "load_network",
@@ -54,6 +55,14 @@ NETWORKS: list = [
     "brain_extraction_model",
     "segmentation_model",
 ] + [f"segmentation_patch_{i}_model" for i in range(18)]
+
+#: The input shape ``(N, C, D, H, W)`` T1Prep's stages run each network at.
+INPUT_SHAPES: dict = {
+    "brain_extraction_bbox_model": (1, 1, 128, 128, 128),
+    "brain_extraction_model": (1, 1, 256, 256, 256),
+    "segmentation_model": (1, 1, 224, 256, 224),
+    **{f"segmentation_patch_{i}_model": (1, 2, 128, 128, 128) for i in range(18)},
+}
 
 #: All model filenames that must be present for the pipeline to run.
 MODEL_FILES: list = [f"{name}.safetensors" for name in NETWORKS]

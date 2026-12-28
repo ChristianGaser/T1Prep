@@ -14,8 +14,8 @@ them into ``p0``.  Two things differ from upstream:
   ``T1PREP_DEVICE=cpu`` meaningful for a CPU reference run.
 
 With the torch backend ``p0`` is that of deepmriprep's archives, bit for
-bit.  With tinygrad the torch operations around the networks stay on the
-CPU, so this stage leaves the GPU to tinygrad.
+bit.  With the other backends the torch operations around the networks stay on the
+CPU, which leaves the GPU to tinygrad.
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ class BrainSegmentation:
     ):
         backend = backend_name()
         device = torch.device("cpu") if no_gpu else resolve_device()[0]
-        # tinygrad runs the networks; the torch operations around them stay on the CPU
+        # another backend runs the networks; the torch operations around them stay on the CPU
         self.device = device if backend == "torch" else torch.device("cpu")
         self.coarse_model = load_network("segmentation_model", backend, device)
         self.patch_models = [

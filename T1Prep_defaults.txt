@@ -47,8 +47,9 @@ use_amap=0            # Refine the DeepMRIPrep segmentation with CAT12's AMAP
 use_unified_seg=0     # Skull-strip, register and segment with CAT-Surface's unified
                       # segmentation instead of the DeepMRIPrep networks (needs
                       # cat-surf >= 1.2.7; combines with use_amap)
-nn_backend='torch'    # Framework that runs the networks: torch, or tinygrad
+nn_backend='torch'    # Framework that runs the networks: torch, tinygrad
                       # (experimental; pip install "T1Prep[tinygrad]")
+                      # or onnx (CPU only; pip install "T1Prep[onnx]")
 correct_folding=1     # Correct for cortical thickness by folding effects
 pre_fwhm=2            # Set the pre-smoothing FWHM size in CAT_VolMarchingCubes
 vessel=1              # Use vessel removal

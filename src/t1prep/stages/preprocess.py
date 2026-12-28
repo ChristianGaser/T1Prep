@@ -41,6 +41,7 @@ from .._device import (
     stage_device,
 )
 from .._shoot import shoot_register
+from ..nn.backends import backend_name
 from ..utils import bspline_grid_sample, nifti_to_tensor, reoriented_nifti, smart_round
 from .segmentation import BrainSegmentation
 from .skullstrip import BrainExtraction
@@ -145,12 +146,16 @@ class Preprocess:
         return self._brain_segment
 
     def _network_device(self) -> torch.device:
-        """Where the networks compute: the accelerator, whichever backend runs them.
+        """The device a step with networks needs to itself.
 
-        tinygrad keeps the torch operations around the networks on the CPU
-        (the stages' own ``device``), but its networks use the GPU all the same.
+        The accelerator, also with tinygrad: it keeps the torch operations
+        around the networks on the CPU, but its networks use the GPU all the
+        same.  ONNX Runtime computes on the CPU; what is left is the stages'
+        own ``device``, on which the label map is masked.
         """
-        return torch.device("cpu") if self._no_gpu else resolve_device()[0]
+        if self._no_gpu or backend_name() == "onnx":
+            return self.device
+        return resolve_device()[0]
 
     def run_bet(self, t1):
         """Skull-strip *t1*: ``{"brain", "mask"}`` on its grid."""

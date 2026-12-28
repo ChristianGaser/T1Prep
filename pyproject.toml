@@ -64,6 +64,8 @@ dependencies = [
 # Second backend for the networks (T1Prep --nn-backend tinygrad, see t1prep.nn).
 # Pinned: tinygrad changes its API between minor releases.
 tinygrad = ["tinygrad==0.14.0; python_version >= '3.11'"]
+# Third backend, ONNX Runtime on the CPU (T1Prep --nn-backend onnx).
+onnx = ["onnx>=1.16", "onnxruntime>=1.18"]
 
 [project.scripts]
 # NOTE: the canonical CLI is the bash orchestrator ``T1Prep`` (full features,

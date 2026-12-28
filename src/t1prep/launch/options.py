@@ -401,7 +401,9 @@ OPTIONS: Tuple[Option, ...] = (
            variable="nn_backend", fallback="torch", flag="--nn-backend",
            needs="seg",
            help="Framework that runs the networks. tinygrad is experimental "
-                "and needs pip install 'T1Prep[tinygrad]'."),
+                "and needs pip install 'T1Prep[tinygrad]'. onnx is ONNX Runtime "
+                "on the CPU, faster than torch there; it needs "
+                "pip install 'T1Prep[onnx]'."),
     # Not in the form on purpose: the correction of the thickness for folding,
     # the median filter passes and the smoothing before Marching Cubes.  They
     # are settings of the method, not of a run; T1Prep takes them from its
