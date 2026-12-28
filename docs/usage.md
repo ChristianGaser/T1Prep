@@ -245,6 +245,7 @@ the option overrides both:
 |---------|---------|---------|--------|
 | `torch` (default) | included | identical to deepmriprep's archives (CPU, MPS; last bits on CUDA) | always a safe choice |
 | `tinygrad` | `pip install "T1Prep[tinygrad]"` (Python 3.11+) | differ in the last digits; volumes identical as reported | experimental; never without a GPU |
+| `onnx` | `pip install "T1Prep[onnx]"` | differ in the last digits; volumes identical as reported | without a GPU |
 
 On an M2 MacBook Air (IXI199, whole volume pipeline) tinygrad halved the
 segmentation's memory peak (7.9 instead of 15.3 GB) and shortened it (14.3
@@ -253,8 +254,15 @@ run took 110 instead of 106 s and its overall peak, set by later stages, stayed
 at 15 GB. Without a GPU, tinygrad's segmentation was about six times slower
 than torch's.
 
+`onnx` runs the networks with ONNX Runtime, always on the CPU, also where there
+is a GPU. On four cores of a Xeon server (2.1 GHz) the segmentation took 49
+instead of torch's 247 s, at about the same memory peak (4.0 and 4.3 GB). The
+input was the simulated HR075, masked with its label; 10 of 14.5 million labels
+differed, and the volumes of CSF, GM and WM agreed to 0.0001 ml. It has not been
+compared with torch on a Mac's CPU or on a GPU.
+
 ```bash
-T1Prep --nn-backend tinygrad --out-dir out sub-01_T1w.nii.gz
+T1Prep --nn-backend onnx --out-dir out sub-01_T1w.nii.gz
 ```
 
 A backend that is unknown or not installed stops the segmentation of each

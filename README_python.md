@@ -164,7 +164,7 @@ run_t1prep(
     debug=False,
     verbose=True,
     track=True,              # report a crash (no paths); False switches it off
-    nn_backend=None,         # "torch" | "tinygrad"; default T1PREP_NN_BACKEND, else torch
+    nn_backend=None,         # "torch" | "tinygrad" | "onnx"; default T1PREP_NN_BACKEND, else torch
 ) -> int                     # number of files that failed (0 = all succeeded)
 ```
 

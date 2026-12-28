@@ -37,11 +37,14 @@ pipx install T1Prep
 
 # Optional (Python 3.11+): tinygrad as a second backend for the networks
 python3 -m pip install "T1Prep[tinygrad]"
+
+# Optional: ONNX Runtime as a backend, faster than PyTorch on the CPU
+python3 -m pip install "T1Prep[onnx]"
 ```
 
-The tinygrad backend is selected per run with `T1Prep --nn-backend tinygrad`
+A backend is selected per run with `T1Prep --nn-backend tinygrad` or `onnx`
 (or for every run with `nn_backend='tinygrad'` in the defaults file); see
-[Neural networks](usage.md#neural-networks) for when it pays off.
+[Neural networks](usage.md#neural-networks) for when each pays off.
 
 > **Multiple Python versions?** Install with the *exact* interpreter you intend
 > to run T1Prep with, e.g. `python3.12 -m pip install T1Prep` (T1Prep requires

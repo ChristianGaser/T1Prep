@@ -41,6 +41,7 @@ from .._device import (
     stage_device,
 )
 from .._shoot import shoot_register
+from ..nn.backends import backend_name
 from ..utils import bspline_grid_sample, nifti_to_tensor, reoriented_nifti, smart_round
 from .segmentation import BrainSegmentation
 from .skullstrip import BrainExtraction
@@ -150,7 +151,9 @@ class Preprocess:
         tinygrad keeps the torch operations around the networks on the CPU
         (the stages' own ``device``), but its networks use the GPU all the same.
         """
-        return torch.device("cpu") if self._no_gpu else resolve_device()[0]
+        if self._no_gpu or backend_name() == "onnx":  # ONNX Runtime: CPU only
+            return torch.device("cpu")
+        return resolve_device()[0]
 
     def run_bet(self, t1):
         """Skull-strip *t1*: ``{"brain", "mask"}`` on its grid."""

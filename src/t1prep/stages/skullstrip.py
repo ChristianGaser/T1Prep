@@ -7,8 +7,8 @@ deepbet's, in deepbet's order, so with the torch backend the mask is
 deepbet's to the bit.  Only the connected-component labelling moved from
 ``cc3d`` to ``scipy.ndimage.label``, with the same 26-connectivity.
 
-With the tinygrad backend the torch operations around the networks stay on
-the CPU, so this stage leaves the GPU to tinygrad.
+With the other backends the torch operations around the networks stay on
+the CPU, which leaves the GPU to tinygrad.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ class BrainExtraction:
     def __init__(self, no_gpu: bool = False):
         backend = backend_name()
         device = torch.device("cpu") if no_gpu else resolve_device()[0]
-        # tinygrad runs the networks; the torch operations around them stay on the CPU
+        # another backend runs the networks; the torch operations around them stay on the CPU
         self.device = device if backend == "torch" else torch.device("cpu")
         self.bbox_model = load_network("brain_extraction_bbox_model", backend, device)
         self.model = load_network("brain_extraction_model", backend, device)

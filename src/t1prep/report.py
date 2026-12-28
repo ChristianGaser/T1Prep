@@ -34,6 +34,7 @@ PROVENANCE_PACKAGES = (
     "nibabel",
     "torch",
     "tinygrad",
+    "onnxruntime",
     "torchreg",
     "fill-voids",
     "spline-resize",

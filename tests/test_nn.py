@@ -6,8 +6,8 @@ deepmriprep's TorchScript archives bit for bit -- is tested against the
 archives themselves, on small inputs, wherever the archives are on disk (a
 source checkout has them in ``src/t1prep/data/models``) and torch can still
 run them (``torch.jit`` is gone since torch 2.16; the conversion itself does
-not need it).  The tinygrad backend is compared with torch where tinygrad is
-installed.
+not need it).  The tinygrad and onnx backends are compared with torch where
+their frameworks are installed.
 """
 
 import os
@@ -48,6 +48,14 @@ try:
     HAVE_TINYGRAD = True
 except ImportError:
     HAVE_TINYGRAD = False
+
+try:
+    import onnx  # noqa: F401
+    import onnxruntime  # noqa: F401
+
+    HAVE_ONNX = True
+except ImportError:
+    HAVE_ONNX = False
 
 
 def _tmpdir(case):
@@ -232,6 +240,64 @@ class TestAgainstTheArchives(unittest.TestCase):
             np.testing.assert_allclose(
                 got.numpy(), ref.numpy(), atol=2e-3, err_msg=name
             )
+
+    @unittest.skipUnless(HAVE_ONNX, "onnx and onnxruntime not installed")
+    def test_onnx_backend_agrees_with_torch(self):
+        """With torch in float64: on the LinkNet, torch's own float32 is
+        further from it (7e-4) than ONNX Runtime is (2e-4)."""
+        for name, shape in self.CASES:
+            path = self._convert(name)
+            x = self._input(shape)
+            reference = nn.Network(path, "torch", "cpu")
+            reference.weights = {k: w.double() for k, w in reference.weights.items()}
+            ref = reference(x.double())
+            network = nn.Network(path, "onnx", "cpu")
+            got = network(x)
+            self.assertIsInstance(got, torch.Tensor)
+            self.assertEqual(got.shape, ref.shape)
+            np.testing.assert_allclose(
+                got.numpy(), ref.numpy(), atol=5e-4, err_msg=name
+            )
+            # numpy in, numpy out, also after the sessions were let go
+            network.backend.release()
+            self.assertEqual(network.weights.sessions, {})
+            np.testing.assert_array_equal(network(x.numpy()), got.numpy())
+
+
+@unittest.skipUnless(HAVE_ONNX, "onnx and onnxruntime not installed")
+class TestOnnxBackend(unittest.TestCase):
+    def test_instance_norm_is_accurate_on_a_whole_volume(self):
+        """ONNX Runtime's own instance norm is not, which is why it is not used."""
+        shape = (1, 1, 224, 256, 224)  # the coarse segmentation model's
+        x = np.random.default_rng(0).random(shape, dtype=np.float32) ** 4 + 3
+        backend = nn.get_backend("onnx")
+        got = backend.run(lambda ops, w, x: ops.instance_norm(x), backend.load({}, "cpu"), x)
+        exact = x.astype(np.float64)
+        exact = (exact - exact.mean()) / np.sqrt(exact.var() + 1e-5)
+        np.testing.assert_allclose(got, exact, atol=2e-5)
+
+    def test_every_operation_is_recorded(self):
+        """Operations and arithmetic, numbers and tensors on either side."""
+
+        def forward(ops, w, x):
+            y = ops.max_pool(ops.conv(x, w["a"], w["b"], stride=2, padding=1), 3, 2, 1)
+            y = ops.conv_transpose(y, w["c"], stride=2, padding=1, output_padding=1)
+            y = ops.cat(ops.relu(y), ops.sigmoid(1 - 2 * y) * w["s"] + 0.5)
+            return ops.softmax(ops.instance_norm(y - 3))
+
+        rng = np.random.default_rng(0)
+        arrays = {
+            "a": rng.standard_normal((4, 2, 3, 3, 3)).astype(np.float32),
+            "b": rng.standard_normal(4).astype(np.float32),
+            "c": rng.standard_normal((4, 3, 3, 3, 3)).astype(np.float32),
+            "s": np.array([1.5], dtype=np.float32),
+        }
+        x = rng.standard_normal((1, 2, 16, 24, 32)).astype(np.float32)
+        out = []
+        for name in ("torch", "onnx"):
+            backend = nn.get_backend(name)
+            out.append(backend.run(forward, backend.load(arrays, "cpu"), x))
+        np.testing.assert_allclose(out[1], out[0], atol=1e-5)
 
 
 class TestConvert(unittest.TestCase):

@@ -4,7 +4,8 @@ A backend is an operation table -- the handful of tensor operations the
 architectures call -- plus the plumbing to put weights on a device and to run
 a network on an input.  ``torch`` is the default and reproduces deepmriprep's
 TorchScript archives bit for bit on CPU and MPS; ``tinygrad`` (optional) runs on Metal,
-CUDA and AMD with its own kernels.  ``T1PREP_NN_BACKEND`` selects one.
+CUDA and AMD with its own kernels; ``onnx`` (optional) is ONNX Runtime on the
+CPU.  ``T1PREP_NN_BACKEND`` selects one.
 
 To add a backend, subclass :class:`Backend` in a new module of this package
 and list it in ``_BACKENDS``; nothing else needs to know about it.
@@ -26,10 +27,14 @@ BACKEND_ENV = "T1PREP_NN_BACKEND"
 _BACKENDS = {
     "torch": "t1prep.nn.backends.torch_backend:TorchBackend",
     "tinygrad": "t1prep.nn.backends.tinygrad_backend:TinygradBackend",
+    "onnx": "t1prep.nn.backends.onnx_backend:OnnxBackend",
 }
 
 #: What to do when a backend's framework is missing.
-_INSTALL_HINTS = {"tinygrad": "pip install 'T1Prep[tinygrad]' (needs Python >= 3.11)"}
+_INSTALL_HINTS = {
+    "tinygrad": "pip install 'T1Prep[tinygrad]' (needs Python >= 3.11)",
+    "onnx": "pip install 'T1Prep[onnx]'",
+}
 
 _INSTANCES: dict = {}
 

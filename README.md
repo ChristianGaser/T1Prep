@@ -75,7 +75,8 @@ That places every command — `T1Prep` (aka `PyCAT`), `t1prep-gui` (aka `T1Prep_
 `bin/`. Model
 weights, templates and atlases are fetched on the first run (or ahead of time with
 `t1prep-download-models`). `pip install "T1Prep[tinygrad]"` (Python 3.11+)
-adds tinygrad as a second backend for the networks; see
+adds tinygrad as a second backend for the networks, and `"T1Prep[onnx]"` ONNX
+Runtime, which is faster than PyTorch on the CPU; see
 [docs/usage.md](docs/usage.md#neural-networks).
 
 A source checkout, Windows via WSL, a manual install and the Docker image are

@@ -1456,6 +1456,9 @@ ${BOLD}${GREEN}Expert Options:${NC}
         tinygrad = experimental, for a GPU only; needs Python 3.11+ and
                    pip install "T1Prep[tinygrad]"; results differ in the
                    last digits
+        onnx     = ONNX Runtime, on the CPU only and faster than torch there;
+                   needs pip install "T1Prep[onnx]"; results differ in the
+                   last digits
       T1PREP_NN_BACKEND in the environment overrides the defaults file.
 
   --no-correct-folding        
