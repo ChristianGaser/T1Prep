@@ -74,7 +74,7 @@ from .utils import (
     to_ras_storage,
 )
 from ._atlas import get_atlas, resolve_template_file
-from ._intensity import apply_LAS
+from ._intensity import apply_LAS, scale_to_wm, wm_level
 from ._lesions import handle_lesions, lesions_to_wm
 from ._partition import get_partition
 from ._segment_utils import normalize_to_sum1
@@ -636,7 +636,7 @@ def _save_native_outputs(
             full_head = head * cat_surf.vol_bias_from_label(
                 head, label, t1_canonical.header.get_zooms()[:3]
             )
-            full_head /= np.median(full_head[np.abs(label - 3) < 0.1])
+            full_head /= wm_level(full_head, label)
             # The native outputs share ``mask``'s uint8 header, which would
             # quantise a whole-head image whose scalp reaches ~5x the WM
             # intensity.  fMRIPrep stores this one as float32; so do we.
@@ -1431,9 +1431,10 @@ def run_segment():
                 f"GM darker than WM), which this image does not have: {exc}"
             ) from exc
         print(
-            "Warning: no T1 contrast between CSF, GM and WM: the image is not "
-            "normalised to its tissues, and blood vessels are not corrected."
+            "Warning: no T1 contrast between CSF, GM and WM: the image is only "
+            "scaled to WM = 1, and blood vessels are not corrected."
         )
+        brain_large = scale_to_wm(brain_large, p0_large)
         vessel = 0
     if vessel > 0:
         brain_large, p0_large = apply_blood_vessel_correction(
