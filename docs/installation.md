@@ -77,7 +77,7 @@ The templates and atlases are not bundled either. They are kept in a repository
 of their own, [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates),
 and each T1Prep version uses one release of it. A run downloads the sets it needs
 (65 MB for the segmentation, 14 MB more for surfaces, 3 MB for `--fmriprep`),
-`t1prep-download-models` all of them (97 MB), each archive checked against a
+`t1prep-download-models` all of them (98 MB), each archive checked against a
 SHA-256, into a folder named after the release beside the weights:
 `~/Library/Caches/t1prep/templates/<release>` on macOS,
 `~/.cache/t1prep/templates/<release>` on Linux (under `$XDG_CACHE_HOME` when
