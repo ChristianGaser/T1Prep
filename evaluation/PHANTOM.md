@@ -21,6 +21,9 @@ venv `env/`. Called directly, `eval_phantom.py run` uses the checkout's
 `--t1prep "$(command -v T1Prep)"`); in a checkout without `env/` that script
 builds the environment first.
 
+The scoring needs scikit-image, which T1Prep does not install:
+`env/bin/python -m pip install scikit-image`.
+
 ## The phantom
 
 `data/phantom/` holds one anatomy, HR075 MPRAGE, rendered 14 times by

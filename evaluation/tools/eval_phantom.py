@@ -49,6 +49,7 @@ import contextlib
 import datetime
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -1468,6 +1469,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    # T1Prep itself does not need it, so say so before a run of 15 min
+    if args.command in ("run", "score") and importlib.util.find_spec("skimage") is None:
+        raise SystemExit(
+            "scoring the boundaries needs scikit-image: "
+            f"{sys.executable} -m pip install scikit-image"
+        )
     if args.command == "run":
         extra = [a for a in args.extra if a != "--"]
         run(args.work, args.t1, args.gt, args.t1prep, args.device, extra)
