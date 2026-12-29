@@ -242,3 +242,10 @@ def test_euler_number_of_a_double_torus():
     # Two rings that overlap in the middle make one genus-2 solid.
     double = _torus(big=8, small=3, shift=-8) | _torus(big=8, small=3, shift=8)
     assert ep._euler_number(np.where(double, 3.0, 1.0)) == -2
+
+
+def test_a_missing_scikit_image_is_named_before_the_long_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(ep.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(ep, "run", lambda *args: pytest.fail("T1Prep was started"))
+    with pytest.raises(SystemExit, match="scikit-image"):
+        ep.main(["run", "--work", str(tmp_path)])

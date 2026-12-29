@@ -83,5 +83,5 @@ jobs:
 
       - name: Run test suite
         run: |
-          pip install pytest
+          pip install pytest scikit-image  # scikit-image: evaluation/tools/eval_phantom.py
           pytest -q
