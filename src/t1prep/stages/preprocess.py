@@ -1,29 +1,28 @@
 """T1Prep's ``Preprocess``: deepmriprep's stages as one object.
 
 =========================  ===================================================
-``run_bet``                deepbet's networks (:mod:`t1prep.stages.skullstrip`)
-``run_affine_register``    deepmriprep's affine registration (torchreg), with
-                           the B-spline resampling in libCAT
-``run_segment_brain``      deepmriprep's networks (:mod:`t1prep.stages.segmentation`)
-``run_warp_register``      geodesic shooting (:mod:`t1prep._shoot`)
+``run_bet``                skull-strip (libCAT, with deepbet's networks)
+``run_affine_register``    affine registration of the head (libCAT) and the
+                           brain on the 0.5 mm working grid
+``run_segment_brain``      bias field and label map (libCAT, with deepmriprep's
+                           networks)
+``run_warp_register``      geodesic shooting (:mod:`t1prep._shoot`, libCAT)
 ``run_atlas_register``     atlas labels in native space and ROI tissue volumes
 =========================  ===================================================
 
-The networks run on the device T1Prep selected, the registrations on
-:func:`t1prep._device.stage_device`.  ``segment.py`` drives the stages and
-everything T1Prep adds between them.
+The networks run on the device T1Prep selected, the atlases on
+:func:`t1prep._device.stage_device`, everything else on the CPU.  ``segment.py``
+drives the stages and everything T1Prep adds between them.
 """
 
 from __future__ import annotations
 
+import cat_surf
 import nibabel as nib
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
-from torchreg.affine import AffineRegistration
-from torchreg.metrics import dice_score
-from torchreg.utils import INTERP_KWARGS
 
 from .._atlas import (
     resolve_atlas,
@@ -33,47 +32,28 @@ from .._atlas import (
     shape_from_to,
     warp_atlas,
 )
-from .._device import (
-    gpu_exclusive,
-    interpolate,
-    release_cache,
-    resolve_device,
-    stage_device,
-)
+from .._device import gpu_exclusive, interpolate, stage_device
 from .._shoot import shoot_register
-from ..nn.backends import backend_name
-from ..utils import bspline_grid_sample, nifti_to_tensor, reoriented_nifti, smart_round
-from .segmentation import BrainSegmentation
-from .skullstrip import BrainExtraction
+from ..unified_seg import (
+    affine_registration,
+    grid_affine,
+    sampling_grid,
+    unified_templates,
+)
+from ..utils import (
+    ALIGN_CORNERS,
+    bspline_grid_sample,
+    nifti_to_tensor,
+    reoriented_nifti,
+    smart_round,
+)
+from .networks import Networks
 
 __all__ = ["Preprocess"]
 
-#: deepmriprep's affine registration (its ``AFFINE_KWARGS``): Adam over
-#: translation, rotation, zoom and shear at two scales of the working grid.
-AFFINE_SETTINGS = {
-    "scales": (24, 12),
-    "iterations": (500, 100),
-    "with_shear": True,
-    "verbose": False,
-    "learning_rate": 1e-3,
-    "padding_mode": "zeros",
-}
-
-
-class MSEAndDice:
-    """deepmriprep's affine cost on two-channel images.
-
-    ``(1 - alpha)`` times the mean squared difference of the second channels
-    (the masks) minus ``alpha`` times the Dice score of the first (the
-    images), exactly as deepmriprep weighs them.
-    """
-
-    def __init__(self, alpha: float = 0.5):
-        self.alpha = alpha
-
-    def __call__(self, x, y):
-        mse = ((x[:, 1:] - y[:, 1:]) ** 2).mean()
-        return (1 - self.alpha) * mse - self.alpha * dice_score(x[:, :1], y[:, :1])
+#: Bounds libCAT keeps the scale of a brain within; at one of them its mask or
+#: the registration is wrong.
+SCALE_RANGE = (0.88, 1.05)
 
 
 def _working_grid_template(affine_template, warp_template):
@@ -125,128 +105,107 @@ class Preprocess:
         self.affine_template = affine_template
         self.warp_template = warp_template
         self.device = torch.device("cpu") if no_gpu else stage_device()
-        self._no_gpu = no_gpu
-        self._brain_extract = None
-        self._brain_segment = None
-
-    # The networks are loaded on first use: ``--unified-seg`` runs neither,
-    # and their weights need not even be on disk then.
-    @property
-    def brain_extract(self) -> BrainExtraction:
-        """deepbet's skull-stripping networks."""
-        if self._brain_extract is None:
-            self._brain_extract = BrainExtraction(self._no_gpu)
-        return self._brain_extract
-
-    @property
-    def brain_segment(self) -> BrainSegmentation:
-        """deepmriprep's segmentation networks."""
-        if self._brain_segment is None:
-            self._brain_segment = BrainSegmentation(self._no_gpu)
-        return self._brain_segment
-
-    def _network_device(self) -> torch.device:
-        """The device a step with networks needs to itself.
-
-        The accelerator, also with tinygrad: it keeps the torch operations
-        around the networks on the CPU, but its networks use the GPU all the
-        same.  ONNX Runtime computes on the CPU; what is left is the stages'
-        own ``device``, on which the label map is masked.
-        """
-        if self._no_gpu or backend_name() == "onnx":
-            return self.device
-        return resolve_device()[0]
+        self.networks = Networks(no_gpu)
 
     def run_bet(self, t1):
         """Skull-strip *t1*: ``{"brain", "mask"}`` on its grid."""
-        with gpu_exclusive(self._network_device()):
-            brain, mask = self.brain_extract(t1)
-            self.brain_extract.release()
-            return {"brain": brain, "mask": mask}
+        data = np.asanyarray(t1.dataobj, dtype=np.float32)
+        data = data[..., 0] if data.ndim == 4 else data
+        with gpu_exclusive(self.networks.device):
+            mask, _ = cat_surf.vol_brainnet_strip(data, t1.affine, self.networks)
+            self.networks.release()
+        header = t1.header.copy()
+        header.set_data_dtype(np.float32)
+        brain = nib.Nifti1Image(
+            np.where(mask, np.nan_to_num(data), 0), t1.affine, header
+        )
+        # every native output takes codes and units of its header from the mask
+        header = t1.header.copy()
+        header.set_data_dtype(np.uint8)
+        header.set_slope_inter(1, 0)
+        return {"brain": brain, "mask": nib.Nifti1Image(mask, t1.affine, header)}
 
-    def run_affine_register(self, brain_nifti, mask_nifti):
-        """Affine registration of the brain onto the working grid.
+    def run_affine_register(self, head, brain, mask):
+        """Affine registration, and the brain on the working grid.
 
-        As deepmriprep's, except that the brain is resampled with T1Prep's
-        :func:`~t1prep.utils.bspline_grid_sample`: libCAT on the CPU, the same
-        samples as ``spline_resize``'s 27-tap torch gather in ~0.4 s instead
-        of ~6 s, and more accurate; on an accelerator still ``spline_resize``.
+        libCAT registers the head as it came to the six-class templates, as the
+        unified segmentation does, and scales the result until the brain has
+        the size the segmentation networks were made for.
+
+        Args:
+            head: The scan before any filter, with or without its skull.
+            brain, mask: The skull-stripped image and its mask, on that grid.
 
         Returns:
-            ``{"affine", "brain_large", "mask_large", "affine_loss"}``: the
-            4x4 matrix mapping the working grid's normalised coordinates
-            into the input's, the brain and its mask on the working grid, and
-            the final cost.
+            ``{"affine", "brain_large", "mask_large"}``: the 4x4 matrix mapping
+            the working grid's normalised coordinates into the input's, and the
+            brain and its mask on the working grid.
         """
-        with gpu_exclusive(self.device):
-            align = INTERP_KWARGS["align_corners"]
-            brain = nifti_to_tensor(brain_nifti)[None, None]
-            mask = nifti_to_tensor(mask_nifti)[None, None]
-            brain = torch.nan_to_num(brain, nan=0)
-            max_value = np.quantile(brain[mask.bool()], 0.95)
-            x = torch.cat([(brain / max_value).clip(max=1.0), mask], dim=1)
-            template = nifti_to_tensor(self.affine_template)[None, None]
-            # nifti_to_tensor() left a float32 copy of the template (180 MB) in
-            # its cache; it is never read again
-            self.affine_template.uncache()
-            y = torch.cat([template, (template > 0.0).float()], dim=1)
-            registration = AffineRegistration(
-                **AFFINE_SETTINGS, dissimilarity_function=MSEAndDice(0.5)
+        head, brain, mask = (nib.as_closest_canonical(i) for i in (head, brain, mask))
+        grid_image = self.affine_template
+        inside = np.asanyarray(mask.dataobj) > 0
+        world, _ = affine_registration(
+            np.nan_to_num(head.get_fdata(dtype=np.float32)),
+            head.affine,
+            *unified_templates(),
+        )
+        world, scale = cat_surf.vol_brainnet_fit_size(inside, mask.affine, world)
+        if not SCALE_RANGE[0] < scale < SCALE_RANGE[1]:
+            print(
+                "Warning: the size of the brain does not fit the registration: "
+                "check the brain mask and the field of view."
             )
-            registration(x.to(self.device), y.to(self.device), return_moved=False)
-            affine = registration.get_affine().detach()
-            grid = F.affine_grid(affine, [1, 3, *template.shape[-3:]], align_corners=align)
-            mask_large = F.grid_sample(
-                mask.to(self.device), grid, align_corners=align, mode="bilinear"
-            )[0, 0]
-            brain_large = bspline_grid_sample(
-                brain.to(self.device),
-                grid,
-                align_corners=align,
-                prefilter=True,
-                mask_value=0,
-            )[0, 0]
-            release_cache(self.device)
-            template_affine, header = (
-                self.affine_template.affine,
-                self.affine_template.header,
-            )
-            header_fp32 = header.copy()
-            header_fp32.set_data_dtype(np.float32)
-            return {
-                "affine": pd.DataFrame(
-                    np.vstack((affine[0].cpu().numpy(), [[0, 0, 0, 1]]))
-                ),
-                "brain_large": reoriented_nifti(
-                    brain_large.cpu().numpy(), template_affine, header_fp32
-                ),
-                "mask_large": reoriented_nifti(
-                    mask_large.cpu().numpy(), template_affine, header
-                ),
-                "affine_loss": pd.Series([registration._loss]),
-            }
+        affine = grid_affine(
+            world, brain.affine, brain.shape, grid_image.affine, grid_image.shape
+        )
+        grid = sampling_grid(affine, grid_image.shape)
+        brain_large = bspline_grid_sample(
+            # one voxel that is not a number would spread through the spline
+            torch.nan_to_num(nifti_to_tensor(brain))[None, None],
+            grid,
+            mask_value=0,
+        )[0, 0]
+        mask_large = F.grid_sample(
+            torch.from_numpy(inside.astype(np.float32))[None, None],
+            grid,
+            align_corners=ALIGN_CORNERS,
+            mode="bilinear",
+        )[0, 0]
+        header = grid_image.header.copy()
+        header.set_data_dtype(np.float32)
+        return {
+            "affine": pd.DataFrame(affine),
+            # the spline runs below 0 beside the brain
+            "brain_large": reoriented_nifti(
+                brain_large.clamp(min=0).numpy(), grid_image.affine, header
+            ),
+            "mask_large": reoriented_nifti(
+                mask_large.numpy(), grid_image.affine, header
+            ),
+        }
 
     def run_segment_brain(self, brain_large, mask_large):
-        """The label map ``p0`` on the working grid: ``{"p0_large"}``.
+        """The label map and the bias-corrected brain: ``{"p0_large", "brain_large"}``.
 
-        deepmriprep also resampled ``p0_large`` back to native space by
-        quadratic B-spline (~4 s at 0.5 mm); T1Prep writes the native label
-        map later by linear interpolation, which avoids the negative overshoot
-        spline sampling produces on a label image.
+        The networks see the brain corrected with the white matter the first of
+        them has found, and their label map gives the final bias field.
         """
-        with gpu_exclusive(self._network_device()):
-            brain = nifti_to_tensor(brain_large)
-            mask = nifti_to_tensor(mask_large)
-            p0_large = self.brain_segment(brain[None, None].to(self.device))[0, 0]
-            self.brain_segment.release()
-            p0_large[mask == 0.0] = 0.0
-            return {
-                "p0_large": reoriented_nifti(
-                    p0_large.cpu().numpy(),
-                    self.affine_template.affine,
-                    self.affine_template.header,
-                )
-            }
+        with gpu_exclusive(self.networks.device):
+            brain = np.asanyarray(brain_large.dataobj, dtype=np.float32)
+            label, bias = cat_surf.vol_brainnet_segment(
+                brain,
+                brain_large.header.get_zooms()[:3],
+                self.networks,
+                mask=np.asanyarray(mask_large.dataobj) > 0,
+                correct_bias=True,
+            )
+            self.networks.release()
+        return {
+            "p0_large": nib.Nifti1Image(label, brain_large.affine, brain_large.header),
+            "brain_large": nib.Nifti1Image(
+                brain * bias, brain_large.affine, brain_large.header
+            ),
+        }
 
     def run_warp_register(self, p1_affine, p2_affine, wj_affine, **options):
         """Non-linear registration by geodesic shooting, not deepmriprep's network.
@@ -269,16 +228,16 @@ class Preprocess:
         its region table beside it.
         """
         with gpu_exclusive(self.device):
-            align = INTERP_KWARGS["align_corners"]
             voxel_vol = np.prod(p1_large.affine[np.diag_indices(3)])
             p_large = [
-                nifti_to_tensor(p).to(self.device) for p in (p1_large, p2_large, p3_large)
+                nifti_to_tensor(p).to(self.device)
+                for p in (p1_large, p2_large, p3_large)
             ]
             inv_affine = torch.linalg.inv(
-                torch.from_numpy(affine.values).float().to(self.device)
+                torch.tensor(affine.values, dtype=torch.float32).to(self.device)
             )
             native_grid = F.affine_grid(
-                inv_affine[None, :3], [1, 3, *t1.shape[:3]], align_corners=align
+                inv_affine[None, :3], [1, 3, *t1.shape[:3]], align_corners=ALIGN_CORNERS
             )
             warp_yx = nib.as_closest_canonical(warp_yx)
             yx = nifti_to_tensor(warp_yx)[None].to(self.device)
@@ -315,7 +274,8 @@ class Preprocess:
                     volumes *= wj_affine[0] / 1000
                     volumes = np.vectorize(smart_round)(volumes)
                     volumes = pd.DataFrame(
-                        volumes, columns=["gmv_cm3", "wmv_cm3", "csfv_cm3", "region_cm3"]
+                        volumes,
+                        columns=["gmv_cm3", "wmv_cm3", "csfv_cm3", "region_cm3"],
                     )
                     out[f"{name}_volumes"] = pd.concat([rois, volumes], axis=1)
                 if name in atlas_list:
@@ -323,7 +283,7 @@ class Preprocess:
                         atlas_tensor[None, None],
                         native_grid,
                         mode="nearest",
-                        align_corners=align,
+                        align_corners=ALIGN_CORNERS,
                     )
                     out[name] = reoriented_nifti(
                         native[0, 0].cpu().numpy(), t1.affine, header

@@ -724,7 +724,7 @@ def run_t1prep(
         Skull-strip, register and segment with CAT-Surface's unified
         segmentation (SPM's model with six-class shooting templates) instead
         of the DeepMRIPrep and deepbet networks and the affine registration.
-        Needs cat-surf >= 1.2.7.
+        Needs cat-surf >= 1.2.9.
     fmriprep:
         Save fMRIPrep-compatible outputs (deformation fields, dseg, etc.),
         registered with the setting for fMRIPrep: every scheduled
@@ -1000,7 +1000,7 @@ def _build_parser() -> ArgumentParser:
     g3.add_argument("--unified-seg", action="store_true",
                     help="Skull-strip, register and segment with CAT-Surface's "
                          "unified segmentation instead of the DeepMRIPrep "
-                         "networks (needs cat-surf >= 1.2.7)")
+                         "networks (needs cat-surf >= 1.2.9)")
     g3.add_argument("--nn-backend", metavar="NAME", choices=backend_names(),
                     help="Framework that runs the networks: torch, tinygrad "
                          "(experimental) or onnx (CPU only); default: "

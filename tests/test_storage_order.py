@@ -1,9 +1,8 @@
 """Results do not depend on how a scan stores its axes; volumes use the
 grid the affine refers to.
 
-Up to 0.8.0 SANLM and the first bias fit ran on the stored voxel lattice
-(both anchor their blocks or their every-5th-voxel subsampling at index 0,
-the bias fit also median-filters with an even size).  The same scan stored
+Up to 0.8.0 SANLM ran on the stored voxel lattice (it anchors its blocks at
+index 0), and so did the first bias fit of that time.  The same scan stored
 LPI instead of PSR gave GM -0.73%, thickness -1.3% and ROI differences up to
 23%; only axis permutations were handled exactly.  And the factor that turns
 template volumes into native ones used the edge-to-edge box of the native
@@ -25,11 +24,9 @@ if str(_SRC) not in sys.path:
 
 import cat_surf  # noqa: E402
 
-from t1prep._intensity import correct_bias_field  # noqa: E402
 from t1prep.utils import (  # noqa: E402
     centre_extent_volume,
     from_ras_storage,
-    in_ras_storage,
     to_ras_storage,
 )
 
@@ -86,13 +83,6 @@ class TestStorageOrder(unittest.TestCase):
         # identical up to SANLM's own run-to-run noise (threaded float32 sums,
         # ~2e-7 on this phantom; cat-surf 1.1.4)
         np.testing.assert_allclose(_world(wrapped[0]), _world(wrapped[1]), atol=1e-6)
-
-    def test_the_first_bias_fit_in_ras_order(self):
-        ras, lpi = _two_storage_orders()
-        a = in_ras_storage(ras, correct_bias_field)
-        b = in_ras_storage(lpi, correct_bias_field)
-        self.assertTrue(np.array_equal(b.affine, lpi.affine))
-        np.testing.assert_array_equal(_world(a), _world(b))
 
 
 class TestCentreExtent(unittest.TestCase):

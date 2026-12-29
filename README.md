@@ -32,7 +32,7 @@ T1Prep is a pipeline that preprocesses T1-weighted MRI data and supports segment
 T1Prep partially integrates [DeepMriPrep](https://github.com/wwu-mmll/deepmriprep), which uses deep learning (DL) techniques to mimic CAT12's functionality for processing structural MRIs. For details, see:
 Lukas Fisch et al., "deepmriprep: Voxel-based Morphometry (VBM) Preprocessing via Deep Neural Networks," available on arXiv at https://doi.org/10.48550/arXiv.2408.10656.
 
-T1Prep runs DeepMriPrep's segmentation networks and the skull-stripping networks of [deepbet](https://github.com/wwu-mmll/deepbet), DeepMriPrep's brain extraction, and follows DeepMriPrep's sequence of processing steps. Since version 0.9.0 it does so with its own code (the networks are kept as safetensors files, converted from DeepMriPrep's), so neither package has to be installed.
+T1Prep runs DeepMriPrep's segmentation networks and the skull-stripping networks of [deepbet](https://github.com/wwu-mmll/deepbet), DeepMriPrep's brain extraction, and follows DeepMriPrep's sequence of processing steps. The networks are kept as safetensors files, converted from DeepMriPrep's, and the code around them is that of [CAT-Surface](https://github.com/ChristianGaser/CAT-Surface), so neither package has to be installed.
 
 An alternative approach (`--amap`) uses the DeepMriPrep segmentation to guide the bias field correction and the lesion detection, and as the initial estimate for the subsequent AMAP segmentation from CAT12.
 

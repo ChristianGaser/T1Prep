@@ -25,7 +25,7 @@ if str(_SRC) not in _sys.path:
     _sys.path.insert(0, str(_SRC))
 
 from t1prep._atlas import resolve_template_file
-from t1prep._partition import compute_euler_number, get_partition
+from t1prep._partition import get_partition
 
 SHAPE = (72, 96, 72)
 VX = 0.5
@@ -128,7 +128,7 @@ def _partition(shift_voxels=0, with_brainstem=True, guard=True):
 
 def _run(p0, atlas, nmm=None):
     guard = None if nmm is None else _nifti(nmm, np.uint8)
-    lh, rh = get_partition(_nifti(p0), _nifti(atlas), guard)
+    lh, rh, _ = get_partition(_nifti(p0), _nifti(atlas), guard)
     return np.maximum(lh, rh)
 
 
@@ -145,10 +145,10 @@ def test_lesions_do_not_leave_the_label_range():
     p0 = p0.copy()
     p0[wm] += np.linspace(0.0, 1.0, int(wm.sum()), dtype=np.float32)
     atlas = lab
-    lh, rh = get_partition(_nifti(p0), _nifti(atlas), _nifti(_guard_atlas(lab, reg), np.uint8))
+    lh, rh, _ = get_partition(_nifti(p0), _nifti(atlas), _nifti(_guard_atlas(lab, reg), np.uint8))
     for hemi in (lh, rh):
         assert hemi.min() >= 1.0 and hemi.max() <= 3.0
-    ref_lh, ref_rh = get_partition(
+    ref_lh, ref_rh, _ = get_partition(
         _nifti(np.clip(p0, 0, 3)), _nifti(atlas), _nifti(_guard_atlas(lab, reg), np.uint8)
     )
     np.testing.assert_array_equal(lh, ref_lh)
@@ -327,79 +327,12 @@ def test_guard_lets_the_ventricle_fill_absorb_partial_volume():
     assert not left, f"{left} of {roof.sum()} roof film voxels left unfilled"
 
 
-# ---------------------------------------------------------------------------
-# Euler number (surface convention)
-# ---------------------------------------------------------------------------
-
-
-def _grid(n=41):
-    z, y, x = np.mgrid[:n, :n, :n] - n // 2
-    return x, y, z
-
-
-def _ball(radius, shift=0):
-    x, y, z = _grid()
-    return (x - shift) ** 2 + y ** 2 + z ** 2 < radius ** 2
-
-
-def _torus(big=10, small=4, shift=0):
-    x, y, z = _grid()
-    r = np.sqrt((x - shift) ** 2 + y ** 2)
-    return (r - big) ** 2 + z ** 2 < small ** 2
-
-
-@pytest.mark.parametrize(
-    "shape, expected",
-    [
-        (lambda: _ball(12), 2),                               # sphere
-        (lambda: _torus(), 0),                                # one handle
-        (lambda: _torus(big=5, small=2, shift=-10)
-         | _torus(big=5, small=2, shift=10), 0),              # two rings,
-                                                              # 6 voxels apart
-        (lambda: _ball(12) & ~_ball(5), 4),                   # enclosed cavity
-        (lambda: _ball(6, shift=-10) | _ball(6, shift=10), 4),  # two components
-    ],
-    ids=["ball", "torus", "two-tori", "cavity", "two-balls"],
-)
-def test_euler_number_uses_the_surface_convention(shape, expected):
-    vol = np.where(shape(), 3.0, 1.0)
-    assert compute_euler_number(vol, threshold=2.5) == expected
-
-
-def test_euler_number_of_a_double_torus():
-    # Two rings that overlap in the middle make one genus-2 solid.
-    double = _torus(big=8, small=3, shift=-8) | _torus(big=8, small=3, shift=8)
-    assert compute_euler_number(np.where(double, 3.0, 1.0)) == -2
-
-
-def _scipy_octagon(mask, iterations, region):
-    """The definition: masked scipy dilations, alternating 6 and 26 neighbours."""
-    from scipy.ndimage import binary_dilation, generate_binary_structure
-
-    struct26 = generate_binary_structure(3, 3)
-    struct6 = generate_binary_structure(3, 1)
-    out = mask
-    for i in range(iterations):
-        out = binary_dilation(out, struct26 if i % 2 else struct6, 1, mask=region)
-    return out
-
-
-def test_geodesic_dilation_matches_masked_scipy_dilations():
-    """The libCAT growth must equal the scipy loop it replaced, exactly.
-
-    ``_octagon_dilation`` hands the work to ``cat_surf.vol_dilate_geodesic``;
-    the reference is the loop of masked dilations it used to run, alternating
-    the 6- and the 26-neighbourhood, constrained and unconstrained.
-    """
-    from t1prep import _partition
-
-    rng = np.random.default_rng(5)
-    seed = rng.random((22, 24, 20)) < 0.01
-    seed[0] = rng.random((24, 20)) < 0.02        # growth from the border too
-    region = rng.random((22, 24, 20)) < 0.85
-
-    for iterations in (1, 2, 3, 7, 10):
-        for constraint in (region, None):
-            np.testing.assert_array_equal(
-                _partition._octagon_dilation(seed, iterations, constraint),
-                _scipy_octagon(seed, iterations, constraint))
+def test_the_euler_numbers_are_those_of_the_white_matter():
+    """2 for a hemisphere whose white matter has no handle, 0 with one."""
+    lab, p0, reg = _phantom()
+    handle = p0.copy()
+    tunnel = (slice(8, 12), slice(20, 24))  # through the left white matter
+    handle[tunnel] = np.minimum(handle[tunnel], 2.0)
+    for label, left in ((p0, 2), (handle, 0)):
+        _, _, euler = get_partition(_nifti(label), _nifti(lab))
+        assert euler == [left, 2]

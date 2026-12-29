@@ -127,7 +127,7 @@ See [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) for details.
 | Scripts in `scripts/` (add/remove/rename) | `scripts/README.md`, `Agents.md` → Project Structure, `CLAUDE.md` |
 | Viewer features or options | `docs/viewers.md` |
 | The other GUI tools | `docs/tools.md` |
-| Networks, backends or model files (`src/t1prep/nn/`), image stages (`src/t1prep/stages/`) | `docs/usage.md` → Neural networks, `Agents.md` → Neural Networks; the torch backend must stay bit-identical to the archives (`tests/test_nn.py`), the stages to deepbet's/deepmriprep's code (`tests/test_stages.py`) |
+| Networks, backends or model files (`src/t1prep/nn/`), image stages (`src/t1prep/stages/`) | `docs/usage.md` → Neural networks, `Agents.md` → Neural Networks; the torch backend must stay bit-identical to the archives (`tests/test_nn.py`). The code around the networks is libCAT's (`cat_surf.vol_brainnet_*`): change it in CAT-Surface |
 | Installation process | `docs/installation.md`, `README.md`, `README_pypi.md`, `scripts/install.sh` (bash bootstrapper is secondary to `pip install T1Prep`) |
 | Docker configuration | `docs/installation.md`, `Dockerfile` |
 | Supported Python range | `pyproject.toml` classifiers, `.github/workflows/tests.yml` matrix, `scripts/T1Prep_utils.sh`, `scripts/install.sh`, README badges, `docs/installation.md`, `Agents.md`; new Pythons also need cat-surf wheels (CAT-Surface `cat_surface_cython/pyproject.toml`) |
@@ -188,15 +188,16 @@ In a checkout of CAT-Templates beside this one, which T1Prep then uses instead o
 
 - Docstrings for all public functions and classes
 - Format with `black`, lint with `flake8`/`ruff`, check shell scripts with `shellcheck`
+- What libCAT has, T1Prep calls: look in `cat_surf` (`vol_*`) before writing a volume
+  operation in Python. Python stays where its method can do more, such as
+  `realign_longitudinal.py`
 - For compute-heavy voxel-wise operations consider PyTorch or libCAT (`cat_surf`; numba was
   evaluated and rejected); optimize only after measuring
 - Morphology on the working grid: `utils.box_dilate/box_erode/box_close/box_open` instead
   of `binary_dilation/erosion/closing/opening` with `generate_binary_structure(3, 3)`
   (libCAT `cat_surf.vol_box_morph`, cat-surf >= 1.0.32: ~25x, identical result).
-  Region-constrained growth belongs in `cat_surf.vol_dilate_geodesic` (libCAT, 20x,
-  via `_partition._octagon_dilation`)
-- B-spline resampling: `utils.bspline_grid_sample` instead of `spline_resize.grid_sample`
-  (libCAT `cat_surf.vol_bspline_sample` for a CPU float32 volume: 13-18x, more accurate)
+  Region-constrained growth belongs in `cat_surf.vol_dilate_geodesic` (libCAT, 20x)
+- B-spline resampling: `utils.bspline_grid_sample` (libCAT `cat_surf.vol_bspline_sample`)
 - MPS work inside `_device.gpu_exclusive(device)`, results back on the CPU before it ends:
   MPS gives silently wrong results while another process uses the GPU (two T1Prep runs
   at once were enough); the lock lets one T1Prep process at a time on it

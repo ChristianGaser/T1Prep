@@ -13,13 +13,12 @@ from scipy.ndimage import (
 from scipy.ndimage import label as label_image
 
 from ._atlas import get_atlas, resolve_template_file
-from ._segment_utils import normalize_to_sum1
 from .utils import box_close, box_dilate, box_erode
 
-#: Calibration of the WMH probability (default path, without AMAP):
+#: Calibration of the WMH probability:
 #: ``logit p = a + b * hp + c * log(prior + WMH_PRIOR_EPS)``.  ``hp`` is the
 #: lesion signal of :func:`lesion_signal` -- three times the intensity deficit
-#: of the LAS-normalised image, so 1 is a fully GM-dark voxel -- minus its
+#: of the globally normalised image, so 1 is a fully GM-dark voxel -- minus its
 #: local level in deep WM (:func:`_highpass`); ``prior`` is the WMH atlas.
 #:
 #: Fitted (logistic regression on the WMH fraction as soft target) on 14
@@ -27,13 +26,13 @@ from .utils import box_close, box_dilate, box_erode
 #: none/grade 2/grade 4 -- with ``evaluation/tools/eval_phantom.py wmh`` as the
 #: measure (``evaluation/tools/fit_wmh_calibration.py`` reproduces it).
 #: Leaving out one WMH grade or one noise level moved the signal slope by less
-#: than 10%, but the prior weight between 0.7 and 1.45.  One anatomy is thin
+#: than 10%, but the prior weight between 0.5 and 1.5.  One anatomy is thin
 #: ground: refit when simulations of others are available.
 #:
 #: Before 0.7.6 ``p4`` was the signal itself -- about 0.15 inside the lesions
 #: of the simulated brains -- so ``p4 > 0.5`` found nothing, and the lesion
 #: mask behind it flagged ~19 ml of white matter in every lesion-free brain.
-WMH_CALIBRATION = (-3.905, 23.749, 0.959)
+WMH_CALIBRATION = (-4.055, 24.119, 0.863)
 WMH_PRIOR_EPS = 0.01
 
 #: Width of the local level (Gaussian sigma, mm) and the largest signal that
@@ -45,10 +44,11 @@ WMH_HP_SIGMA_MM = 5.0
 WMH_HP_REF_MAX = 0.2
 
 #: A lesion is a 26-connected component of ``p > WMH_THRESHOLD`` of at least
-#: ``WMH_MIN_LESION_MM3``.  On the simulations this found 60% of the lesions
-#: with a voxel precision of 0.79 and 1.8 ml of false volume per lesion-free
-#: brain (0.7.5: 74%, 0.45 and 19 ml), and the kept volume matched the true
-#: WMH volume on average.  A single threshold, not hysteresis: growing
+#: ``WMH_MIN_LESION_MM3``.  On the simulations this finds 61% of the lesions
+#: with a voxel precision of 0.82 and 1.4 ml of false volume per lesion-free
+#: brain (up to 0.9.10, in the locally scaled image: 60%, 0.79 and 1.8 ml;
+#: 0.7.5: 74%, 0.45 and 19 ml), and the kept volume matches the true WMH
+#: volume on average.  A single threshold, not hysteresis: growing
 #: components from a low level merged up to 22 lesions into one.
 WMH_THRESHOLD = 0.1
 WMH_MIN_LESION_MM3 = 30.0
@@ -85,7 +85,10 @@ def _median_in_band(volume, band):
     :func:`t1prep.qa._median3` the input dtype is preserved, so the result is
     bit-identical to the full filter rather than its float32 rounding.
     """
-    out = np.array(volume, copy=True)
+    # C order: the flat indices below count that way, and ``ravel`` of any
+    # other layout is a copy, which would lose the filtered values.
+    volume = np.ascontiguousarray(volume)
+    out = volume.copy()
     inner = np.array(band, dtype=bool)
     inner[[0, -1], :, :] = False
     inner[:, [0, -1], :] = False
@@ -93,7 +96,7 @@ def _median_in_band(volume, band):
     index = np.flatnonzero(inner)
     if index.size == 0:
         return out
-    flat = np.asarray(volume).ravel()
+    flat = volume.ravel()
     stride = np.array(
         [volume.shape[1] * volume.shape[2], volume.shape[2], 1], dtype=np.int64
     )
@@ -192,125 +195,49 @@ def select_lesions(prob, vx_vol, threshold=None, min_lesion_mm3=None):
 def lesion_signal(
     t1: nib.Nifti1Image,
     affine,
-    brain_large: nib.Nifti1Image,
+    brain_global: nib.Nifti1Image,
     p0_large: nib.Nifti1Image,
-    p0_large_orig: nib.Nifti1Image,
-    p1_large: nib.Nifti1Image,
-    p2_large: nib.Nifti1Image,
-    p3_large: nib.Nifti1Image,
-    use_amap: bool,
     device: torch.device,
     full_discrepancy: bool = False,
 ) -> dict:
     """The per-voxel evidence for WMHs, before any lesion is decided on.
 
-    Returns
-    -------
-    dict
-        ``signal`` -- the lesion signal: without AMAP the (median-filtered)
-        excess of the label-implied over the observed intensity inside WM,
-        ``p3 + 2 p1 + 3 p2 - 3 m``, i.e. three times the intensity deficit of
-        the LAS-normalised image (WM = 1, GM = 2/3); with AMAP, AMAP's excess
-        GM probability.  ``diff`` -- the same excess everywhere and signed
-        (the discrepancy map).  ``prior`` -- the WMH atlas, scaled to a
-        maximum of 1.  ``candidates`` -- deep WM away from GM, where lesions
-        are looked for.  ``csf`` and, with AMAP, the reference and
-        uncorrected tissue maps (``amap``) that the correction needs.
+    Args:
+        t1: The scan, which places the atlas with *affine*.
+        affine: Affine registration of the working grid.
+        brain_global: The bias-corrected brain on one scale for the whole
+            image (``apply_LAS(strength=0)``: WM = 1, GM = 2/3).  Not the
+            image LAS has normalised locally: its white matter level follows
+            a lesion and takes 40% of its contrast.
+        p0_large: Label map of the networks or the unified segmentation,
+            which call lesions white matter; before AMAP.
+        device: Where the atlas is placed.
+        full_discrepancy: See :func:`handle_lesions`.
+
+    Returns:
+        ``diff`` -- what the label says minus what the image shows, times
+        three (``p0 - 3 m``), so that lesions in white matter are positive;
+        ``prior`` -- the WMH atlas, scaled to a maximum of 1; ``candidates``
+        -- deep WM away from GM, where lesions are looked for.
     """
-    p0_value = p0_large_orig.get_fdata().copy()
-    wm = p0_value >= 2.5
-    # Fill WM holes to close potential WMH lesions
-    wm = box_close(wm, 3)
-    # Get a conservative WM mask
-    wm = box_erode(wm, 2)
-    gm = (p0_value >= 1.5) & (p0_value < 2.5)
-    csf = (p0_value < 1.5) & (p0_value > 0)
-
-    if use_amap:
-        p0_large_diff_value = (
-            p3_large.get_fdata().copy()
-            + 2 * p1_large.get_fdata().copy()
-            + 3 * p2_large.get_fdata().copy()
-            - p0_large_orig.get_fdata().copy()
-        )
-
-        # Keep the untouched AMAP maps.  Nifti1Image objects are rebound
-        # rather than mutated below, but bind them explicitly so an in-place
-        # edit later cannot silently corrupt the reference.
-        p1_large_uncorr = nib.Nifti1Image(
-            p1_large.get_fdata().copy(), p1_large.affine, p1_large.header
-        )
-        p2_large_uncorr = nib.Nifti1Image(
-            p2_large.get_fdata().copy(), p2_large.affine, p2_large.header
-        )
-        p3_large_uncorr = nib.Nifti1Image(
-            p3_large.get_fdata().copy(), p3_large.affine, p3_large.header
-        )
-
-        # Reference GM map built from the deepmriprep label.  Inside the
-        # conservative WM mask (and in CSF) it is exactly zero, which is what
-        # makes `wmh_value` below equal AMAP's GM probability in deep WM --
-        # the lesion signal.  Outside those masks it is only a ramp above the
-        # CSF/GM threshold, not a probability, so it must not be used for
-        # anything that is not restricted to `deep_wm`.
-        p0_value = p0_large_orig.get_fdata().copy()
-        p0_value[csf | wm] = 1.5
-        p0_value -= 1.5
-        p1_large = nib.Nifti1Image(p0_value, p0_large.affine, p0_large.header)
-
-        # Reference CSF map, on the probability scale: the label value 1 is
-        # pure CSF, 2 is pure GM, so the CSF fraction is 2 - p0 clipped to
-        # [0, 1].  Using the raw label value here would make the reference
-        # *rise* across the CSF/GM partial-volume band while the true CSF
-        # fraction falls, which turned the comparison below into a systematic
-        # brain-wide offset instead of a discrepancy.
-        p0_value = np.clip(2.0 - p0_large_orig.get_fdata(), 0.0, 1.0)
-        p0_value[~csf] = 0
-        p3_large = nib.Nifti1Image(p0_value, p0_large.affine, p0_large.header)
-        wmh_value = p1_large_uncorr.get_fdata().copy() - p1_large.get_fdata().copy()
-    else:
-        # brain_large is for the deepmriprep method the LAS corrected orignal
-        # image which can be used here as proxi for p0_large_orig from AMAP
-        p0_large_diff_value = (
-            p3_large.get_fdata().copy()
-            + 2 * p1_large.get_fdata().copy()
-            + 3 * p2_large.get_fdata().copy()
-            - 3 * brain_large.get_fdata().copy()
-        )
-
-        # WMH are where p0_large_diff_value shows a positive difference in WM
-        wmh_value = np.zeros_like(p0_value)
-        wmh_mask = wm & (p0_large_diff_value > 0)
-        wmh_value[wmh_mask] = p0_large_diff_value[wmh_mask]
-
-    deep_wm = box_erode(wm, 2)
-    gm_border = box_dilate(gm, 2)
-    candidates = deep_wm & ~gm_border
+    label = np.clip(np.asanyarray(p0_large.dataobj, dtype=np.float32), 0, 3)
+    # Fill WM holes to close potential WMH lesions, then be conservative
+    wm = box_erode(box_close(label >= 2.5, 3), 2)
+    gm = (label >= 1.5) & (label < 2.5)
+    candidates = box_erode(wm, 2) & ~box_dilate(gm, 2)
 
     # Median filter to remove noise.  Everything downstream reads the signal
     # inside ``candidates`` only (1.3% of the volume on a 0.5 mm grid), and a
     # 3^3 median needs one voxel of context, so filtering that band gives
-    # identical values there for a fraction of the cost (3.4 s -> 0.2 s per
-    # map).  The discrepancy map is filtered whole only when it is written,
-    # which is under ``--debug``.
-    band = box_dilate(candidates, 1)
+    # identical values there for a fraction of the cost (3.4 s -> 0.2 s).
+    diff = label - 3 * np.asanyarray(brain_global.dataobj, dtype=np.float32)
     if full_discrepancy:
-        p0_large_diff_value = median_filter(p0_large_diff_value, size=3)
+        diff = median_filter(diff, size=3)
     else:
-        p0_large_diff_value = _median_in_band(p0_large_diff_value, band)
-    p0_large_diff_value = np.clip(p0_large_diff_value, -1, 1)
-    p0_large_diff = nib.Nifti1Image(
-        p0_large_diff_value, p0_large.affine, p0_large.header
-    )
-    if use_amap:
-        # AMAP's excess GM probability is read inside the candidates as well.
-        wmh_value = np.clip(_median_in_band(wmh_value, band), -1, 1)
-    else:
-        # The rectified signal is unused on this path -- the probability is
-        # read from the discrepancy above -- so it is not filtered at all.
-        wmh_value = None
+        diff = _median_in_band(diff, box_dilate(candidates, 1))
+    diff = np.clip(diff, -1, 1)
 
-    atlas = get_atlas(
+    prior = get_atlas(
         t1,
         affine,
         p0_large.header,
@@ -319,144 +246,67 @@ def lesion_signal(
         None,
         device,
         is_label_atlas=False,
-    )
-    wmh_tpm = atlas.get_fdata().copy()
-    wmh_tpm /= np.max(wmh_tpm)
-
-    out = {
-        "signal": wmh_value,   # None without AMAP: nothing reads it there
-        "diff": p0_large_diff,
-        "prior": wmh_tpm,
+    ).get_fdata()
+    return {
+        "diff": nib.Nifti1Image(diff, p0_large.affine, p0_large.header),
+        "prior": prior / np.max(prior),
         "candidates": candidates,
-        "csf": csf,
     }
-    if use_amap:
-        out["amap"] = {
-            "p1": p1_large_uncorr,
-            "p2": p2_large_uncorr,
-            "p3": p3_large_uncorr,
-            "p3_reference": p3_large,
-        }
-    return out
-
-
-def _select_legacy(signal, prior, candidates, vx_vol):
-    """Lesion mask of T1Prep <= 0.7.5: prior-weighted signal above 0.025.
-
-    Drop small clusters.  Use the same 26-connectivity as the morphology in
-    :func:`lesion_signal`, otherwise a diagonally connected lesion is split
-    into pieces that can each fall below the threshold.  The size limit is a
-    volume, not a voxel count, so it keeps its meaning if the working grid
-    ever changes.
-    """
-    ind_wmh = ((signal * prior) > 0.025) & candidates
-    min_lesion_mm3 = 62.5
-    min_lesion_size = max(1, int(round(min_lesion_mm3 / max(vx_vol, 1e-6))))
-    label_map, _ = label_image(ind_wmh, structure=generate_binary_structure(3, 3))
-    sizes = np.bincount(label_map.ravel())
-    remove = np.isin(label_map, np.where(sizes < min_lesion_size)[0])
-    ind_wmh[remove] = 0
-    return ind_wmh
 
 
 def handle_lesions(
     t1: nib.Nifti1Image,
     affine,
-    brain_large: nib.Nifti1Image,
+    brain_global: nib.Nifti1Image,
     p0_large: nib.Nifti1Image,
-    p0_large_orig: nib.Nifti1Image,
-    p1_large: nib.Nifti1Image,
-    p2_large: nib.Nifti1Image,
-    p3_large: nib.Nifti1Image,
-    use_amap: bool,
     device: torch.device,
     full_discrepancy: bool = False,
-) -> tuple[
-    nib.Nifti1Image,
-    nib.Nifti1Image,
-    nib.Nifti1Image,
-    nib.Nifti1Image,
-    np.ndarray,
-    np.ndarray,
-]:
-    """Detect lesions and correct tissue probability maps.
+) -> tuple[nib.Nifti1Image, np.ndarray, np.ndarray]:
+    """Detect white matter hyperintensities.
 
-    Returns
-    -------
-    tuple
-        ``(p1_large, p2_large, p3_large, discrepancy, wmh_value, ind_wmh)``:
-        the (with AMAP: corrected) GM, WM and CSF maps, the label discrepancy
-        map, the lesion map, and the boolean lesion mask.
+    The arguments are those of :func:`lesion_signal`.  ``full_discrepancy``
+    filters the discrepancy map over the whole volume rather than only where it
+    is read; pass it when the map is written out (``--debug``).
 
-    ``full_discrepancy`` filters the discrepancy map over the whole volume
-    rather than only where it is read; pass it when the map is written out
-    (``--debug``).
+    Returns:
+        ``(discrepancy, wmh_value, ind_wmh)``: the discrepancy between label
+        and image, the probability of a lesion inside the lesions found (0
+        elsewhere), and their boolean mask.
     """
-    ev = lesion_signal(
-        t1, affine, brain_large, p0_large, p0_large_orig,
-        p1_large, p2_large, p3_large, use_amap, device,
-        full_discrepancy=full_discrepancy,
+    evidence = lesion_signal(
+        t1, affine, brain_global, p0_large, device, full_discrepancy=full_discrepancy
     )
-    zooms = p0_large_orig.header.get_zooms()[:3]
-    vx_vol = float(np.prod(zooms))
-    csf = ev["csf"]
-    p0_large_diff = ev["diff"]
-    if use_amap:
-        # AMAP's signal is its own excess GM probability, which the tissue
-        # correction below moves back to WM; it keeps the 0.7.5 rule.
-        wmh_value = ev["signal"]
-        ind_wmh = _select_legacy(wmh_value, ev["prior"], ev["candidates"], vx_vol)
-        wmh_value[~ind_wmh] = 0
-    else:
-        # The local level is taken over all candidates, as in the calibration
-        # fit; only the probability leaves the deep grey nuclei out.
-        hp = _highpass(
-            np.asarray(p0_large_diff.dataobj), ev["candidates"], zooms,
-            ref_max=WMH_HP_REF_MAX,
-        )
-        candidates = ev["candidates"] & ~_deep_gm(t1, affine, p0_large, device)
-        prob = lesion_probability(hp, ev["prior"], candidates)
-        wmh_value, ind_wmh = select_lesions(prob, vx_vol)
+    zooms = p0_large.header.get_zooms()[:3]
+    # The local level is taken over all candidates, as in the calibration
+    # fit; only the probability leaves the deep grey nuclei out.
+    hp = _highpass(
+        np.asarray(evidence["diff"].dataobj),
+        evidence["candidates"],
+        zooms,
+        ref_max=WMH_HP_REF_MAX,
+    )
+    candidates = evidence["candidates"] & ~_deep_gm(t1, affine, p0_large, device)
+    prob = lesion_probability(hp, evidence["prior"], candidates)
+    wmh_value, ind_wmh = select_lesions(prob, float(np.prod(zooms)))
+    return evidence["diff"], wmh_value, ind_wmh
 
-    if use_amap:
-        p1_large_uncorr = ev["amap"]["p1"]
-        p2_large_uncorr = ev["amap"]["p2"]
-        p3_large_uncorr = ev["amap"]["p3"]
-        p3_large = ev["amap"]["p3_reference"]
-        csf_discrep_large = (
-            p3_large_uncorr.get_fdata().copy() - p3_large.get_fdata().copy()
-        )
-        csf_discrep_large = median_filter(csf_discrep_large, size=3)
 
-        # Act only where AMAP and the reference disagree by a meaningful
-        # amount, and only inside the CSF band the reference is defined on.
-        # Without a threshold this fired on every voxel with even a rounding
-        # difference, and the correction is applied brain-wide -- unlike the
-        # WMH one, which is confined by deep_wm/gm_border and a size filter.
-        min_csf_discrep = 0.05
-        ind_csf_discrep = (csf_discrep_large < -min_csf_discrep) & csf
+def lesions_to_wm(p1_large, p2_large, ind_wmh):
+    """Give the grey matter AMAP finds in lesions back to white matter.
 
-        # Direction: AMAP found less CSF (more GM) than deepmriprep here.
-        # deepmriprep is the map that tends to miss lesions and underestimate
-        # GM, so AMAP's finding is kept and reinforced rather than pulled back
-        # towards the reference.  Flip the two signs below to instead correct
-        # AMAP towards deepmriprep.
-        tmp_p1 = p1_large_uncorr.get_fdata().copy()
-        tmp_p1[ind_wmh] -= wmh_value[ind_wmh]
-        tmp_p1[ind_csf_discrep] -= csf_discrep_large[ind_csf_discrep]
+    AMAP knows intensities, and a lesion is as dark as grey matter.
 
-        tmp_p2 = p2_large_uncorr.get_fdata().copy()
-        tmp_p2[ind_wmh] += wmh_value[ind_wmh]
+    Args:
+        p1_large, p2_large: Maps of GM and WM as NIfTI images.
+        ind_wmh: Mask of the lesions.
 
-        tmp_p3 = p3_large_uncorr.get_fdata().copy()
-        tmp_p3[ind_csf_discrep] += csf_discrep_large[ind_csf_discrep]
-
-        # We have to normalize all tissue values to overall sum of one
-        tmp_p1, tmp_p2, tmp_p3 = normalize_to_sum1(tmp_p1, tmp_p2, tmp_p3)
-
-        # Convert back to nifti
-        p1_large = nib.Nifti1Image(tmp_p1, p0_large.affine, p0_large.header)
-        p2_large = nib.Nifti1Image(tmp_p2, p0_large.affine, p0_large.header)
-        p3_large = nib.Nifti1Image(tmp_p3, p0_large.affine, p0_large.header)
-
-    return p1_large, p2_large, p3_large, p0_large_diff, wmh_value, ind_wmh
+    Returns:
+        The two maps, as new images.
+    """
+    gm, wm = (np.array(image.dataobj, dtype=np.float32) for image in (p1_large, p2_large))
+    wm[ind_wmh] += gm[ind_wmh]
+    gm[ind_wmh] = 0
+    return tuple(
+        nib.Nifti1Image(tissue, image.affine, image.header)
+        for tissue, image in ((gm, p1_large), (wm, p2_large))
+    )

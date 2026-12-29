@@ -7,8 +7,6 @@ import numpy as np
 import torch
 
 # Import deep learning and image processing utilities
-from torchreg.utils import INTERP_KWARGS
-from spline_resize import grid_sample as spline_grid_sample
 from scipy.ndimage import label
 from cat_surf import vol_box_morph, vol_bspline_sample
 from pathlib import Path
@@ -25,6 +23,11 @@ from ._names import (  # noqa: F401
     name_file,
     output_bname,
 )
+
+
+#: T1Prep's grids put -1 and +1 on the centres of the corner voxels, in every
+#: ``grid_sample``, ``affine_grid`` and ``interpolate``.
+ALIGN_CORNERS = True
 
 
 def nifti_to_tensor(nifti: nib.Nifti1Image) -> torch.Tensor:
@@ -457,28 +460,10 @@ def from_ras_storage(data, affine):
     return np.ascontiguousarray(nib.apply_orientation(data, transform))
 
 
-def in_ras_storage(img, func):
-    """Run ``func(image) -> image`` on *img* stored in RAS order.
-
-    The result is stored back in *img*'s order and gets *img*'s affine and
-    header; for an image stored in RAS order already this is just ``func``.
-    """
-    ornt = nib.io_orientation(img.affine)
-    transform = nib.orientations.ornt_transform(ornt, _RAS_ORNT)
-    ras_affine = img.affine @ nib.orientations.inv_ornt_aff(transform, img.shape[:3])
-    ras_img = nib.Nifti1Image(
-        to_ras_storage(np.asanyarray(img.dataobj), img.affine), ras_affine, img.header
-    )
-    result = func(ras_img)
-    return nib.Nifti1Image(
-        from_ras_storage(np.asanyarray(result.dataobj), img.affine), img.affine, img.header
-    )
-
-
 def centre_extent_volume(img) -> float:
     """Volume (mm^3) of the box between the centres of the corner voxels.
 
-    torchreg maps normalised coordinates with ``align_corners=True``, where
+    T1Prep's affine maps normalised coordinates with ``align_corners=True``, where
     -1 and +1 are those centres; the Jacobian of an affine in mm is therefore
     det(A) times the ratio of these boxes of the two grids.  The voxel sizes
     come from the affine's columns, so they belong to the data axes whatever
@@ -662,44 +647,27 @@ def _content_bounds(mask, border):
     return tuple(bounds)
 
 
-def bspline_grid_sample(im, grid, align_corners=False, prefilter=True, mask_value=None):
-    """``spline_resize.grid_sample``, computed in libCAT for a volume on the CPU.
+def bspline_grid_sample(im, grid, mask_value=None):
+    """Quadratic B-spline interpolation of a volume, in libCAT.
 
-    Same arguments and result as the ``spline_resize`` call: ``im`` is
-    (N, C, D, H, W), ``grid`` (N, Do, Ho, Wo, 3) in the convention of
-    ``torch.nn.functional.grid_sample``, and the result (N, C, Do, Ho, Wo).  A
-    single float32 volume on the CPU with ``align_corners=True`` -- every call
-    in T1Prep -- goes to ``cat_surf.vol_bspline_sample``: 13-18x faster than
-    the 27-tap torch gather on the working grid, and more accurate, because it
-    keeps positions and sums in double precision where torch rounds them to
-    float32 (an error of up to 2e-5 of the range at 0.5 mm).  Anything else --
-    an accelerator, a batch, several channels, another dtype, or
-    ``align_corners=False``, which spline_resize computes against the wrong
-    axis sizes -- stays with ``spline_resize``.
+    Args:
+        im: float32 tensor on the CPU, (1, 1, D, H, W).
+        grid: Positions as ``torch.nn.functional.grid_sample`` takes them with
+            :data:`ALIGN_CORNERS`, (1, Do, Ho, Wo, 3).
+        mask_value: Voxels of *im* with this value keep it as their spline
+            coefficient, so that background stays background.
+
+    Returns:
+        float32 tensor, (1, 1, Do, Ho, Wo).
     """
-    import torch
-
-    if (
-        align_corners
-        and im.ndim == 5
-        and grid.ndim == 5
-        and im.shape[0] == im.shape[1] == grid.shape[0] == 1
-        and im.device.type == "cpu"
-        and grid.device.type == "cpu"
-        and im.dtype == torch.float32
-        and grid.dtype == torch.float32
-    ):
-        out = vol_bspline_sample(
-            im[0, 0].detach().numpy(),
-            grid[0].detach().numpy(),
-            align_corners=True,
-            prefilter=prefilter,
-            mask_value=mask_value,
-        )
-        return torch.from_numpy(out)[None, None]
-    return spline_grid_sample(
-        im, grid, align_corners=align_corners, prefilter=prefilter, mask_value=mask_value
+    out = vol_bspline_sample(
+        im[0, 0].numpy(),
+        grid[0].numpy(),
+        align_corners=ALIGN_CORNERS,
+        prefilter=True,
+        mask_value=mask_value,
     )
+    return torch.from_numpy(out)[None, None]
 
 
 def resample_and_save_nifti(
@@ -752,13 +720,10 @@ def resample_and_save_nifti(
                                  uint8 header are scaled (1 came back as
                                  1.00000006).  Defaults to None (as sampled).
     """
-    import torch
     import torch.nn.functional as F
 
     if clip is not None and not (isinstance(clip, (list, tuple)) and len(clip) == 2):
         raise ValueError("limit must be a 2-element list or tuple")
-
-    align_corners = INTERP_KWARGS["align_corners"]
 
     # Step 1: Convert NIfTI to tensor and add batch/channel dimensions
     source = nifti_to_tensor(nifti_obj)[None, None]
@@ -780,13 +745,11 @@ def resample_and_save_nifti(
     def sample_linear(sample_grid):
         mode = "nearest" if nearest else "bilinear"
         return F.grid_sample(
-            source, sample_grid, mode=mode, align_corners=align_corners
+            source, sample_grid, mode=mode, align_corners=ALIGN_CORNERS
         )[0, 0]
 
     def sample_spline(sample_grid):
-        return bspline_grid_sample(
-            source, sample_grid, align_corners=align_corners, prefilter=True
-        )[0, 0]
+        return bspline_grid_sample(source, sample_grid)[0, 0]
 
     # Step 2: Resample using grid
     if not bspline:

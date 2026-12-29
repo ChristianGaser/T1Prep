@@ -45,10 +45,9 @@ import numpy as np
 import pandas as pd
 
 # Import deep learning and image processing utilities
-from torchreg.utils import INTERP_KWARGS
 from pathlib import Path
 from .report import write_t1prep_report
-from .utils import box_close
+from .utils import ALIGN_CORNERS, box_close
 from .qa import estimate_qa
 from .transforms import (
     save_affine_itk_txt,
@@ -63,7 +62,6 @@ from .utils import (
     nifti_to_tensor,
     reoriented_nifti,
     smart_round,
-    remove_file,
     resample_and_save_nifti,
     get_resampled_header,
     lattice_transform,
@@ -71,19 +69,14 @@ from .utils import (
     centre_extent_volume,
     from_ras_storage,
     get_filenames,
-    in_ras_storage,
     get_volume_native_space,
     progress_bar,
     to_ras_storage,
 )
 from ._atlas import get_atlas, resolve_template_file
-from ._intensity import (
-    apply_LAS,
-    correct_bias_field,
-    correct_label_map,
-)
-from ._lesions import handle_lesions
-from ._partition import compute_euler_number, get_partition
+from ._intensity import apply_LAS
+from ._lesions import handle_lesions, lesions_to_wm
+from ._partition import get_partition
 from ._segment_utils import normalize_to_sum1
 from .vessels import (
     apply_blood_vessel_correction,
@@ -97,7 +90,7 @@ from .stages import Preprocess
 from . import unified_seg
 from ._telemetry import init_crash_reporting
 from ._shoot import SHOOT_SETTINGS_FMRIPREP
-from .nogm import run_segment_nogm_conventional
+from .nogm import one_hot_gm_wm_csf, tissue_maps
 from .dura import remove_dura
 from ._device import interpolate, resolve_device
 
@@ -439,145 +432,43 @@ def unified_segmentation(
 
 def affine_register(
     prep: Preprocess,
+    head: nib.Nifti1Image,
     brain: nib.Nifti1Image,
     mask: nib.Nifti1Image,
     verbose: bool,
     count: int,
     end_count: int,
 ):
-    """Perform affine registration of the brain."""
+    """Affine registration of the head, and the brain on the working grid."""
 
     if verbose:
         count = shell_progress(count, end_count, 
             "Affine registration          ")
-    output = prep.run_affine_register(brain, mask)
-    return (
-        output["affine"],
-        output["brain_large"],
-        output["mask_large"],
-        output["affine_loss"],
-        count,
+    output = prep.run_affine_register(head, brain, mask)
+    return output["affine"], output["brain_large"], output["mask_large"], count
+
+
+def run_amap_segmentation(brain_large: nib.Nifti1Image, p0_large: nib.Nifti1Image, verbose: bool):
+    """Refine the label map with AMAP.
+
+    Args:
+        brain_large: The brain on the working grid after LAS.
+        p0_large: Its label map.
+        verbose: Print the iterations.
+
+    Returns:
+        ``(p1_large, p2_large, p3_large)``, the GM, WM and CSF maps.
+    """
+    label, _ = cat_surf.vol_segment_amap(
+        np.asanyarray(brain_large.dataobj, dtype=np.float32),
+        np.asanyarray(p0_large.dataobj, dtype=np.float32),
+        brain_large.header.get_zooms()[:3],
+        verbose=verbose,
     )
-
-
-def run_amap_segmentation(
-    p0_large: nib.Nifti1Image,
-    brain_large: nib.Nifti1Image,
-    mri_dir: str,
-    out_name: str,
-    ext: str,
-    verbose: bool,
-    debug: bool,
-    vessel: float = 0.0,
-    protect: np.ndarray = None,
-    bv_prior: np.ndarray = None,
-    device: str = "cpu",
-):
-    """Execute the AMAP segmentation pipeline."""
-
-    if verbose:
-        print("Running AMAP segmentation")
-
-    p0_large, brain_large = correct_label_map(brain_large, p0_large)
-    brain_large = apply_LAS(brain_large, p0_large, verbose=bool(verbose and debug))
-
-    # Blood vessel correction runs between LAS and AMAP, as in CAT12
-    # (cat_main.m l. 399-444), so AMAP is fitted on an image where vessels no
-    # longer sit at WM intensity.  Correcting the labels afterwards cannot
-    # recover the tissue peaks AMAP has already been biased by.
-    if vessel > 0:
-        brain_large, p0_large = apply_blood_vessel_correction(
-            brain_large,
-            p0_large,
-            strength=vessel,
-            protect=protect,
-            bv_prior=bv_prior,
-            device=device,
-            verbose=bool(verbose and debug),
-            mri_dir=mri_dir,
-            out_name=out_name,
-            ext=ext,
-        )
-
-    nib.save(brain_large, f"{mri_dir}/{out_name}_brain_large.{ext}")
-    nib.save(p0_large, f"{mri_dir}/{out_name}_seg_large.{ext}")
-
-    vol = brain_large.get_fdata().astype(np.float32)
-    lab = np.round(p0_large.get_fdata()).astype(np.uint8)
-    vx = brain_large.header.get_zooms()[:3]
-    _prob, lab_pve, mean = cat_surf.vol_amap(
-        vol,
-        lab,
-        voxelsize=vx,
-        weight_mrf=0.0,
-        # Amap() normalises this itself (`sub = ROUND(sub / mean_voxelsize)`,
-        # CAT_Amap.c), so `sub` is a distance in mm and must not be divided by
-        # the voxel size here as well -- that made the sampling grid twice as
-        # coarse as intended at 0.5 mm.
-        sub=64,
-        use_multistep=True,
-        pve=True,
-        verbose=bool(verbose and debug),
+    return tuple(
+        nib.Nifti1Image(tissue, p0_large.affine, p0_large.header)
+        for tissue in one_hot_gm_wm_csf(label)
     )
-
-    # vol_amap binds Amap() directly and therefore returns the raw 5-class PVE
-    # result.  The 5 -> 3 conversion that CAT_VolAmap and CAT12's cat_amap both
-    # apply afterwards is Pve5(), which is not part of Amap(), so it is done
-    # here.  Class codes (CAT_Amap.h): 1=CSF, 2=CSF/GM, 3=GM, 4=GM/WM, 5=WM.
-    # Pure classes go to their own map; a mixture voxel is split by its
-    # intensity between the two tissues it lies between, using the pure-class
-    # means Amap estimated.  Note this follows Pve5 in deciding on the hard
-    # label rather than mixing the class posteriors.
-    #
-    # `mean` follows the same 5-class order, so the pure-class means are at
-    # indices 0, 2 and 4 -- which is how Pve5 itself reads them
-    # (mean[CSFLABEL - 1], mean[GMLABEL - 1], mean[WMLABEL - 1]).  Taking
-    # 0, 1, 2 instead picks up the CSF/GM mixture mean as GM and the GM mean
-    # as WM, which collapses the GM/WM band below to pure WM.
-    m_csf, m_gm, m_wm = (float(mean[0]), float(mean[2]), float(mean[4]))
-    p_csf = np.zeros(vol.shape, np.float32)
-    p_gm = np.zeros(vol.shape, np.float32)
-    p_wm = np.zeros(vol.shape, np.float32)
-    p_csf[lab_pve == 1] = 1.0
-    p_gm[lab_pve == 3] = 1.0
-    p_wm[lab_pve == 5] = 1.0
-    sel = lab_pve == 2
-    w = np.clip((vol[sel] - m_csf) / max(m_gm - m_csf, 1e-6), 0.0, 1.0)
-    p_csf[sel], p_gm[sel] = 1.0 - w, w
-    sel = lab_pve == 4
-    w = np.clip((vol[sel] - m_gm) / max(m_wm - m_gm, 1e-6), 0.0, 1.0)
-    p_gm[sel], p_wm[sel] = 1.0 - w, w
-    nib.save(
-        nib.Nifti1Image(p_gm, brain_large.affine, brain_large.header),
-        f"{mri_dir}/{out_name}_brain_large_label-GM_probseg.{ext}",
-    )
-    nib.save(
-        nib.Nifti1Image(p_wm, brain_large.affine, brain_large.header),
-        f"{mri_dir}/{out_name}_brain_large_label-WM_probseg.{ext}",
-    )
-    nib.save(
-        nib.Nifti1Image(p_csf, brain_large.affine, brain_large.header),
-        f"{mri_dir}/{out_name}_brain_large_label-CSF_probseg.{ext}",
-    )
-    return brain_large, p0_large
-
-
-def final_cleanup(
-    mri_dir: str,
-    out_name: str,
-    ext: str,
-    use_amap: bool,
-    save_lesions: bool,
-    debug: bool,
-) -> None:
-    """Remove temporary files generated during processing."""
-
-    if (use_amap or save_lesions) and not debug:
-        remove_file(f"{mri_dir}/{out_name}_brain_large.{ext}")
-        remove_file(f"{mri_dir}/{out_name}_seg_large.{ext}")
-        remove_file(f"{mri_dir}/{out_name}_brain_large_label-GM_probseg.{ext}")
-        remove_file(f"{mri_dir}/{out_name}_brain_large_label-WM_probseg.{ext}")
-        remove_file(f"{mri_dir}/{out_name}_brain_large_label-CSF_probseg.{ext}")
 
 
 @dataclass(frozen=True)
@@ -689,7 +580,10 @@ def _output_names(opts: OutputOptions) -> _OutputNames:
 def _to_template_space(img: nib.Nifti1Image, warp_template: nib.Nifti1Image):
     """Downsample a working-grid map by 3 onto the warp template grid."""
     data = interpolate(
-        nifti_to_tensor(img)[None, None], scale_factor=1 / 3, **INTERP_KWARGS
+        nifti_to_tensor(img)[None, None],
+        scale_factor=1 / 3,
+        mode="trilinear",
+        align_corners=ALIGN_CORNERS,
     )[0, 0]
     return reoriented_nifti(data, warp_template.affine, warp_template.header)
 
@@ -722,10 +616,9 @@ def _save_native_outputs(
     save(p0_large, label_name, clip=[0, 4])
     # ``desc-preproc_T1w`` keeps the skull under --fmriprep, matching what
     # fMRIPrep means by the name and what it coregisters BOLD against.  The
-    # bias field is refitted on the whole head from the native label; the
-    # spline is driven by the WM mask either way, so the tissue intensities
-    # come out on the same scale as the skull-stripped image (WM at 1), and
-    # scalp and skull are extrapolated rather than zeroed.
+    # bias field is estimated once more from the native label, so that it goes
+    # on over scalp and skull; white matter ends up at 1, as in the
+    # skull-stripped image.
     full_head = None
     if opts.save_fmriprep:
         # Both images have to be in the same array order before the bias fit
@@ -738,16 +631,19 @@ def _save_native_outputs(
         if np.allclose(t1_canonical.affine, label_native.affine, atol=1e-3) and (
             t1_canonical.shape[:3] == label_native.shape[:3]
         ):
-            full_head = correct_bias_field(t1_canonical, label_native)
+            head = t1_canonical.get_fdata(dtype=np.float32)
+            label = label_native.get_fdata(dtype=np.float32)
+            full_head = head * cat_surf.vol_bias_from_label(
+                head, label, t1_canonical.header.get_zooms()[:3]
+            )
+            full_head /= np.median(full_head[np.abs(label - 3) < 0.1])
             # The native outputs share ``mask``'s uint8 header, which would
             # quantise a whole-head image whose scalp reaches ~5x the WM
             # intensity.  fMRIPrep stores this one as float32; so do we.
             header = mask.header.copy()
             header.set_data_dtype(np.float32)
             nib.save(
-                reoriented_nifti(
-                    full_head.get_fdata().astype(np.float32), mask.affine, header
-                ),
+                reoriented_nifti(full_head, mask.affine, header),
                 f"{mri_dir}/{mT1_name}",
             )
         else:
@@ -798,10 +694,7 @@ def _write_volume_report(
     vol_gm = get_volume_native_space(p1_large, wj_affine[0])  # GM    (p1)
     vol_wm = get_volume_native_space(p2_large, wj_affine[0])  # WM    (p2)
     vol_csf = get_volume_native_space(p3_large, wj_affine[0])  # CSF   (p3)
-    if with_lesions and opts.use_amap:
-        # AMAP: the excess GM probability that was moved to WM
-        vol_wmh = get_volume_native_space(wmh_large, wj_affine[0])
-    elif with_lesions:
+    if with_lesions:
         # The map is a probability, and its sum underestimates the extent
         # (lesion voxels are individually ambiguous): the volume of the kept
         # lesions was unbiased on the simulated brains, the sum 4.7 ml short.
@@ -856,7 +749,7 @@ def _write_volume_report(
     p0_native = F.grid_sample(
         nifti_to_tensor(p0_large)[None, None],
         grid_native,
-        align_corners=INTERP_KWARGS["align_corners"],
+        align_corners=ALIGN_CORNERS,
     )[0, 0].numpy()
     # t1 has negative-diagonal affine after align_brain (do_flip=0); grid_native
     # produces p0_native in as_closest_canonical space (positive/RAS axes).
@@ -1090,10 +983,8 @@ def _save_fmriprep_extras(
     )
 
 
-def _report_euler_numbers(report_path: str, lh: np.ndarray, rh: np.ndarray) -> None:
+def _report_euler_numbers(report_path: str, euler_lh: int, euler_rh: int) -> None:
     """Add the hemispheres' Euler numbers at the GM/WM boundary to the report."""
-    euler_lh = compute_euler_number(lh, threshold=2.5)
-    euler_rh = compute_euler_number(rh, threshold=2.5)
     EC_abs = abs(euler_lh - 2) + abs(euler_rh - 2)
 
     if os.path.exists(report_path):
@@ -1178,7 +1069,7 @@ def _save_hemispheres(
         is_label_atlas=True,
     )
 
-    lh, rh = get_partition(p0_large, atlas, guard_atlas)
+    lh, rh, euler = get_partition(p0_large, atlas, guard_atlas)
     del guard_atlas
 
     if opts.save_fmriprep:
@@ -1199,7 +1090,7 @@ def _save_hemispheres(
         write_sidecar(f"{mri_dir}/{ribbon_name}", Type="ROI")
 
     report_name = names.native.get("Report_file", "")
-    _report_euler_numbers(f"{opts.report_dir}/{report_name}", lh, rh)
+    _report_euler_numbers(f"{opts.report_dir}/{report_name}", *euler)
 
     if verbose:
         count = shell_progress(count, end_count,
@@ -1349,17 +1240,15 @@ def setup_determinism(seed: int) -> None:
 
     Strict ``use_deterministic_algorithms(True)`` made CUDA runs abort: cuBLAS
     is only reproducible with a fixed workspace (``CUBLAS_WORKSPACE_CONFIG``,
-    read at its first call), and the backward of ``grid_sample`` and
-    ``interpolate`` -- torchreg's affine registration -- has no deterministic
-    CUDA kernel and raises.  With ``warn_only`` every deterministic kernel is
-    still chosen and those few ops warn instead.
+    read at its first call), and operations without a deterministic CUDA
+    kernel raise.  With ``warn_only`` they warn instead, and every
+    deterministic kernel is still chosen.
 
-    On the CPU, and on MPS with the registrations on the CPU (the default),
+    On the CPU, and on MPS with the atlases placed on the CPU (the default),
     the setting changes no output: IXI199 runs with and without it are
     byte-identical (torch 2.15).  It does cost time in two places, both
     undone here.  Linear interpolation on an accelerator goes through a slow
-    decomposition, which :func:`_device.interpolate` avoids; only torchreg's
-    own calls keep it, on MPS when ``T1PREP_DEVICE=mps`` asks for that.  And
+    decomposition, which :func:`_device.interpolate` avoids.  And
     every ``torch.empty`` is first filled with NaN, which made the CPU
     segmentation ~15 s slower.  T1Prep reads no uninitialized memory -- the
     NaN would have reached the outputs -- so that fill is switched off.
@@ -1435,7 +1324,7 @@ def run_segment():
 
     # Step 1: Skull-stripping (or skip).  With --unified-seg the brain mask
     # comes out of the unified segmentation, which also gives the affine
-    # registration and the label map of steps 3 and 4.
+    # registration and the label map of steps 2 and 3.
     segmentation_info = None
     if use_unified:
         (brain, mask, affine, brain_large, p0_large, segmentation_info,
@@ -1458,50 +1347,26 @@ def run_segment():
         return
 
     if not use_unified:
-        # Step 2: Initial bias-correction that is beneficial for strong signal
-        # inhomogeneities (i.e. 7T data).  The fit subsamples every 5th voxel and
-        # median-filters with an even size, so it is run in RAS storage order as
-        # well: otherwise the storage order of the scan changed the result.
-        brain = in_ras_storage(brain, correct_bias_field)
-
-        # Step 3: Affine registration
-        affine, brain_large, mask_large, affine_loss, count = affine_register(
-            prep, brain, mask, verbose, count, end_count
+        # Step 2: Affine registration
+        affine, brain_large, mask_large, count = affine_register(
+            prep, t1_raw, brain, mask, verbose, count, end_count
         )
 
-    # Ensure that minimum of brain is not negative (which can happen after B-spline interpolation)
-    brain_value = brain_large.get_fdata().copy()
-    mask_value = box_close(brain_value > 0.0, 7)
-    min_brain = np.min(brain_value)
-    if min_brain < 0:
-        brain_value -= min_brain
-    brain_value[~mask_value] = 0
-    brain_large = nib.Nifti1Image(brain_value, brain_large.affine, brain_large.header)
-    del brain_value, mask_value  # the image owns the array now
-
-    # Step 4: Segmentation
-    if not use_unified:
+        # Step 3: Segmentation, with the bias field
         if verbose:
             count = shell_progress(
                 count, end_count, "DeepMriPrep segmentation     ")
         output_seg = prep.run_segment_brain(brain_large, mask_large)
-        p0_large = output_seg["p0_large"]
+        p0_large, brain_large = output_seg["p0_large"], output_seg["brain_large"]
         del output_seg, mask_large
 
-    # Due to B-spline interpolation we have to change values below zero
-    p0_value = p0_large.get_fdata(caching="unchanged")  # no float64 cache
-    if np.min(p0_value) < 0:
-        p0_value[p0_value < 0] = 0
-        p0_large = nib.Nifti1Image(p0_value, p0_large.affine, p0_large.header)
+    mask_large_value = np.asanyarray(p0_large.dataobj) > 1e-3
 
-    mask_large_value = p0_value > 1E-3
-    del p0_value
-        
     # Prepare for resampling
     header_resamp, affine_resamp = get_resampled_header(
         brain.header, brain.affine, target_res
     )
-    inv_affine = torch.linalg.inv(torch.from_numpy(affine.values).float())
+    inv_affine = torch.linalg.inv(torch.tensor(affine.values, dtype=torch.float32))
 
     # ~1 GB for a 0.5 mm native grid and needed only by _save_hemispheres, so
     # it is built there, on demand, and freed right after.
@@ -1511,11 +1376,8 @@ def run_segment():
     grid_native = F.affine_grid(
         inv_affine[None, :3],
         [1, 3, *shape],
-        align_corners=INTERP_KWARGS["align_corners"],
+        align_corners=ALIGN_CORNERS,
     )
-
-    # Correct bias using label from deepmriprep
-    brain_large = correct_bias_field(brain_large, p0_large)
 
     # Dura the skull-strip left outside the CSF.  It is cleared from the image,
     # the label and the mask the final label is cut with, before LAS, AMAP, the
@@ -1532,8 +1394,10 @@ def run_segment():
             )
         del dura_large
 
-    # Only the lesion / AMAP path reads the unrefined label
-    p0_large_orig = p0_large if (use_amap or opts.save_lesions) else None
+    # Lesions are looked for with the label and the image as they are now
+    find_lesions = use_amap or opts.save_lesions
+    p0_large_orig = p0_large if find_lesions else None
+    brain_global = None
 
     # Regions the vessel correction must not touch, and the MRA-derived
     # spatial prior.  Both only depend on the grid, so they are built once
@@ -1551,43 +1415,39 @@ def run_segment():
     else:
         protect, bv_prior = None, None
 
-    if use_amap:
-        if verbose:
-            count = shell_progress(count, end_count,
-                "Amap segmentation            ")
-        brain_large, p0_large = run_amap_segmentation(
-            p0_large,
+    # LAS comes first and AMAP last, as in CAT12 (cat_main.m l. 399-444): the
+    # vessel correction needs the tissue levels, and AMAP must not see vessels
+    # at WM intensity, which would bias its tissue peaks.
+    try:
+        if find_lesions:
+            brain_global = apply_LAS(brain_large, p0_large, strength=0)
+        brain_large = apply_LAS(brain_large, p0_large, verbose=bool(verbose and debug))
+    except RuntimeError as exc:
+        # CSF, GM and WM do not get brighter in this order, as in an infant, or
+        # the CSF has no signal
+        if find_lesions:
+            raise RuntimeError(
+                "AMAP and the detection of lesions need a T1 contrast (CSF darker than "
+                f"GM darker than WM), which this image does not have: {exc}"
+            ) from exc
+        print(
+            "Warning: no T1 contrast between CSF, GM and WM: the image is not "
+            "normalised to its tissues, and blood vessels are not corrected."
+        )
+        vessel = 0
+    if vessel > 0:
+        brain_large, p0_large = apply_blood_vessel_correction(
             brain_large,
-            mri_dir,
-            out_name,
-            ext,
-            verbose,
-            debug,
-            vessel=vessel,
+            p0_large,
+            strength=vessel,
             protect=protect,
             bv_prior=bv_prior,
             device=device,
+            verbose=bool(verbose and debug),
+            mri_dir=mri_dir,
+            out_name=out_name,
+            ext=ext,
         )
-    else:
-        brain_large = apply_LAS(brain_large, p0_large, verbose=bool(verbose and debug))
-
-        # The deepmriprep path derives p1/p2/p3 from p0_large in
-        # run_segment_nogm_conventional below, so the correction has to land
-        # before that call for the vessel removal to reach the tissue maps at
-        # all.
-        if vessel > 0:
-            brain_large, p0_large = apply_blood_vessel_correction(
-                brain_large,
-                p0_large,
-                strength=vessel,
-                protect=protect,
-                bv_prior=bv_prior,
-                device=device,
-                verbose=bool(verbose and debug),
-                mri_dir=mri_dir,
-                out_name=out_name,
-                ext=ext,
-            )
 
     protect = bv_prior = None  # not needed from here on
 
@@ -1595,9 +1455,6 @@ def run_segment():
         nib.save(brain_large, f"{mri_dir}/{out_name}_brain_large_tmp.{ext}")
         nib.save(p0_large, f"{mri_dir}/{out_name}_seg_large.{ext}")
 
-    # Hoisted above the segmentation branch: the default nogm rule needs
-    # it to express its volumes in native space, and nothing here depends on
-    # the tissue maps it is computed alongside.
     warp_template = prep.warp_template
     # Native volume per template volume.  The affine maps normalised
     # coordinates of the 0.5 mm affine template (align_corners: -1 and +1 are
@@ -1614,56 +1471,29 @@ def run_segment():
     )
 
     if use_amap:
-        # Load Amap label
-        p1_large = nib.load(f"{mri_dir}/{out_name}_brain_large_label-GM_probseg.{ext}")
-        p2_large = nib.load(f"{mri_dir}/{out_name}_brain_large_label-WM_probseg.{ext}")
-        p3_large = nib.load(f"{mri_dir}/{out_name}_brain_large_label-CSF_probseg.{ext}")
+        if verbose:
+            count = shell_progress(count, end_count,
+                "Amap segmentation            ")
+        p1_large, p2_large, p3_large = run_amap_segmentation(
+            brain_large, p0_large, verbose=bool(verbose and debug)
+        )
     else:
-        # Atlas-and-geometry equivalent of deepmriprep's nogm model.  Measured
-        # on a 0.5 mm subject: 5.5 s / 2.0 GB against 43.8 s / 5.6 GB, agreeing
-        # with the model at Dice 0.74.  See t1prep.nogm.
         if verbose:
             count = shell_progress(
                 count, end_count,
                     "Remove non-cortical GM"
             )
-        # No device argument: the rule is numpy/scipy throughout and its
-        # one torch op is a nearest-neighbour atlas sample, which an
-        # accelerator would only round-trip.  MPS has no
-        # ``grid_sampler_3d`` kernel, so routing it there additionally
-        # depends on PYTORCH_ENABLE_MPS_FALLBACK to land back on the CPU.
-        output_nogm = run_segment_nogm_conventional(
-            p0_large,
-            wj_affine=wj_affine,
-            verbose=bool(verbose and debug),
+        p1_large, p2_large, p3_large = tissue_maps(
+            p0_large, verbose=bool(verbose and debug)
         )
 
-        # Load probability maps for GM, WM, CSF
-        p1_large = output_nogm["p1_large"]
-        p2_large = output_nogm["p2_large"]
-        p3_large = output_nogm["p3_large"]
-
-    if use_amap or opts.save_lesions:
-        (
-            p1_large,
-            p2_large,
-            p3_large,
-            discrepancy_large,
-            wmh_value,
-            ind_wmh,
-        ) = handle_lesions(
-            t1,
-            affine,
-            brain_large,
-            p0_large,
-            p0_large_orig,
-            p1_large,
-            p2_large,
-            p3_large,
-            use_amap,
-            device,
-            full_discrepancy=debug,
+    if find_lesions:
+        discrepancy_large, wmh_value, ind_wmh = handle_lesions(
+            t1, affine, brain_global, p0_large_orig, device, full_discrepancy=debug
         )
+        del brain_global
+        if use_amap:
+            p1_large, p2_large = lesions_to_wm(p1_large, p2_large, ind_wmh)
     else:
         discrepancy_large = None
 
@@ -1686,7 +1516,7 @@ def run_segment():
     p0_large = nib.Nifti1Image(p0_value, p0_large.affine, p0_large.header)
     del mask_large_value
 
-    if use_amap or opts.save_lesions:
+    if find_lesions:
         p0_value = p0_large.get_fdata().copy()
         np.clip(p0_value, 0, 3, out=p0_value)
         p0_value[ind_wmh] += wmh_value[ind_wmh]
@@ -1728,8 +1558,6 @@ def run_segment():
         count=count,
         end_count=end_count,
     )
-
-    final_cleanup(mri_dir, out_name, ext, use_amap, opts.save_lesions, debug)
 
     # Write to log file
     end = time.perf_counter()

@@ -3,7 +3,7 @@
 Up to 0.8.0 ``segment.py`` called ``torch.use_deterministic_algorithms(True)``.
 On CUDA that raises twice over: cuBLAS needs ``CUBLAS_WORKSPACE_CONFIG`` set
 before its first call, and the backward of ``grid_sample``/``interpolate``
-(torchreg's affine registration) has no deterministic CUDA kernel.  There is
+(torchreg's affine registration at that time) has no deterministic CUDA kernel.  There is
 no CUDA device in the test environment, so this pins the settings that avoid
 both: the workspace variable, and ``warn_only`` so that every deterministic
 kernel is still used while the few without one warn instead of raising.

@@ -2,7 +2,6 @@ import unittest
 import sys
 import tempfile
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 import nibabel as nib
@@ -189,7 +188,6 @@ class TestResampleAndSaveNifti(unittest.TestCase):
         """
         import torch
         import torch.nn.functional as F
-        from torchreg.utils import INTERP_KWARGS
 
         th = np.deg2rad(degrees)
         rot = np.array([[np.cos(th), -np.sin(th), 0.0],
@@ -197,7 +195,7 @@ class TestResampleAndSaveNifti(unittest.TestCase):
                         [0.0, 0.0, 1.0]], dtype=np.float32)
         mat = torch.tensor(np.hstack([rot, np.zeros((3, 1), np.float32)]))[None]
         return F.affine_grid(mat, [1, 3, *shape],
-                             align_corners=INTERP_KWARGS["align_corners"])
+                             align_corners=t1prep_utils.ALIGN_CORNERS)
 
     def _resample(self, img, tmpdir, name, **kwargs):
         out = str(Path(tmpdir) / f"{name}.nii")
@@ -210,7 +208,6 @@ class TestResampleAndSaveNifti(unittest.TestCase):
         """Without ``bspline`` the kernel must stay plain trilinear."""
         import torch
         import torch.nn.functional as F
-        from torchreg.utils import INTERP_KWARGS
 
         img = self._label_volume()
         with tempfile.TemporaryDirectory() as tmp:
@@ -218,7 +215,7 @@ class TestResampleAndSaveNifti(unittest.TestCase):
         expected = F.grid_sample(
             torch.from_numpy(img.get_fdata().astype(np.float32))[None, None],
             self._rotation_grid(img.shape),
-            align_corners=INTERP_KWARGS["align_corners"],
+            align_corners=t1prep_utils.ALIGN_CORNERS,
         )[0, 0].numpy()
         np.testing.assert_allclose(got, expected, atol=1e-6)
 
@@ -274,10 +271,9 @@ class TestResampleAndSaveNifti(unittest.TestCase):
             # path is exercised rather than trivially covering everything.
             grid = self._rotation_grid(img.shape)
             import torch.nn.functional as F
-            from torchreg.utils import INTERP_KWARGS
             probe = F.grid_sample(
                 nib_to_tensor(img), grid,
-                align_corners=INTERP_KWARGS["align_corners"],
+                align_corners=t1prep_utils.ALIGN_CORNERS,
             )[0, 0]
             box = _content_bounds(
                 probe > t1prep_utils._CROP_THRESHOLD,
@@ -386,13 +382,7 @@ class TestBoxMorphology(unittest.TestCase):
 
 
 class TestBsplineGridSample(unittest.TestCase):
-    """``bspline_grid_sample`` must give what ``spline_resize.grid_sample`` gives.
-
-    A single float32 volume on the CPU goes to libCAT, which keeps positions
-    and sums in double precision; on a volume this small torch's float32
-    positions are exact enough for the two to agree closely.  Anything else
-    must be ``spline_resize``'s own result, bit for bit.
-    """
+    """Quadratic B-spline interpolation in libCAT, on ``grid_sample`` positions."""
 
     def _case(self):
         import torch
@@ -408,45 +398,33 @@ class TestBsplineGridSample(unittest.TestCase):
         grid = F.affine_grid(theta, [1, 3, 15, 17, 16], align_corners=True)
         return torch.from_numpy(vol)[None, None], grid
 
-    def test_matches_spline_resize(self):
+    def test_it_interpolates(self):
+        """At the voxel centres it gives the voxels, between them a smooth curve."""
         import torch
-        from spline_resize import grid_sample
+        import torch.nn.functional as F
 
+        im, _ = self._case()
+        identity = F.affine_grid(
+            torch.eye(3, 4)[None], [1, 3, *im.shape[2:]], align_corners=True
+        )
+        got = t1prep_utils.bspline_grid_sample(im, identity)
+        self.assertEqual(got.dtype, torch.float32)
+        # beyond the border the volume counts as 0
+        inner = (0, 0) + (slice(6, -6),) * 3
+        np.testing.assert_allclose(got[inner].numpy(), im[inner].numpy(), atol=1e-2)
+
+        ramp = torch.arange(20, dtype=torch.float32).expand(1, 1, 18, 22, 20).clone()
+        half = F.affine_grid(torch.eye(3, 4)[None], [1, 3, 18, 22, 39], align_corners=True)
+        got = t1prep_utils.bspline_grid_sample(ramp, half)[0, 0, 9, 11].numpy()
+        np.testing.assert_allclose(got[8:-8], np.arange(39)[8:-8] / 2, atol=1e-3)
+
+    def test_background_does_not_ring(self):
         im, grid = self._case()
-        for mask_value in (None, 0.0):
-            with self.subTest(mask_value=mask_value):
-                want = grid_sample(im, grid, align_corners=True, prefilter=True,
-                                   mask_value=mask_value)
-                got = t1prep_utils.bspline_grid_sample(
-                    im, grid, align_corners=True, prefilter=True,
-                    mask_value=mask_value)
-                self.assertEqual(got.shape, want.shape)
-                self.assertEqual(got.dtype, torch.float32)
-                np.testing.assert_allclose(got.numpy(), want.numpy(), atol=1e-3)
-
-    def test_a_cpu_float32_volume_runs_in_libcat(self):
-        im, grid = self._case()
-        with mock.patch.object(t1prep_utils, "vol_bspline_sample",
-                               wraps=t1prep_utils.vol_bspline_sample) as spy:
-            t1prep_utils.bspline_grid_sample(im, grid, align_corners=True)
-        self.assertEqual(spy.call_count, 1)
-
-    def test_everything_else_stays_with_spline_resize(self):
-        from spline_resize import grid_sample
-
-        im, grid = self._case()
-        cases = {
-            "float64": (im.double(), grid.double(), True),
-            "align_corners=False": (im, grid, False),
-            "two channels": (im.repeat(1, 2, 1, 1, 1), grid, True),
-        }
-        with mock.patch.object(t1prep_utils, "vol_bspline_sample") as spy:
-            for name, (a, g, align) in cases.items():
-                with self.subTest(case=name):
-                    np.testing.assert_array_equal(
-                        t1prep_utils.bspline_grid_sample(a, g, align_corners=align).numpy(),
-                        grid_sample(a, g, align_corners=align).numpy())
-        spy.assert_not_called()
+        im[0, 0, :, :, :10] = 0.0
+        plain = t1prep_utils.bspline_grid_sample(im, grid)[0, 0, :, :, :6]
+        masked = t1prep_utils.bspline_grid_sample(im, grid, mask_value=0)[0, 0, :, :, :6]
+        self.assertGreater(float(plain.abs().max()), 0.0)
+        self.assertEqual(float(masked.abs().max()), 0.0)
 
 
 class TestVolumeNativeSpace(unittest.TestCase):

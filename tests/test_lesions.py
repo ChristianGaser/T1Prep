@@ -6,14 +6,18 @@ its fitted constants are: it is a probability, the local level does not eat
 large lesions, and a lesion is kept or dropped as a whole.
 """
 
+import nibabel as nib
 import numpy as np
 import pytest
+from scipy.ndimage import median_filter
 
 from t1prep._lesions import (
     WMH_CALIBRATION,
     WMH_PRIOR_EPS,
     _highpass,
+    _median_in_band,
     lesion_probability,
+    lesions_to_wm,
     select_lesions,
 )
 
@@ -119,3 +123,27 @@ def test_a_large_lesion_keeps_its_deficit_only_with_a_robust_reference():
     clipped = _highpass(diff, cand, zooms, sigma_mm=5.0, ref_max=None)[32, 32, 32]
     assert robust > 0.9 * 0.3
     assert clipped < 0.9 * 0.3
+
+
+def test_grey_matter_in_a_lesion_becomes_white_matter():
+    gm = np.array([0.7, 0.7, 0.0], np.float32).reshape(3, 1, 1)
+    wm = np.array([0.3, 0.3, 0.9], np.float32).reshape(3, 1, 1)
+    lesion = np.array([True, False, True]).reshape(3, 1, 1)
+    images = [nib.Nifti1Image(tissue, np.eye(4)) for tissue in (gm, wm)]
+    p1, p2 = (np.asarray(image.dataobj).ravel() for image in lesions_to_wm(*images, lesion))
+    np.testing.assert_allclose(p1, [0, 0.7, 0])
+    np.testing.assert_allclose(p2, [1, 0.3, 0.9])
+    np.testing.assert_array_equal(images[0].dataobj, gm)
+
+
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_the_banded_median_is_the_full_one_in_both_memory_layouts(order):
+    # Images read from NIfTI are in F order; writing through ``ravel`` of
+    # such an array changed a copy and the noise stayed in the lesion signal.
+    rng = np.random.default_rng(0)
+    volume = np.array(rng.normal(size=(12, 14, 16)), np.float32, order=order)
+    band = np.zeros(volume.shape, bool, order=order)
+    band[3:9, 2:11, 4:13] = True
+    out = _median_in_band(volume, band)
+    np.testing.assert_array_equal(out[band], median_filter(volume, size=3)[band])
+    np.testing.assert_array_equal(out[~band], volume[~band])

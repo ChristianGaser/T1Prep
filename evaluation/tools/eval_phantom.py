@@ -361,16 +361,55 @@ def _on_grid(img, ref, order=1) -> np.ndarray:
     return np.asarray(out.dataobj, dtype=np.float32)
 
 
+def _euler_number(vol: np.ndarray, threshold: float = 2.5) -> int:
+    """Euler number of the surface enclosing the voxels of at least *threshold*.
+
+    2 for one component without handles and cavities, as for a hemisphere in
+    FreeSurfer and CAT12; a handle lowers it by 2, a further component or a
+    cavity raises it by 2.  It is twice that of the solid, V - E + F - C of its
+    voxels, pairs of 6 neighbours, 2x2 faces and 2x2x2 cubes.
+    """
+    b = vol >= threshold
+
+    # Vertices (foreground voxels)
+    V = int(np.count_nonzero(b))
+
+    # Edges along each axis
+    ex = int(np.count_nonzero(b[:-1] & b[1:]))
+    ey = int(np.count_nonzero(b[:, :-1] & b[:, 1:]))
+    ez = int(np.count_nonzero(b[:, :, :-1] & b[:, :, 1:]))
+    E = ex + ey + ez
+
+    # Faces (2x2 blocks in each plane)
+    fxy = int(np.count_nonzero(
+        b[:-1, :-1] & b[1:, :-1] & b[:-1, 1:] & b[1:, 1:]
+    ))
+    fxz = int(np.count_nonzero(
+        b[:-1, :, :-1] & b[1:, :, :-1] & b[:-1, :, 1:] & b[1:, :, 1:]
+    ))
+    fyz = int(np.count_nonzero(
+        b[:, :-1, :-1] & b[:, 1:, :-1] & b[:, :-1, 1:] & b[:, 1:, 1:]
+    ))
+    F = fxy + fxz + fyz
+
+    # Cubes (2x2x2 blocks)
+    C = int(np.count_nonzero(
+        b[:-1, :-1, :-1] & b[1:, :-1, :-1]
+        & b[:-1, 1:, :-1] & b[1:, 1:, :-1]
+        & b[:-1, :-1, 1:] & b[1:, :-1, 1:]
+        & b[:-1, 1:, 1:] & b[1:, 1:, 1:]
+    ))
+
+    return 2 * (V - E + F - C)
+
+
 def _euler_defects(path: str | None) -> float | None:
     if not path:
         return None
     import nibabel as nib
 
-    sys.path.insert(0, str(REPO / "src"))
-    from t1prep._partition import compute_euler_number
-
     vol = np.asarray(nib.load(path).dataobj, dtype=np.float32)
-    return abs(compute_euler_number(vol, threshold=2.5) - 2) / 2.0
+    return abs(_euler_number(vol) - 2) / 2.0
 
 
 def score_volumes(work: Path, t1_path: Path, gt_path: Path) -> tuple[dict, dict]:

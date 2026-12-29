@@ -42,7 +42,7 @@ class TestTheArchive(unittest.TestCase):
         release.pack(self.folder, archive)
         lines = [
             line.split("\t")
-            for line in release.manifest(self.folder, archive).splitlines()
+            for line in release.manifest(self.folder, archive).decode().splitlines()
         ]
         self.assertEqual(lines[0][0::3], ["archive", archive.name])
         self.assertEqual(lines[0][1], hashlib.sha256(archive.read_bytes()).hexdigest())

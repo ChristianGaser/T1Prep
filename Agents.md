@@ -17,8 +17,8 @@ T1Prep/
 │       ├── surface_estimation.py   # Surfaces and thickness per hemisphere: one call of
 │       │                           # cat_surf.cli.surf_estimate, plus the --fmriprep
 │       │                           # extras (python -m t1prep.surface_estimation)
-│       ├── nogm.py                 # Conventional non-cortical GM removal (replaces
-│       │                           # the DeepMRIPrep nogm model)
+│       ├── nogm.py                 # Tissue maps without non-cortical GM (replaces the
+│       │                           # DeepMRIPrep nogm model; the rule is libCAT's)
 │       ├── dura.py                 # Removes dura left outside the CSF by the skull-strip
 │       ├── unified_seg.py          # --unified-seg: cat_surf.vol_unified_seg in place of
 │       │                           # skull-strip, affine and segmentation networks;
@@ -28,9 +28,9 @@ T1Prep/
 │       ├── _download.py            # Cache folder, lock, download with progress (shared
 │       │                           # with nn/models.py)
 │       ├── _atlas.py               # Template lookup, atlas resampling, region masks
-│       ├── _intensity.py           # Bias-field fits, global intensity norm, LAS
+│       ├── _intensity.py           # LAS (cat_surf.vol_las)
 │       ├── _lesions.py             # WMH detection and tissue-map correction
-│       ├── _partition.py           # Hemisphere partition + Euler number
+│       ├── _partition.py           # Hemisphere maps (cat_surf.vol_partition)
 │       ├── _segment_utils.py       # Small shared segmentation helpers
 │       ├── _device.py              # Device selection, interpolate()
 │       ├── _conv_chunk.py          # Memory-bounded 3-D convolution (CPU inference)
@@ -55,8 +55,7 @@ T1Prep/
 │       ├── stages/                 # T1Prep's port of deepmriprep's stage sequence
 │       │   ├── preprocess.py       # Preprocess: skull-strip, affine, segmentation,
 │       │   │                       # shooting, atlases -- as segment.py drives them
-│       │   ├── skullstrip.py       # deepbet's skull-strip on the networks
-│       │   └── segmentation.py     # deepmriprep's segmentation on the networks
+│       │   └── networks.py         # Networks: loads and runs them for libCAT
 │       ├── _telemetry.py           # Telemetry opt-out, crash reports without paths
 │       ├── transforms.py           # ITK .txt/.h5 transforms, SPM y_ deformations
 │       ├── utils.py                # Shared utilities
@@ -354,26 +353,26 @@ device must do the same.
 
 `src/t1prep/stages/` runs them: `Preprocess` keeps the sequence of
 deepmriprep's pipeline (skull-strip, affine registration, segmentation,
-non-linear registration, atlases) in T1Prep's own code, which imports neither
-deepmriprep nor deepbet. Skull-strip and segmentation run deepbet's and
-deepmriprep's trained networks, and the affine registration is deepmriprep's
-method on torchreg. The non-linear registration is not deepmriprep's warp
-network but geodesic shooting (`_shoot.py`), and non-cortical grey matter is
+non-linear registration, atlases) and imports neither deepmriprep nor deepbet.
+Skull-strip and segmentation run deepbet's and deepmriprep's trained networks;
+all the code around them is libCAT's (`Lib/CAT_BrainNet.c` in CAT-Surface),
+which gets a function that evaluates a network (`stages/networks.py`), so that
+T1Prep and the CAT-Surface tools share one implementation. The affine
+registration is that of the unified segmentation (`unified_seg.py`), the
+non-linear one geodesic shooting (`_shoot.py`), and non-cortical grey matter is
 removed by rule (`nogm.py`). Keep the framework (`nn/`) free of pipeline knowledge, and the
 stages free of framework details.
 
 - **New backend**: subclass `nn.backends.Backend` in a new module of
-  `nn/backends/` (implement its abstract operations, `load` and `run`) and add
+  `nn/backends/` (implement `load` and `run`, and the operations of `Operations`) and add
   it to `_BACKENDS` there. Add a comparison against torch to `tests/test_nn.py`.
 - **ONNX**: the `onnx` backend records an architecture as an ONNX graph
   (`nn/onnx_graph.py`) and runs it with ONNX Runtime on the CPU. Never use ONNX's
   `InstanceNormalization` there: ONNX Runtime's CPU kernel is too inaccurate on
   whole volumes (`tests/test_nn.py::TestOnnxBackend`). An operation added to
-  `Backend` needs its node in the recorder as well. `python -m t1prep.nn.onnx_graph
+  `Operations` needs its node in the recorder as well. `python -m t1prep.nn.onnx_graph
   --out-dir DIR` writes the shipped networks as files, which CAT-Surface's
-  `CAT_VolSkullstrip` runs (`Lib/CAT_BrainNet.c`, a port of `stages/skullstrip.py`:
-  a change of that stage has to be made there too, with
-  `tests/brainnet_reference/make_reference.py`).
+  `CAT_VolSkullstrip` and `CAT_VolSegment -models` run.
 - **New architecture**: write `forward(ops, weights, x)` in a new module of
   `nn/architectures/`, decorate it with `@register(name, signature=...)`, and
   import it at the bottom of `architectures/__init__.py`. Use only the
@@ -390,9 +389,15 @@ stages free of framework details.
   download.
   New weights change every output: re-pin the phantom (`make phantom-pin`).
 - **Invariant**: the torch backend must stay bit-identical to the archives
-  on CPU and MPS (`tests/test_nn.py::TestAgainstTheArchives`), and the stages
-  to deepbet's and deepmriprep's code (`tests/test_stages.py`, networks
-  stubbed); a change that breaks either changes T1Prep's results.
+  on CPU and MPS (`tests/test_nn.py::TestAgainstTheArchives`). The code around
+  the networks is held against deepbet's and deepmriprep's in CAT-Surface
+  (`tests/test_brainnet.c`, references from `tests/brainnet_reference/`). A
+  change that breaks either changes T1Prep's results.
+- **What libCAT has, T1Prep calls**: before writing a volume operation in Python,
+  look for it in `cat_surf` (`vol_*`). Python keeps what libCAT does not do:
+  longitudinal realignment (`realign_longitudinal.py`, a joint model of all time
+  points; `CAT_VolRealign` is for head motion in fMRI series), blood vessels,
+  lesions and the quality measures.
 
 ## Ignore Rules
 - Coding agents should treat any files or folders matched by `.gitignore` as out of scope (do not search, edit, or base decisions on them) unless the user explicitly asks to work with those ignored paths.

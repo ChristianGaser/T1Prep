@@ -1,13 +1,13 @@
 """Unified segmentation in place of deepbet, the affine fit and deepmriprep's networks.
 
 ``--unified-seg`` hands the first stages of the volume pipeline to
-``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.7): SPM's unified segmentation
+``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.9): SPM's unified segmentation
 -- a mixture of Gaussians per class, a smooth bias field and tissue priors --
 whose priors, a series of shooting templates with six classes (GM, WM, CSF,
 bone, soft tissue, air), are deformed onto the image by geodesic shooting.
 The model covers the whole head, so it replaces three stages:
 
-- the affine registration to MNI152NLin2009cAsym (deepmriprep's torchreg fit);
+- the affine registration to MNI152NLin2009cAsym;
 - the label map with partial volumes and the bias-corrected image
   (deepmriprep's segmentation networks and T1Prep's first bias correction);
 - the brain mask, from the posteriors of GM, WM and CSF (deepbet's networks).
@@ -16,16 +16,10 @@ The segmentation is computed on the 0.5 mm working grid, where deepmriprep's
 networks segment, not at the resolution of the scan.  That takes two passes:
 
 1. The affine registration, on the unfiltered scan as it is, and the
-   decision whether the scan is skull-stripped.  ``vol_unified_seg``
-   registers first, on sampling lattices of its own, so the sampling and
-   iteration settings of :data:`AFFINE_PASS` change nothing of the affine
-   (it came out bit-identical); they only make the rest of this pass, which
-   is discarded, as short as the library allows (10.5 s instead of 39.5 s on
-   IXI199, the affine itself 2.7 s).  The options of the registration itself
-   are named there.
+   decision whether the scan is skull-stripped (``affine_only``).
 2. The segmentation, on the scan denoised by T1Prep's initial SANLM filter
    and resampled onto the working grid through that affine (quadratic
-   B-spline, as the affine registration resamples the brain), with the
+   B-spline, as the brain is for the networks), with the
    affine fixed: the label map, the corrected image and the posteriors come
    out on the working grid and are not resampled again.
 
@@ -159,12 +153,11 @@ UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 45.0, "bias_levels": 2,
 #: on template 1 (``affine_weight``, ``tpl_affine``), from the unfiltered scan
 #: (``ornlm`` off); ``skullstripped`` -1 lets the library find out whether
 #: the scan holds a brain alone, which it then registers a second time.
-AFFINE_PASS = {"sanlm": False, "ornlm": False, "samp": 8.0, "lowres": 6.0,
-               "biasfwhm": 0.0, "tol": 1e-2, "nits": 10,
-               "affine_weight": True, "tpl_affine": 1, "skullstripped": -1}
+AFFINE_PASS = {"sanlm": False, "ornlm": False, "affine_weight": True, "tpl_affine": 1,
+               "skullstripped": -1}
 
 #: The first cat-surf release that knows every option above.
-MIN_CAT_SURF = "1.2.7"
+MIN_CAT_SURF = "1.2.9"
 
 #: :func:`shooting_qa` flags a deformation of the priors with Jacobian
 #: determinants above this (template volume per template volume): the
@@ -210,7 +203,8 @@ def check_available(template_dir=None) -> None:
             template folder.
     """
     unknown = _unknown_options() if hasattr(cat_surf, "vol_unified_seg") else []
-    if not hasattr(cat_surf, "vol_unified_seg") or unknown:
+    # vol_brainnet_strip came with affine_only, which is no option with a default
+    if not hasattr(cat_surf, "vol_brainnet_strip") or unknown:
         # a build that carries the right version can still lack an option (a
         # checkout between releases), so the options are named as well
         lacks = f" and does not know {', '.join(unknown)}" if unknown else ""
@@ -304,7 +298,7 @@ def grid_affine(world, image_mat, image_shape, grid_mat, grid_shape) -> np.ndarr
     )
 
 
-def _sampling_grid(affine: np.ndarray, shape) -> torch.Tensor:
+def sampling_grid(affine: np.ndarray, shape) -> torch.Tensor:
     """``grid_sample`` positions of the voxels of a grid of *shape* under *affine*."""
     return F.affine_grid(
         torch.from_numpy(np.asarray(affine, dtype=np.float64)[None, :3]).float(),
@@ -338,8 +332,8 @@ def affine_registration(data, mat, templates, template_mat, verbose=False):
         millimetres and the library's summary of the pass.
     """
     result = cat_surf.vol_unified_seg(
-        data, templates, mat, template_mat, prob=False, label=False,
-        corrected=False, verbose=int(verbose), **AFFINE_PASS,
+        data, templates, mat, template_mat, affine_only=True,
+        verbose=int(verbose), **AFFINE_PASS,
     )
     return np.asarray(result["params"]["affine"], dtype=np.float64), result["params"]
 
@@ -443,15 +437,13 @@ def segment(t1: nib.Nifti1Image, t1_raw: nib.Nifti1Image,
     # The denoised scan on the working grid.  Background that is exactly 0 in
     # the scan as it came (defaced, stripped or zero-filled) is 0 there, which
     # the library reads as no data.
-    grid = _sampling_grid(affine, shape)
+    grid = sampling_grid(affine, shape)
     has_data = _on_grid_nearest(data != 0, grid)
     del data
     data = np.nan_to_num(denoised.get_fdata(dtype=np.float32))
     on_grid = bspline_grid_sample(
         torch.from_numpy(data)[None, None],
         grid,
-        align_corners=True,
-        prefilter=True,
         mask_value=0,
     )[0, 0].numpy()
     # The spline runs out over a voxel and a half beside the last voxel with
@@ -526,7 +518,7 @@ def brain_mask(prob: np.ndarray, threshold: float = BRAIN_THRESHOLD) -> np.ndarr
 
 def to_native(mask_large: np.ndarray, seg: dict) -> np.ndarray:
     """The brain mask of the working grid on the grid of the scan (RAS order)."""
-    grid = _sampling_grid(np.linalg.inv(seg["affine"]), seg["native_shape"])
+    grid = sampling_grid(np.linalg.inv(seg["affine"]), seg["native_shape"])
     sampled = F.grid_sample(
         torch.from_numpy(mask_large.astype(np.float32))[None, None],
         grid, mode="bilinear", align_corners=True,
@@ -536,7 +528,7 @@ def to_native(mask_large: np.ndarray, seg: dict) -> np.ndarray:
 
 def to_working_grid(mask: np.ndarray, seg: dict) -> np.ndarray:
     """A mask on the grid of the scan (RAS order), on the working grid."""
-    grid = _sampling_grid(seg["affine"], seg["grid"].shape)
+    grid = sampling_grid(seg["affine"], seg["grid"].shape)
     return F.grid_sample(
         torch.from_numpy(mask.astype(np.float32))[None, None],
         grid, mode="bilinear", align_corners=True,

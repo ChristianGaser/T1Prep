@@ -382,8 +382,6 @@ Per-stage time and memory probe of the volume pipeline, a development tool: it r
 PYTHONPATH=src python scripts/mem_probe.py T1.nii.gz [--gpu] [segment.py options]
 ```
 
-`--upstream` probes deepmriprep's own pipeline instead and needs deepmriprep installed; nothing else in T1Prep does.
-
 ---
 
 ## CAT Surface & Volume Tools

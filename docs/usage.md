@@ -90,12 +90,11 @@ Segmentation refinement:
   following the strategy CAT12 uses in `cat_vol_partvol.m`: a
   Neuromorphometrics admission region where cortical grey matter cannot
   exist, and inside it a test for voxels whose neighbourhood holds both white
-  matter and CSF but little grey matter.
+  matter and CSF but little grey matter (`cat_surf.vol_noncortical_gm`).
 
   The rule replaces the DeepMRIPrep `nogm` UNet. Measured on one 0.5 mm
-  subject it takes 5.5 s and 2.0 GB against 43.8 s and 5.6 GB for the model,
-  and the two masks agree at Dice 0.74 (12.3 vs 13.7 cm3 corrected). The step
-  is skipped with `--amap`, which replaces the whole segmentation.
+  subject the two masks agree at Dice 0.74 (12.3 vs 13.7 cm3 corrected). The
+  step is skipped with `--amap`, which replaces the whole segmentation.
 
   This step cannot move the surfaces. Reassigning grey matter evenly to white
   matter and CSF leaves `p0 = csf + 2*gm + 3*wm` unchanged by construction, so
@@ -117,6 +116,13 @@ Segmentation refinement:
   about 3% on an atrophied brain with a heavy rim. The step is skipped when
   the CSF/GM contrast is too weak to set the threshold from:
   (GM - CSF) / (WM - CSF) below 0.35, against 0.48-0.54 on the test data.
+- Images without the usual contrast. If CSF, GM and WM do not get brighter in
+  this order (infants, or a stripped scan whose CSF was set to zero), the local
+  intensity normalisation and the blood vessel correction are left out with a
+  warning; `--amap` and `--lesions`, which need that contrast, stop.
+- Brains without two complete hemispheres (after a hemispherectomy, or with a
+  very large lesion). Tissue maps, volumes and ROIs are written, but the run then
+  stops with an error, as there are no two hemispheres to make surfaces of.
 
 Deformation fields:
 
@@ -211,11 +217,20 @@ skull-stripping models of deepbet, its brain extraction (bounding box and
 brain), and deepmriprep's segmentation models (a coarse model and 18 patch
 models). T1Prep holds the architectures itself (`t1prep.nn`) and keeps the
 weights as safetensors files, converted once from deepmriprep's TorchScript
-archives (see [Installation](installation.md)); the code around the networks
-is T1Prep's port of deepbet's and deepmriprep's (`t1prep.stages`). Neither
-package has to be installed. deepmriprep's other two networks are not used:
-the non-linear registration is geodesic shooting and non-cortical grey matter
-is removed by rule (see above).
+archives (see [Installation](installation.md)). What happens around the
+networks - finding the head, cutting the volume into patches, blending them,
+correcting the bias field from the label map of the first pass - is
+CAT-Surface's port of deepbet's and deepmriprep's code
+(`cat_surf.vol_brainnet_strip`, `vol_brainnet_segment`), the same C code that
+the tools `CAT_VolSkullstrip` and `CAT_VolSegment -models` run without Python.
+Neither deepbet nor deepmriprep has to be installed. deepmriprep's other two
+networks are not used: the non-linear registration is geodesic shooting and
+non-cortical grey matter is removed by rule (see above).
+
+The affine registration to the templates is that of the unified segmentation
+below, on the scan as it came. It is scaled by up to 12% for the networks,
+which know brains of about 1.8 litres in template space; every volume is
+corrected for it.
 
 The networks run on the GPU when there is one (CUDA, else Apple's MPS) and
 on the CPU otherwise; `T1PREP_DEVICE=cpu`, `mps` or `cuda` forces a device
@@ -324,14 +339,13 @@ It runs in two passes:
 
 The brain mask is where the posteriors of GM, WM and CSF add up to at least
 0.5 (the largest component, its holes filled). Everything after the
-segmentation runs as it does by default: the bias correction from the label,
-the dura removal, LAS, the vessel correction, the non-cortical grey matter,
+segmentation runs as it does by default: the dura removal, LAS, the vessel correction, the non-cortical grey matter,
 the lesions, the shooting and the surfaces. With `--amap`, AMAP starts from
 the unified segmentation instead of the network's, as CAT12 starts it from
 SPM's. The report records the method, its settings and the volumes of all
 six classes under `software.segmentation`.
 
-It needs cat-surf 1.2.4 or newer and the six-class shooting templates
+It needs cat-surf 1.2.9 or newer and the six-class shooting templates
 `Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
 as uint16). They are the same files the default shooting registration reads
 GM and WM from, and are downloaded on first use (see above). From Python,
@@ -538,8 +552,8 @@ the detected lesions and 0 elsewhere; in the label map (`p0`) lesions read
 `3 + p`.  A lesion is a connected region of `p > 0.1` of at least 30 mm³ in
 deep white matter, outside the deep grey nuclei.  The WMH volume in the report
 is the volume of these lesions (it is part of the WM volume, not added to it).
-With `--amap` the lesion map is AMAP's excess GM probability in deep white
-matter, as before.  How the map was calibrated and what it achieves on
+With `--amap` the lesions are the same, and grey matter AMAP finds in them goes
+back to white matter.  How the map was calibrated and what it achieves on
 simulated brains is described in `evaluation/PHANTOM.md`.
 
 `--debug` additionally writes the map the lesion probability is read from

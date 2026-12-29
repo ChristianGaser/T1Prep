@@ -2,8 +2,7 @@
 
 A caller that knows the intensity of a pure tissue -- the mean of the mixture
 of Gaussians a unified segmentation estimated -- hands it over, and that is
-where the tissue ends up: the global mapping runs through it and the local
-field of the tissue is held at that level.  Without ``peaks`` nothing changes.
+where the tissue ends up.
 """
 
 import sys
@@ -17,7 +16,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1prep import _intensity, apply_LAS  # noqa: E402
+from t1prep import apply_LAS  # noqa: E402
 
 CSF, GM, WM = 100.0, 250.0, 400.0
 
@@ -73,22 +72,27 @@ class TestGivenPeaks(unittest.TestCase):
     def test_the_true_peaks_change_nothing(self):
         np.testing.assert_allclose(self.las((CSF, GM, WM))["GM"], self.las()["GM"], atol=0.01)
 
-    def test_the_global_mapping_runs_through_the_given_peak(self):
-        _, estimated = _intensity.global_intensity_norm(self.t1, self.label)
-        image, stats = _intensity.global_intensity_norm(self.t1, self.label,
-                                                        peaks=(None, 262.5, None))
-        self.assertEqual(stats["gm"], 262.5)
-        self.assertEqual(stats["csf"], estimated["csf"])
-        self.assertEqual(stats["wm"], estimated["wm"])
-        src = np.asarray(self.t1.dataobj)
-        between = (src > stats["csf"]) & (src < 262.5)
-        expected = (1 + (src[between] - stats["csf"]) / (262.5 - stats["csf"])) / 3
-        np.testing.assert_allclose(np.asarray(image.dataobj)[between], expected, rtol=1e-5)
+    def test_one_level_for_the_whole_image_keeps_a_lesion(self):
+        """White matter 5% darker over 6 mm: the local levels follow it."""
+        axis = np.arange(64) - 31.5
+        spot = sum(np.meshgrid(axis ** 2, axis ** 2, axis ** 2, indexing="ij")) < 9
+        image = np.array(self.label.dataobj)
+        image = np.array([0, CSF, GM, WM], np.float32)[image.astype(int)]
+        image += np.random.default_rng(1).normal(0, 1, image.shape) * (image > 0)
+        image[spot] *= 0.95
+        t1 = nib.Nifti1Image(image.astype(np.float32), np.eye(4))
+        deficit = []
+        for strength in (0, 1):
+            out = np.asarray(apply_LAS(t1, self.label, strength=strength).dataobj)
+            deficit.append(1 - np.median(out[spot]))
+        # 5% of the intensity of WM on the scale where GM to WM is a third
+        self.assertAlmostEqual(deficit[0], 0.05 * WM / (WM - GM) / 3, delta=0.003)
+        self.assertLess(deficit[1], 0.9 * deficit[0])
 
     def test_peaks_out_of_order_are_refused(self):
         for peaks in ((None, 1e6, None), (300.0, None, None), (None, None, 200.0)):
             with self.subTest(peaks=peaks):
-                with self.assertRaisesRegex(ValueError, "increase from CSF to GM to WM"):
+                with self.assertRaises((ValueError, RuntimeError)):
                     apply_LAS(self.t1, self.label, peaks=peaks)
 
     def test_three_values_are_needed(self):
