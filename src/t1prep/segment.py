@@ -75,7 +75,7 @@ from .utils import (
 )
 from ._atlas import get_atlas, resolve_template_file
 from ._intensity import apply_LAS
-from ._lesions import handle_lesions
+from ._lesions import handle_lesions, lesions_to_wm
 from ._partition import get_partition
 from ._segment_utils import normalize_to_sum1
 from .vessels import (
@@ -694,10 +694,7 @@ def _write_volume_report(
     vol_gm = get_volume_native_space(p1_large, wj_affine[0])  # GM    (p1)
     vol_wm = get_volume_native_space(p2_large, wj_affine[0])  # WM    (p2)
     vol_csf = get_volume_native_space(p3_large, wj_affine[0])  # CSF   (p3)
-    if with_lesions and opts.use_amap:
-        # AMAP: the excess GM probability that was moved to WM
-        vol_wmh = get_volume_native_space(wmh_large, wj_affine[0])
-    elif with_lesions:
+    if with_lesions:
         # The map is a probability, and its sum underestimates the extent
         # (lesion voxels are individually ambiguous): the volume of the kept
         # lesions was unbiased on the simulated brains, the sum 4.7 ml short.
@@ -1397,8 +1394,10 @@ def run_segment():
             )
         del dura_large
 
-    # Only the lesion / AMAP path reads the unrefined label
-    p0_large_orig = p0_large if (use_amap or opts.save_lesions) else None
+    # Lesions are looked for with the label and the image as they are now
+    find_lesions = use_amap or opts.save_lesions
+    p0_large_orig = p0_large if find_lesions else None
+    brain_global = None
 
     # Regions the vessel correction must not touch, and the MRA-derived
     # spatial prior.  Both only depend on the grid, so they are built once
@@ -1420,11 +1419,13 @@ def run_segment():
     # vessel correction needs the tissue levels, and AMAP must not see vessels
     # at WM intensity, which would bias its tissue peaks.
     try:
+        if find_lesions:
+            brain_global = apply_LAS(brain_large, p0_large, strength=0)
         brain_large = apply_LAS(brain_large, p0_large, verbose=bool(verbose and debug))
     except RuntimeError as exc:
         # CSF, GM and WM do not get brighter in this order, as in an infant, or
         # the CSF has no signal
-        if use_amap or opts.save_lesions:
+        if find_lesions:
             raise RuntimeError(
                 "AMAP and the detection of lesions need a T1 contrast (CSF darker than "
                 f"GM darker than WM), which this image does not have: {exc}"
@@ -1486,27 +1487,13 @@ def run_segment():
             p0_large, verbose=bool(verbose and debug)
         )
 
-    if use_amap or opts.save_lesions:
-        (
-            p1_large,
-            p2_large,
-            p3_large,
-            discrepancy_large,
-            wmh_value,
-            ind_wmh,
-        ) = handle_lesions(
-            t1,
-            affine,
-            brain_large,
-            p0_large,
-            p0_large_orig,
-            p1_large,
-            p2_large,
-            p3_large,
-            use_amap,
-            device,
-            full_discrepancy=debug,
+    if find_lesions:
+        discrepancy_large, wmh_value, ind_wmh = handle_lesions(
+            t1, affine, brain_global, p0_large_orig, device, full_discrepancy=debug
         )
+        del brain_global
+        if use_amap:
+            p1_large, p2_large = lesions_to_wm(p1_large, p2_large, ind_wmh)
     else:
         discrepancy_large = None
 
@@ -1529,7 +1516,7 @@ def run_segment():
     p0_large = nib.Nifti1Image(p0_value, p0_large.affine, p0_large.header)
     del mask_large_value
 
-    if use_amap or opts.save_lesions:
+    if find_lesions:
         p0_value = p0_large.get_fdata().copy()
         np.clip(p0_value, 0, 3, out=p0_value)
         p0_value[ind_wmh] += wmh_value[ind_wmh]

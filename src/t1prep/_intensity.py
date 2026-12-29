@@ -7,7 +7,7 @@ import numpy as np
 __all__ = ["apply_LAS"]
 
 
-def apply_LAS(t1, label, verbose=False, peaks=None):
+def apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0):
     """Map an image onto the scale of its tissues, with levels that vary over it.
 
     libCAT's local adaptive segmentation (``cat_surf.vol_las``, the tool
@@ -24,6 +24,9 @@ def apply_LAS(t1, label, verbose=False, peaks=None):
             None: estimated from the image and the label map.  A given peak
             is where that tissue ends up; its level still varies over the
             image.
+        strength: 1: the local levels of the tissues; 0: one level per tissue
+            for the whole image, which keeps the contrast of lesions; in
+            between: a blend.
 
     Returns:
         The image on the scale CSF 1/3, GM 2/3, WM 1.
@@ -40,6 +43,7 @@ def apply_LAS(t1, label, verbose=False, peaks=None):
         t1.header.get_zooms()[:3],
         peaks=peaks,
         hold_peaks=True,
+        strength=strength,
         verbose=verbose,
     )["las"]
     return nib.Nifti1Image(las, t1.affine, t1.header)

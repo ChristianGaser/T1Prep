@@ -552,8 +552,8 @@ the detected lesions and 0 elsewhere; in the label map (`p0`) lesions read
 `3 + p`.  A lesion is a connected region of `p > 0.1` of at least 30 mm³ in
 deep white matter, outside the deep grey nuclei.  The WMH volume in the report
 is the volume of these lesions (it is part of the WM volume, not added to it).
-With `--amap` the lesion map is AMAP's excess GM probability in deep white
-matter, as before.  How the map was calibrated and what it achieves on
+With `--amap` the lesions are the same, and grey matter AMAP finds in them goes
+back to white matter.  How the map was calibrated and what it achieves on
 simulated brains is described in `evaluation/PHANTOM.md`.
 
 `--debug` additionally writes the map the lesion probability is read from

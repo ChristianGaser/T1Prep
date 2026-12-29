@@ -64,7 +64,7 @@ def _patch_lesions(m):
         _STASH["diff"] = np.asarray(ev["diff"].dataobj, np.float32).copy()
         _STASH["prior"] = np.asarray(ev["prior"], np.float32)
         _STASH["cand"] = ev["candidates"].astype(np.float32)
-        _STASH["deepgm"] = m._deep_gm(a[0], a[1], a[3], a[9]).astype(np.float32)
+        _STASH["deepgm"] = m._deep_gm(a[0], a[1], a[3], a[4]).astype(np.float32)
         return ev
 
     m.lesion_signal = lesion_signal
