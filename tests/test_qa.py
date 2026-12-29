@@ -124,6 +124,17 @@ class TestLowLevelHelpers(unittest.TestCase):
         self.assertAlmostEqual(smoothed[24, 20, 20] / peak, 0.5, places=2)
 
 
+class TestMedianMemoryLayout(unittest.TestCase):
+    def test_c_and_f_order_give_the_same_values(self):
+        volume = np.random.default_rng(0).normal(size=(10, 11, 12)).astype(np.float32)
+        mask = np.zeros(volume.shape, bool)
+        mask[2:8, 2:9, 2:10] = True
+        filtered = qa._median3(volume, mask)
+        self.assertFalse(np.array_equal(filtered, volume))
+        np.testing.assert_array_equal(
+            qa._median3(np.asfortranarray(volume), np.asfortranarray(mask)), filtered)
+
+
 class TestQualityMeasures(unittest.TestCase):
     """End-to-end behaviour of :func:`t1prep.qa.estimate_qa`."""
 

@@ -9,11 +9,13 @@ large lesions, and a lesion is kept or dropped as a whole.
 import nibabel as nib
 import numpy as np
 import pytest
+from scipy.ndimage import median_filter
 
 from t1prep._lesions import (
     WMH_CALIBRATION,
     WMH_PRIOR_EPS,
     _highpass,
+    _median_in_band,
     lesion_probability,
     lesions_to_wm,
     select_lesions,
@@ -132,3 +134,16 @@ def test_grey_matter_in_a_lesion_becomes_white_matter():
     np.testing.assert_allclose(p1, [0, 0.7, 0])
     np.testing.assert_allclose(p2, [1, 0.3, 0.9])
     np.testing.assert_array_equal(images[0].dataobj, gm)
+
+
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_the_banded_median_is_the_full_one_in_both_memory_layouts(order):
+    # Images read from NIfTI are in F order; writing through ``ravel`` of
+    # such an array changed a copy and the noise stayed in the lesion signal.
+    rng = np.random.default_rng(0)
+    volume = np.array(rng.normal(size=(12, 14, 16)), np.float32, order=order)
+    band = np.zeros(volume.shape, bool, order=order)
+    band[3:9, 2:11, 4:13] = True
+    out = _median_in_band(volume, band)
+    np.testing.assert_array_equal(out[band], median_filter(volume, size=3)[band])
+    np.testing.assert_array_equal(out[~band], volume[~band])

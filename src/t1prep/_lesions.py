@@ -85,7 +85,10 @@ def _median_in_band(volume, band):
     :func:`t1prep.qa._median3` the input dtype is preserved, so the result is
     bit-identical to the full filter rather than its float32 rounding.
     """
-    out = np.array(volume, copy=True)
+    # C order: the flat indices below count that way, and ``ravel`` of any
+    # other layout is a copy, which would lose the filtered values.
+    volume = np.ascontiguousarray(volume)
+    out = volume.copy()
     inner = np.array(band, dtype=bool)
     inner[[0, -1], :, :] = False
     inner[:, [0, -1], :] = False
@@ -93,7 +96,7 @@ def _median_in_band(volume, band):
     index = np.flatnonzero(inner)
     if index.size == 0:
         return out
-    flat = np.asarray(volume).ravel()
+    flat = volume.ravel()
     stride = np.array(
         [volume.shape[1] * volume.shape[2], volume.shape[2], 1], dtype=np.int64
     )
@@ -231,7 +234,7 @@ def lesion_signal(
     if full_discrepancy:
         diff = median_filter(diff, size=3)
     else:
-        diff = _median_in_band(np.ascontiguousarray(diff), box_dilate(candidates, 1))
+        diff = _median_in_band(diff, box_dilate(candidates, 1))
     diff = np.clip(diff, -1, 1)
 
     prior = get_atlas(

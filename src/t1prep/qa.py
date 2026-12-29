@@ -451,7 +451,8 @@ def _median3(volume: np.ndarray, mask: np.ndarray) -> np.ndarray:
     Returns:
         Filtered copy of *volume* (unchanged outside *mask*).
     """
-    out = volume.astype(np.float32, copy=True)
+    # C order, so that ``out.ravel()`` below is a view and not a copy
+    out = np.array(volume, dtype=np.float32, order="C")
     inner = mask.copy()
     inner[[0, -1], :, :] = False
     inner[:, [0, -1], :] = False
