@@ -22,10 +22,10 @@ from __future__ import annotations
 import numpy as np
 from tinygrad import Device, Tensor, TinyJit
 
-from . import Backend
+from . import Backend, Operations
 
 
-class TinygradBackend(Backend):
+class TinygradBackend(Backend, Operations):
     """Runs the architectures with tinygrad on its default accelerator or CPU."""
 
     name = "tinygrad"

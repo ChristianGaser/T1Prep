@@ -14,10 +14,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import Backend
+from . import Backend, Operations
 
 
-class TorchBackend(Backend):
+class TorchBackend(Backend, Operations):
     """Runs the architectures with PyTorch on CPU, MPS or CUDA."""
 
     name = "torch"

@@ -8,14 +8,22 @@ from .architectures import get_architecture
 from .backends import get_backend
 from .weights import load_safetensors
 
-__all__ = ["Network"]
+__all__ = ["Network", "read_network"]
+
+
+def read_network(path) -> tuple:
+    """The architecture and the weights (numpy, canonical names) of a safetensors file.
+
+    The architecture is the one the file's ``arch`` metadata names, or the
+    one its weight names identify.
+    """
+    arrays, metadata = load_safetensors(path)
+    architecture = get_architecture(metadata.get("arch"), arrays)
+    return architecture, architecture.canonical(arrays)
 
 
 class Network:
     """A trained network, ready to run.
-
-    The architecture is the one the file's ``arch`` metadata names, or the
-    one its weight names identify.
 
     Args:
         path: The network's safetensors file (:mod:`t1prep.nn.weights`).
@@ -29,11 +37,10 @@ class Network:
     """
 
     def __init__(self, path, backend: str | None = None, device="cpu"):
-        arrays, metadata = load_safetensors(path)
         self.path = Path(path)
-        self.architecture = get_architecture(metadata.get("arch"), arrays)
+        self.architecture, weights = read_network(path)
         self.backend = get_backend(backend)
-        self.weights = self.backend.load(self.architecture.canonical(arrays), device)
+        self.weights = self.backend.load(weights, device)
 
     def __call__(self, x):
         return self.backend.run(self.architecture.forward, self.weights, x)

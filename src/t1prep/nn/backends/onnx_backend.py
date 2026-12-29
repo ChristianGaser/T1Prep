@@ -1,6 +1,6 @@
 """The ONNX Runtime backend: the networks on the CPU, faster than torch.
 
-It does not compute operation by operation as the other backends do: the
+It does not compute operation by operation as the other backends do.  The
 first call of a network at an input shape records the architecture as an ONNX
 graph (:mod:`t1prep.nn.onnx_graph`), and ONNX Runtime runs that graph from
 then on.  Results differ from torch's in the last digits.
@@ -36,12 +36,12 @@ class OnnxBackend(Backend):
     name = "onnx"
 
     def __init__(self):
-        self._loaded: list = []
+        #: What :meth:`load` returned and is still in use, by identity.
+        self._loaded = weakref.WeakValueDictionary()
 
     def load(self, arrays, device):
         weights = _Weights(arrays)
-        self._loaded = [ref for ref in self._loaded if ref() is not None]
-        self._loaded.append(weakref.ref(weights))
+        self._loaded[id(weights)] = weights
         return weights
 
     @staticmethod
@@ -71,14 +71,5 @@ class OnnxBackend(Backend):
         return out if as_numpy else torch.from_numpy(out).to(x.device)
 
     def release(self):
-        for ref in self._loaded:
-            weights = ref()
-            if weights is not None:
-                weights.sessions.clear()
-
-    # The forward pass is recorded by t1prep.nn.onnx_graph, never evaluated here.
-    def _recorded(self, *args, **kwargs):
-        raise NotImplementedError("the onnx backend runs whole networks, see run()")
-
-    conv = conv_transpose = instance_norm = relu = max_pool = _recorded
-    cat = sigmoid = softmax = _recorded
+        for weights in list(self._loaded.values()):
+            weights.sessions.clear()

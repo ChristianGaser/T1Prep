@@ -5,7 +5,8 @@ in place of a backend: every operation becomes an ONNX node.  The graph holds
 the weights and has one input, ``x``, of a fixed shape, and one output, ``y``.
 The ``onnx`` backend runs these graphs in memory.  ``python -m
 t1prep.nn.onnx_graph --out-dir DIR`` writes those of the shipped networks to
-files, which run without Python: CAT-Surface's ``CAT_VolSkullstrip`` reads them.
+files, which run without Python: CAT-Surface's ``CAT_VolSkullstrip`` and
+``CAT_VolSegment -models`` read them.
 
 Instance norm is not ONNX's ``InstanceNormalization``: ONNX Runtime's CPU
 kernel for it (1.32) loses precision on whole volumes.  On the coarse
@@ -22,6 +23,8 @@ from pathlib import Path
 
 import numpy as np
 from onnx import TensorProto, checker, helper, numpy_helper, save
+
+from .backends import Operations
 
 __all__ = ["build_model", "write_models"]
 
@@ -61,8 +64,8 @@ class _Value:
         return self._binary("Mul", other, reverse=True)
 
 
-class _Recorder:
-    """The operations of :class:`~t1prep.nn.backends.Backend`, written down as nodes."""
+class _Recorder(Operations):
+    """Writes every operation down as a node instead of computing it."""
 
     def __init__(self):
         self.nodes: list = []
@@ -187,21 +190,15 @@ def write_models(out_dir, names=None) -> list:
         The paths of the files.
     """
     from . import models
-    from .architectures import get_architecture
-    from .weights import load_safetensors
+    from .network import read_network
 
     models.prepare_model_files()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
     for name in names or models.NETWORKS:
-        arrays, metadata = load_safetensors(models.model_path(name))
-        architecture = get_architecture(metadata.get("arch"), arrays)
-        model = build_model(
-            architecture.forward,
-            architecture.canonical(arrays),
-            models.INPUT_SHAPES[name],
-        )
+        architecture, weights = read_network(models.model_path(name))
+        model = build_model(architecture.forward, weights, models.INPUT_SHAPES[name])
         paths.append(out_dir / f"{name}.onnx")
         save(model, str(paths[-1]))
     return paths
@@ -216,7 +213,8 @@ def main(argv: list | None = None) -> int:
     parser = ArgumentParser(
         prog="python -m t1prep.nn.onnx_graph",
         description="Write T1Prep's networks as ONNX files (<network>.onnx), which run "
-        "without Python, for example in CAT-Surface's CAT_VolSkullstrip.",
+        "without Python, for example in CAT-Surface's CAT_VolSkullstrip and "
+        "CAT_VolSegment -models.",
     )
     parser.add_argument("--out-dir", required=True, help="output folder")
     parser.add_argument(

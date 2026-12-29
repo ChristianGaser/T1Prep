@@ -60,8 +60,7 @@ run them without Python, such as CAT-Surface:
 
 ONNX opset {opset}; ONNX Runtime 1.17 or newer runs them. All tensors are in single
 precision, `(batch, channel, x, y, z)` with the axes towards right, anterior and superior.
-The networks expect the image as T1Prep prepares it (`src/t1prep/stages`; CAT-Surface:
-`Lib/CAT_BrainNet.c`): cropped, resized and scaled in its own way for each of them.
+The networks expect the image as CAT-Surface prepares it (`Lib/CAT_BrainNet.c`): cropped, resized and scaled in its own way for each of them.
 
 The networks are those of [deepbet](https://github.com/wwu-mmll/deepbet) and
 [deepmriprep](https://github.com/wwu-mmll/deepmriprep) by the Medical Machine Learning Lab,
@@ -76,6 +75,9 @@ _NOTES = """\
 T1Prep's 21 networks as ONNX files, for programs that run them without Python:
 [CAT-Surface](https://github.com/ChristianGaser/CAT-Surface) (`CAT_VolSkullstrip`,
 `CAT_VolSegment -models`). **T1Prep itself does not need this release.**
+
+CAT-Surface's script gets them and ONNX Runtime:
+`CAT_DownloadTemplates --data-dir data networks_onnx onnxruntime`. By hand:
 
 1. Unpack `networks_onnx.tar.gz` ({mb} MB).
 2. Get the shared library of
@@ -131,6 +133,14 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _members(folder: Path) -> list:
+    """The files of *folder*, sorted, as ``(path, name in the archive)``."""
+    return [
+        (path, f"{folder.name}/{path.relative_to(folder).as_posix()}")
+        for path in sorted(p for p in folder.rglob("*") if p.is_file())
+    ]
+
+
 def pack(folder: Path, archive: Path) -> None:
     """Write *folder* into a ``.tar.gz`` that depends on nothing but its files.
 
@@ -138,10 +148,8 @@ def pack(folder: Path, archive: Path) -> None:
     """
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-            info = tarfile.TarInfo(
-                f"{folder.name}/{path.relative_to(folder).as_posix()}"
-            )
+        for path, name in _members(folder):
+            info = tarfile.TarInfo(name)
             info.size, info.mode = path.stat().st_size, 0o644
             with open(path, "rb") as file:
                 tar.addfile(info, file)
@@ -150,7 +158,7 @@ def pack(folder: Path, archive: Path) -> None:
             zipped.write(raw.getvalue())
 
 
-def manifest(folder: Path, archive: Path) -> str:
+def manifest(folder: Path, archive: Path) -> bytes:
     """The manifest: ``archive`` and ``file`` lines, as those of CAT-Templates.
 
     ``archive <sha256> <bytes> <name>`` and
@@ -158,11 +166,11 @@ def manifest(folder: Path, archive: Path) -> str:
     """
     data = archive.read_bytes()
     lines = [("archive", _sha256(data), str(len(data)), archive.name)]
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+    for path, name in _members(folder):
         data = path.read_bytes()
-        name = f"{folder.name}/{path.relative_to(folder).as_posix()}"
         lines.append(("file", _sha256(data), str(len(data)), archive.name, name))
-    return "".join("\t".join(line) + "\n" for line in lines)
+    # as bytes: line ends must not depend on the system, its checksum covers them
+    return "".join("\t".join(line) + "\n" for line in lines).encode()
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -190,10 +198,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         notice = (_ROOT / "NOTICE").read_text(encoding="utf-8")
         (folder / "LICENSE").write_bytes(license_text(notice).encode())
         pack(folder, archive)
-        text = manifest(folder, archive)
-    # as bytes: line ends must not depend on the system, the checksum covers them
-    (out / "networks.tsv").write_bytes(text.encode())
-    sha256 = _sha256(text.encode())
+        checksums = manifest(folder, archive)
+    (out / "networks.tsv").write_bytes(checksums)
+    sha256 = _sha256(checksums)
     size = archive.stat().st_size
     notes = _NOTES.format(mb=round(size / 1e6), sha256=sha256)
     (out / "notes.md").write_text(notes, encoding="utf-8")

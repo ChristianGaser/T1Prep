@@ -1,14 +1,15 @@
 """Backends: what runs the architectures.
 
-A backend is an operation table -- the handful of tensor operations the
-architectures call -- plus the plumbing to put weights on a device and to run
-a network on an input.  ``torch`` is the default and reproduces deepmriprep's
+A backend puts weights on a device and runs a network on an input.  Most
+compute the operations the architectures call one by one, as they come
+(:class:`Operations`); ``onnx`` runs whole graphs.  ``torch`` is the default and reproduces deepmriprep's
 TorchScript archives bit for bit on CPU and MPS; ``tinygrad`` (optional) runs on Metal,
 CUDA and AMD with its own kernels; ``onnx`` (optional) is ONNX Runtime on the
 CPU.  ``T1PREP_NN_BACKEND`` selects one.
 
-To add a backend, subclass :class:`Backend` in a new module of this package
-and list it in ``_BACKENDS``; nothing else needs to know about it.
+To add a backend, subclass :class:`Backend` (and :class:`Operations`, if it
+computes them itself) in a new module of this package and list it in
+``_BACKENDS``; nothing else needs to know about it.
 """
 
 from __future__ import annotations
@@ -17,7 +18,15 @@ import abc
 import importlib
 import os
 
-__all__ = ["BACKEND_ENV", "Backend", "backend_name", "backend_names", "get_backend"]
+__all__ = [
+    "BACKEND_ENV",
+    "CPU_ONLY",
+    "Backend",
+    "Operations",
+    "backend_name",
+    "backend_names",
+    "get_backend",
+]
 
 #: Environment variable that selects the backend.
 BACKEND_ENV = "T1PREP_NN_BACKEND"
@@ -30,6 +39,9 @@ _BACKENDS = {
     "onnx": "t1prep.nn.backends.onnx_backend:OnnxBackend",
 }
 
+#: Backends that compute on the CPU whatever device they are given.
+CPU_ONLY = {"onnx"}
+
 #: What to do when a backend's framework is missing.
 _INSTALL_HINTS = {
     "tinygrad": "pip install 'T1Prep[tinygrad]' (needs Python >= 3.11)",
@@ -39,37 +51,13 @@ _INSTALL_HINTS = {
 _INSTANCES: dict = {}
 
 
-class Backend(abc.ABC):
-    """Runs architectures: an operation table plus tensor plumbing.
+class Operations(abc.ABC):
+    """The tensor operations an architecture may use.
 
-    An architecture (:mod:`t1prep.nn.architectures`) sees only the operations
-    below and Python arithmetic (``+``, ``-``, ``*`` between tensors and with
-    numbers), on 5-D ``(N, C, D, H, W)`` tensors of the backend's own type.
-    Callers of :meth:`run` hand in numpy arrays or torch tensors and get the
-    same kind back, so they need not know which backend runs.
+    An architecture (:mod:`t1prep.nn.architectures`) sees only these and Python
+    arithmetic (``+``, ``-``, ``*`` between tensors and with numbers), on 5-D
+    ``(N, C, D, H, W)`` tensors of whatever type the implementation has.
     """
-
-    #: Name under which the backend is registered.
-    name: str = ""
-
-    # -- plumbing ------------------------------------------------------------
-
-    @abc.abstractmethod
-    def load(self, arrays: dict, device) -> dict:
-        """Put numpy weight *arrays* on *device*, a torch-style device or its name."""
-
-    @abc.abstractmethod
-    def run(self, forward, weights: dict, x):
-        """Evaluate ``forward(self, weights, x)`` without gradients.
-
-        A numpy *x* gives a numpy result.  A torch *x* gives a torch result:
-        with the torch backend on the weights' device, otherwise on *x*'s.
-        """
-
-    def release(self) -> None:
-        """Free what is kept between calls (caches, captured graphs); weights stay."""
-
-    # -- operations ----------------------------------------------------------
 
     @abc.abstractmethod
     def conv(self, x, w, b=None, stride=1, padding=0):
@@ -102,6 +90,32 @@ class Backend(abc.ABC):
     @abc.abstractmethod
     def softmax(self, x):
         """Softmax over the channels."""
+
+
+class Backend(abc.ABC):
+    """Holds the weights of networks and runs them.
+
+    Callers of :meth:`run` hand in numpy arrays or torch tensors and get the
+    same kind back, so they need not know which backend runs.
+    """
+
+    #: Name under which the backend is registered.
+    name: str = ""
+
+    @abc.abstractmethod
+    def load(self, arrays: dict, device) -> dict:
+        """Put numpy weight *arrays* on *device*, a torch-style device or its name."""
+
+    @abc.abstractmethod
+    def run(self, forward, weights: dict, x):
+        """Evaluate the forward pass ``forward(operations, weights, x)`` without gradients.
+
+        A numpy *x* gives a numpy result.  A torch *x* gives a torch result:
+        with the torch backend on the weights' device, otherwise on *x*'s.
+        """
+
+    def release(self) -> None:
+        """Free what is kept between calls (caches, captured graphs); weights stay."""
 
 
 def backend_names() -> list:
