@@ -80,7 +80,14 @@ Longitudinal / advanced flags:
 - `--hemi`: keep the hemispheric partitions of the label map (`mri/lh.seg.*`, `mri/rh.seg.*`; with `--bids` `*_hemi-L_seg.*`, `*_hemi-R_seg.*`). Surface estimation creates them as its input and removes them afterwards unless `--hemi` or `--debug` is given; after a failed surface estimation they stay. To run the surfaces later with `--no-seg`, write them with `--no-surf --hemi` first.
 
 Segmentation refinement:
-- `--no-vessel`: disable the blood-vessel correction.
+- `--no-vessel`: keep blood vessels that the segmentation calls grey or white
+  matter. By default they become CSF before AMAP and the surfaces: arteries,
+  which can be brighter than white matter (at 7 T above all), veins and the
+  large sinuses. The cortex beside them came out too thick otherwise. They are
+  found from an atlas of vessels in angiograms, their distance to the white
+  matter, intensity and label (`cat_surf.vol_vessels`). In a person whose sinus
+  is small on one side the outer rim of the cortex there can be lost as well.
+  The option also switches off the correction before the thickness estimation.
 - Non-cortical grey matter removal (always on, no flag). This step fixes a
   partial-volume artefact: a voxel that is half white matter and half CSF has
   grey-matter intensity, so the ventricle rims, the brain stem and the
@@ -118,7 +125,7 @@ Segmentation refinement:
   (GM - CSF) / (WM - CSF) below 0.35, against 0.48-0.54 on the test data.
 - Images without the usual contrast. If CSF, GM and WM do not get brighter in
   this order (infants, or a stripped scan whose CSF was set to zero), the local
-  intensity normalisation and the blood vessel correction are left out with a
+  intensity normalisation and the removal of blood vessels are left out with a
   warning, and the image is only scaled to WM = 1; `--amap` and `--lesions`, which need that contrast, stop.
 - Brains without two complete hemispheres (after a hemispherectomy, or with a
   very large lesion). Tissue maps, volumes and ROIs are written, but the run then
@@ -338,13 +345,13 @@ It runs in two passes:
 
 The brain mask is where the posteriors of GM, WM and CSF add up to at least
 0.5 (the largest component, its holes filled). Everything after the
-segmentation runs as it does by default: the dura removal, LAS, the vessel correction, the non-cortical grey matter,
-the lesions, the shooting and the surfaces. With `--amap`, AMAP starts from
+segmentation runs as it does by default: the removal of dura and blood vessels,
+LAS, the non-cortical grey matter, the lesions, the shooting and the surfaces. With `--amap`, AMAP starts from
 the unified segmentation instead of the network's, as CAT12 starts it from
 SPM's. The report records the method, its settings and the volumes of all
 six classes under `software.segmentation`.
 
-It needs cat-surf 1.2.9 or newer and the six-class shooting templates
+It needs cat-surf 1.2.10 or newer and the six-class shooting templates
 `Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
 as uint16). They are the same files the default shooting registration reads
 GM and WM from, and are downloaded on first use (see above). From Python,

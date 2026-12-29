@@ -1,7 +1,7 @@
 """Unified segmentation in place of deepbet, the affine fit and deepmriprep's networks.
 
 ``--unified-seg`` hands the first stages of the volume pipeline to
-``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.9): SPM's unified segmentation
+``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.10): SPM's unified segmentation
 -- a mixture of Gaussians per class, a smooth bias field and tissue priors --
 whose priors, a series of shooting templates with six classes (GM, WM, CSF,
 bone, soft tissue, air), are deformed onto the image by geodesic shooting.
@@ -157,7 +157,7 @@ AFFINE_PASS = {"sanlm": False, "ornlm": False, "affine_weight": True, "tpl_affin
                "skullstripped": -1}
 
 #: The first cat-surf release that knows every option above.
-MIN_CAT_SURF = "1.2.9"
+MIN_CAT_SURF = "1.2.10"
 
 #: :func:`shooting_qa` flags a deformation of the priors with Jacobian
 #: determinants above this (template volume per template volume): the

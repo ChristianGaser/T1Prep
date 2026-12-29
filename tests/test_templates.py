@@ -45,8 +45,8 @@ class TestManifest(unittest.TestCase):
         # by name in the code; a release that lost one would fail every run
         for folder, names in {
             _MNI: [*(f"Template_{k}_GS.nii.gz" for k in range(5)),
-                   "Template_05mm_bet.nii.gz", "csf_TPM.nii.gz",
-                   "cat_bloodvessels.nii.gz", "cat_wmh.nii.gz",
+                   "Template_05mm_bet.nii.gz", "cat_angiogram.nii.gz",
+                   "cat_wmh.nii.gz",
                    "IBSR.nii.gz", "IBSR.csv",
                    "Neuromorphometrics.nii.gz", "Neuromorphometrics.csv",
                    "tpl-MNI152NLin6Asym_to-MNI152NLin2009cAsym_desc-disp_xfm.nii.gz",

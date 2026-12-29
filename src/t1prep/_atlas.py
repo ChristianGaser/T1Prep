@@ -114,17 +114,12 @@ def warp_atlas(atlas: nib.Nifti1Image, warp_yx: torch.Tensor, device) -> nib.Nif
     return nib.Nifti1Image(data, affine, header)
 
 
-def resample_to(img, target_affine, target_shape, device="cpu", channel=None,
-                 nearest=False):
+def resample_to(img, target_affine, target_shape, device="cpu", nearest=False):
     """Trilinear resample *img* onto the grid given by affine and shape.
 
-    ``get_atlas`` resizes the template array onto the target dimensions and so
-    silently assumes both cover the same field of view.  That holds for the
-    label atlases it is used with, but ``cat_bloodvessels.nii.gz`` lives on the
-    SPM TPM grid (origin -90/-126/-72) while T1Prep works on the shooting
-    template grid (origin -84/-120/-72).  A plain resize would misplace the
-    prior by several millimetres, which matters most exactly where it is used
-    -- around the insula.  So the real affines are honoured here.
+    A plain resize of the template array onto the target dimensions would
+    assume that both cover the same field of view, which Neuromorphometrics
+    does not share with the working grid.
 
     The sampling grid is built at roughly the template resolution and only
     then resized to the target shape, so the explicit coordinate array stays
@@ -136,8 +131,6 @@ def resample_to(img, target_affine, target_shape, device="cpu", channel=None,
     """
     img = nib.as_closest_canonical(img)
     data = np.asanyarray(img.dataobj, dtype=np.float32)
-    if channel is not None:
-        data = data[..., channel]
 
     target_affine = np.asarray(target_affine, dtype=float)
     target_shape = np.asarray(target_shape, dtype=int)[:3]
@@ -278,47 +271,6 @@ def get_atlas(
         atlas_np = atlas_np.astype(np.float32)
 
     return nib.Nifti1Image(atlas_np, transform, header)
-
-
-def get_regions_mask(
-    atlas: nib.Nifti1Image,
-    atlas_name: str,
-    region_name: list[str],
-) -> np.ndarray:
-    """Return a binary mask for a set of regions in a label atlas.
-
-    This helper reads the ROI definition CSV associated with ``atlas_name``
-    (``<atlas_name>.csv``), maps region
-    name to their numeric IDs, and returns a boolean mask where
-    voxels belonging to any of the requested regions are ``True``.
-
-    Parameters
-    ----------
-    atlas : nib.Nifti1Image
-        Label atlas image in the same space as the desired mask.
-    atlas_name : str
-        Base name of the atlas (e.g. ``"ibsr"``). The corresponding CSV
-        file is ``<atlas_name>.csv`` beside the atlas and
-        must contain at least the columns ``ROIid`` and ``ROIabbr``.
-    region_name : list of str
-        List of ROI name (``"ROIname"``) to include in the mask (e.g.
-        ``["Left Cerebellum White Matter", "Right Cerebellum White Matter"]``).
-
-    Returns
-    -------
-    np.ndarray
-        Boolean array with the same shape as ``atlas.get_fdata()``, where
-        ``True`` indicates voxels belonging to any of the requested
-        regions.
-
-    """
-    rois = pd.read_csv(resolve_template_file(atlas_name, ".csv"), sep=";")[
-        ["ROIid", "ROIname"]
-    ]
-    regions = dict(zip(rois.ROIname, rois.ROIid))
-    atlas_data = np.round(atlas.get_fdata())
-    region_ids = [regions[r] for r in region_name if r in regions]
-    return np.isin(atlas_data, region_ids)
 
 
 def roi_table(csv_path, template_ids) -> pd.DataFrame:

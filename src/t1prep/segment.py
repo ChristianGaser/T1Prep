@@ -78,11 +78,7 @@ from ._intensity import apply_LAS, scale_to_wm, wm_level
 from ._lesions import handle_lesions, lesions_to_wm
 from ._partition import get_partition
 from ._segment_utils import normalize_to_sum1
-from .vessels import (
-    apply_blood_vessel_correction,
-    blood_vessel_prior,
-    protected_regions,
-)
+from .vessels import remove_vessels, vessel_atlas
 from .nn.backends import get_backend
 from .nn.models import prepare_model_files
 from .templates import MNI_FOLDER, prepare_template_files
@@ -1399,22 +1395,6 @@ def run_segment():
     p0_large_orig = p0_large if find_lesions else None
     brain_global = None
 
-    # Regions the vessel correction must not touch, and the MRA-derived
-    # spatial prior.  Both only depend on the grid, so they are built once
-    # here and reused by the post-segmentation cleanup further down.
-    if vessel > 0:
-        protect = protected_regions(p0_large.affine, p0_large.shape, device)
-        try:
-            bv_prior = blood_vessel_prior(
-                p0_large.affine, p0_large.shape, device=device
-            )
-        except (FileNotFoundError, OSError) as exc:
-            if verbose:
-                print(f"Blood vessel prior unavailable ({exc}); continuing without it")
-            bv_prior = None
-    else:
-        protect, bv_prior = None, None
-
     # LAS comes first and AMAP last, as in CAT12 (cat_main.m l. 399-444): the
     # vessel correction needs the tissue levels, and AMAP must not see vessels
     # at WM intensity, which would bias its tissue peaks.
@@ -1432,31 +1412,22 @@ def run_segment():
             ) from exc
         print(
             "Warning: no T1 contrast between CSF, GM and WM: the image is only "
-            "scaled to WM = 1, and blood vessels are not corrected."
+            "scaled to WM = 1, and blood vessels are not removed."
         )
         brain_large = scale_to_wm(brain_large, p0_large)
         vessel = 0
+    warp_template = prep.warp_template
     if vessel > 0:
-        brain_large, p0_large = apply_blood_vessel_correction(
-            brain_large,
-            p0_large,
-            strength=vessel,
-            protect=protect,
-            bv_prior=bv_prior,
-            device=device,
-            verbose=bool(verbose and debug),
-            mri_dir=mri_dir,
-            out_name=out_name,
-            ext=ext,
-        )
-
-    protect = bv_prior = None  # not needed from here on
+        atlas = vessel_atlas(p0_large, lambda img: _to_template_space(img, warp_template))
+        brain_large, p0_large, vessel_ml = remove_vessels(brain_large, p0_large, atlas)
+        del atlas
+        if verbose and debug:
+            print(f"Blood vessels: {vessel_ml:.2f} ml of tissue became CSF")
 
     if debug:
         nib.save(brain_large, f"{mri_dir}/{out_name}_brain_large_tmp.{ext}")
         nib.save(p0_large, f"{mri_dir}/{out_name}_seg_large.{ext}")
 
-    warp_template = prep.warp_template
     # Native volume per template volume.  The affine maps normalised
     # coordinates of the 0.5 mm affine template (align_corners: -1 and +1 are
     # the corner voxel centres).  deepmriprep's nifti_volume used the
