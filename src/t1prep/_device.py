@@ -93,20 +93,16 @@ def resolve_device() -> Tuple[torch.device, bool]:
 def mps_routing_requested() -> bool:
     """Whether the caller explicitly asked for the MPS-everywhere path.
 
-    Running the registrations on MPS is **opt-in** (``T1PREP_DEVICE=mps``)
-    rather than automatic.  It makes them faster, but on a 24 GB machine a
-    full run exhausts unified memory: the pure-PyTorch spline resampler in
-    ``spline_resize`` materialises ~27 index/gather temporaries per call over
-    volumes of tens of millions of voxels, and MPS executes asynchronously, so
-    Python queues far more allocations than the GPU has retired.  Capping
-    ``PYTORCH_MPS_HIGH_WATERMARK_RATIO`` does not help, which means the memory
-    is live rather than reclaimable cache.
+    Placing the atlases on MPS is **opt-in** (``T1PREP_DEVICE=mps``) rather
+    than automatic: MPS executes asynchronously, so Python queues more
+    allocations than the GPU has retired, and a full run could exhaust the
+    unified memory of a 24 GB machine.
     """
     return os.environ.get(_DEVICE_ENV, "auto").strip().lower() == "mps"
 
 
 def stage_device() -> torch.device:
-    """Device of the registrations taken over from deepmriprep.
+    """Device of the stages that place atlases and tissue maps.
 
     The device :func:`resolve_device` selects, except MPS, which they use only
     when :func:`mps_routing_requested`.

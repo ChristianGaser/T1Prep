@@ -12,7 +12,6 @@ thresholds) was 0.6% off, up to 1 mm at the far edges.
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import nibabel as nib
 import numpy as np
@@ -95,9 +94,7 @@ class TestWorkingGridTemplate(unittest.TestCase):
 
 class TestPreprocessGrid(unittest.TestCase):
     def _template_passed(self, *args, **kwargs):
-        # the networks are not what is under test here
-        with mock.patch.multiple(preprocess, BrainExtraction=mock.DEFAULT, BrainSegmentation=mock.DEFAULT):
-            return preprocess.Preprocess(*args, **kwargs).affine_template
+        return preprocess.Preprocess(*args, **kwargs).affine_template
 
     def test_the_working_grid_replaces_the_header_geometry(self):
         template = self._template_passed(no_gpu=True)

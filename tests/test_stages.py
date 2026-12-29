@@ -1,16 +1,14 @@
-"""T1Prep's image stages (:mod:`t1prep.stages`): deepmriprep's, without deepmriprep.
+"""T1Prep's image stages (:mod:`t1prep.stages`) on libCAT and stand-in networks.
 
-A full run is checked end to end elsewhere (byte-identical to the one
-through deepmriprep's classes).  These tests pin the structure -- what the
-pipeline imports, what the stages are built from -- and compare each piece
-taken over from deepbet or deepmriprep with the original, networks stubbed,
-wherever the original is installed.
+What happens around the networks is libCAT's and tested there against deepbet's
+and deepmriprep's code (``tests/test_brainnet.c`` of CAT-Surface).  These tests
+hold what T1Prep adds: that the networks are found and run where they should,
+and that images, grids and matrices are handed over correctly.
 """
 
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,16 +22,21 @@ if str(_SRC) not in sys.path:
 
 import torch  # noqa: E402
 
-from t1prep.nn.models import all_models_present  # noqa: E402
-from t1prep.stages import preprocess, segmentation, skullstrip  # noqa: E402
+from t1prep.stages import networks, preprocess  # noqa: E402
+
+GRID = (339, 411, 339)
 
 
-def _original(case, module, name):
-    """*name* from deepbet's or deepmriprep's *module*; skips *case* without it."""
-    try:
-        return getattr(__import__(module, fromlist=[name]), name)
-    except ImportError:
-        case.skipTest(f"{module.split('.')[0]} not installed")
+def _brighter_half(name, x):
+    """Stand-in for deepbet's networks: probability 1 where the input is bright."""
+    bright = (x > (x.min() + x.max()) / 2).astype(np.float32)
+    return np.concatenate([1 - bright, bright], axis=1)
+
+
+def _preprocess(run):
+    prep = preprocess.Preprocess(no_gpu=True)
+    prep.networks = mock.Mock(side_effect=run, device=torch.device("cpu"))
+    return prep
 
 
 class TestStructure(unittest.TestCase):
@@ -43,7 +46,11 @@ class TestStructure(unittest.TestCase):
             "import sys, t1prep.segment; "
             "print(sorted(m for m in sys.modules if m.split('.')[0] in ('deepmriprep', 'deepbet')))"
         )
-        env = {**os.environ, "PYTHONPATH": str(_SRC), "T1PREP_NO_TRACK": "1"}
+        env = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(_SRC), *sys.path[1:]]),
+            "T1PREP_NO_TRACK": "1",
+        }
         out = subprocess.run(
             [sys.executable, "-W", "ignore", "-c", code],
             env=env,
@@ -53,214 +60,180 @@ class TestStructure(unittest.TestCase):
         )
         self.assertEqual(out.stdout.strip().splitlines()[-1], "[]")
 
-    def test_the_stages_run_on_t1preps_networks(self):
-        if not all_models_present():
-            self.skipTest("model weights not available")
-        prep = preprocess.Preprocess(no_gpu=True)
-        self.assertIsInstance(prep.brain_extract, skullstrip.BrainExtraction)
-        self.assertIsInstance(prep.brain_segment, segmentation.BrainSegmentation)
-        self.assertEqual(prep.device.type, "cpu")
+
+class TestNetworks(unittest.TestCase):
+    def test_a_network_is_loaded_once_and_when_it_is_needed(self):
+        loaded = []
+
+        def load(name, backend, device):
+            loaded.append((name, backend, device.type))
+            return lambda x: 2 * x
+
+        with (
+            mock.patch.dict(os.environ, {"T1PREP_NN_BACKEND": "torch"}),
+            mock.patch.object(networks, "load_network", load),
+        ):
+            run = networks.Networks(no_gpu=True)
+            self.assertEqual(loaded, [])
+            for _ in range(2):
+                out = run("segmentation_model", np.ones((1, 1, 2, 2, 2), np.float32))
+        self.assertEqual(loaded, [("segmentation_model", "torch", "cpu")])
+        self.assertEqual(float(out.max()), 2.0)
+
+    def test_where_the_networks_compute(self):
+        """It decides which device the GPU lock is taken for."""
+        mps = torch.device("mps")
+        with mock.patch.object(networks, "resolve_device", lambda: (mps, False)):
+            for backend, expected in (
+                ("torch", "mps"),
+                ("tinygrad", "mps"),
+                ("onnx", "cpu"),
+            ):
+                with (
+                    self.subTest(backend=backend),
+                    mock.patch.dict(os.environ, {"T1PREP_NN_BACKEND": backend}),
+                ):
+                    self.assertEqual(networks.Networks().device.type, expected)
+                    self.assertEqual(networks.Networks(no_gpu=True).device.type, "cpu")
 
 
 class TestSkullStrip(unittest.TestCase):
-    """The port against deepbet's own class, both with the same stubbed networks."""
-
-    SHAPE = (40, 48, 36)
-
-    def setUp(self):
+    def test_the_brain_keeps_the_grid_of_the_scan(self):
         rng = np.random.default_rng(0)
-        self.volume = rng.random(self.SHAPE, dtype=np.float32) * 50
-        self.volume[8:32, 8:40, 6:30] += (
-            500 + rng.random((24, 32, 24), dtype=np.float32) * 400
-        )
-        self.probability = (self.volume > 100).astype(np.float32)
-        self.box = tuple(slice(0, s) for s in self.SHAPE)
+        head = rng.random((40, 48, 36), dtype=np.float32) * 50
+        head[8:32, 8:40, 6:30] += 500
+        inside = np.zeros(head.shape, bool)
+        inside[8:32, 8:40, 6:30] = True
+        ras = nib.Nifti1Image(head, np.eye(4))
+        for codes in ("RAS", "LPI", "PIR"):
+            orientation = nib.orientations.axcodes2ornt(codes)
+            t1 = ras.as_reoriented(orientation)
+            truth = nib.Nifti1Image(inside.astype(np.uint8), np.eye(4)).as_reoriented(
+                orientation
+            )
+            before = t1.get_fdata().copy()
+            with self.subTest(orientation=codes):
+                out = _preprocess(_brighter_half).run_bet(t1)
+                np.testing.assert_array_equal(out["mask"].affine, t1.affine)
+                np.testing.assert_array_equal(out["mask"].dataobj, truth.dataobj)
+                self.assertEqual(out["mask"].get_data_dtype(), np.uint8)
+                np.testing.assert_array_equal(
+                    out["brain"].dataobj, before * (np.asarray(truth.dataobj) > 0)
+                )
+                np.testing.assert_array_equal(t1.get_fdata(), before)
 
-    def _strip(self, cls, img):
-        """Run *cls* (deepbet's or T1Prep's) on *img* with the stub's probability."""
-        stage = cls.__new__(cls)  # no networks
-        if hasattr(cls, "probability"):
-            stage.probability = lambda x, *a, **k: (self.probability.copy(), self.box)
-            return stage(img)
-        stage.bbox = self.box
-        stage.run_model = lambda x, *a, **k: self.probability.copy()
-        brain, mask, _ = stage.run(img, threshold=0.5, n_dilate=0)
-        return brain, mask
-
-    def _images(self, affine):
-        """The volume as an in-memory float32 image and as int16 and float32 files."""
-        ornt = nib.io_orientation(affine)
-        stored = nib.apply_orientation(
-            self.volume, nib.orientations.ornt_transform([[0, 1], [1, 1], [2, 1]], ornt)
-        )
-        stored = np.ascontiguousarray(stored)
-        yield "memory", lambda: nib.Nifti1Image(stored.copy(), affine)
-        folder = tempfile.mkdtemp()
-        for dtype in (np.float32, np.int16):
-            path = os.path.join(folder, f"t1_{np.dtype(dtype).name}.nii")
-            nib.save(nib.Nifti1Image(stored.astype(dtype), affine), path)
-            yield np.dtype(dtype).name, lambda p=path: nib.load(p)
-
-    def test_the_port_is_deepbet_and_leaves_the_input_alone(self):
-        Original = _original(self, "deepbet.bet", "BrainExtraction")
-        orientations = {
-            "RAS": np.eye(4),
-            "LAS": np.diag([-1.0, 1, 1, 1]),
-            "PIR": np.array(
-                [[0, 0, -1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1.0]]
-            ),
-        }
-        for label, affine in orientations.items():
-            for source, load in self._images(affine):
-                with self.subTest(orientation=label, source=source):
-                    theirs = self._strip(Original, load())
-                    img = load()
-                    before = img.get_fdata(dtype=np.float32).copy()
-                    ours = self._strip(skullstrip.BrainExtraction, img)
-                    np.testing.assert_array_equal(
-                        img.get_fdata(dtype=np.float32), before
-                    )
-                    for a, b in zip(ours, theirs):
-                        np.testing.assert_array_equal(
-                            np.asanyarray(a.dataobj), np.asanyarray(b.dataobj)
-                        )
-                        self.assertEqual(
-                            np.asanyarray(a.dataobj).strides,
-                            np.asanyarray(b.dataobj).strides,
-                        )
-                        np.testing.assert_array_equal(a.affine, b.affine)
-                    self.assertEqual(ours[1].get_data_dtype(), np.uint8)
-
-    def test_the_helpers_are_deepbet_s(self):
-        keep_largest = _original(
-            self, "deepbet.utils", "keep_largest_connected_component"
-        )
-        normalize = _original(self, "deepbet.utils", "normalize")
+    def test_the_mask_keeps_codes_and_units_of_the_scan(self):
         rng = np.random.default_rng(2)
-        mask = rng.random((24, 24, 24)) > 0.6
-        np.testing.assert_array_equal(
-            skullstrip.keep_largest_connected_component(mask.copy()),
-            keep_largest(mask.copy()),
+        head = rng.random((30, 30, 30), dtype=np.float32)
+        head[8:22, 8:22, 8:22] += 20
+        t1 = nib.Nifti1Image(head, np.eye(4))
+        t1.set_sform(np.eye(4), code=1)
+        t1.set_qform(np.eye(4), code=1)
+        t1.header.set_xyzt_units("mm")
+        header = _preprocess(_brighter_half).run_bet(t1)["mask"].header
+        self.assertEqual((int(header["sform_code"]), int(header["qform_code"])), (1, 1))
+        self.assertEqual(header.get_xyzt_units()[0], "mm")
+
+    def test_the_error_of_a_network_comes_through(self):
+        def broken(name, x):
+            raise MemoryError("no memory on the GPU")
+
+        t1 = nib.Nifti1Image(
+            np.random.default_rng(1).random((20, 20, 20), np.float32), np.eye(4)
         )
-        x = torch.from_numpy(rng.random((8, 8, 8), dtype=np.float32))
-        self.assertTrue(
-            torch.equal(skullstrip.normalize(x, 0.1, 0.9), normalize(x, 0.1, 0.9))
-        )
-
-
-class TestSegmentation(unittest.TestCase):
-    def test_patch_weights_are_deepmriprep_s(self):
-        get_patch_slices = _original(self, "deepmriprep.segment", "get_patch_slices")
-        get_patch_weights = _original(self, "deepmriprep.segment", "get_patch_weights")
-        corners = np.array([[0, 0, 0], [16, 8, 0], [32, 32, 16]])
-        ours = [
-            (slice(None), slice(None))
-            + tuple(slice(int(c), int(c) + 32) for c in corner)
-            for corner in corners
-        ]
-        sigma = 10.0 * torch.ones(3)
-        expected = get_patch_weights(
-            get_patch_slices(corners, (32,) * 3), (64,) * 3, (32,) * 3, sigma
-        )
-        for a, b in zip(
-            segmentation._patch_weights(ours, (64,) * 3, (32,) * 3, sigma), expected
-        ):
-            self.assertTrue(torch.equal(a, b))
-
-    def test_the_result_comes_back_on_the_working_grid(self):
-        stage = segmentation.BrainSegmentation.__new__(
-            segmentation.BrainSegmentation
-        )  # no networks
-        stage.device, stage.fill_holes, stage.chunk_conv = (
-            torch.device("cpu"),
-            True,
-            True,
-        )
-        stage.coarse = lambda x: torch.ones_like(x)
-        stage.refine = lambda x, p0: 2 * p0
-        x = torch.rand(1, 1, 339, 411, 339)
-        p0 = stage(x)
-        self.assertEqual(p0.shape, x.shape)
-        self.assertEqual(float(p0[0, 0, 1, 15, 0]), 2.0)  # inside the crop
-        self.assertEqual(float(p0[0, 0, 0, 0, 0]), 0.0)  # in the padding
-
-
-class TestTheGpuLock(unittest.TestCase):
-    def test_a_stage_that_computes_on_mps_locks_it(self):
-        """Also where the networks run on the CPU: the masking after them does not."""
-        mps = torch.device("mps")
-        for backend in ("torch", "tinygrad", "onnx"):
-            for requested, stage in ((None, "cpu"), ("mps", "mps")):
-                env = {"T1PREP_NN_BACKEND": backend, "T1PREP_DEVICE": requested or ""}
-                with (
-                    self.subTest(backend=backend, device=requested),
-                    mock.patch.dict(os.environ, env),
-                    mock.patch.object(preprocess, "resolve_device", lambda: (mps, False)),
-                    mock.patch("t1prep._device.resolve_device", lambda: (mps, False)),
-                ):
-                    prep = preprocess.Preprocess.__new__(preprocess.Preprocess)
-                    prep._no_gpu, prep.device = False, preprocess.stage_device()
-                    self.assertEqual(prep.device.type, stage)
-                    # ONNX Runtime leaves the GPU alone, the other backends use it
-                    expected = stage if backend == "onnx" else "mps"
-                    self.assertEqual(prep._network_device().type, expected)
-
-
-class _StubRegistration:
-    """Stands in for torchreg's AffineRegistration: identity, no optimisation."""
-
-    def __init__(self, **settings):
-        self.settings = settings
-        self._loss = 0.25
-
-    def __call__(self, moving, static, return_moved=True):
-        self.shapes = moving.shape, static.shape
-
-    def get_affine(self):
-        return torch.eye(3, 4)[None]
+        with self.assertRaisesRegex(MemoryError, "on the GPU"):
+            _preprocess(broken).run_bet(t1)
 
 
 class TestAffineRegistration(unittest.TestCase):
-    def test_the_brain_is_resampled_through_libcat(self):
-        prep = preprocess.Preprocess.__new__(preprocess.Preprocess)  # no networks
-        prep.device = torch.device("cpu")
-        prep.affine_template = nib.Nifti1Image(np.ones((6, 7, 8), np.uint8), np.eye(4))
-        brain = nib.Nifti1Image(
-            np.random.default_rng(0).random((9, 9, 9), dtype=np.float32), np.eye(4)
+    """The brain lands where the registration of the head says, with its size fitted."""
+
+    def _register(self, world, background=0.0):
+        head = np.zeros((60, 70, 60), np.float32)
+        head[15:45, 10:50, 15:45] = 100.0
+        affine = np.diag([4.0, 4.0, 4.0, 1.0])
+        affine[:3, 3] = -120
+        t1 = nib.Nifti1Image(head, affine)
+        mask = nib.Nifti1Image((head > 0).astype(np.uint8), t1.affine)
+        t1 = nib.Nifti1Image(
+            np.where(head > 0, head, background).astype(np.float32), affine
         )
-        mask = nib.Nifti1Image(np.ones((9, 9, 9), np.float32), np.eye(4))
-        calls = []
-
-        def resample(image, grid, **kwargs):
-            calls.append(kwargs)
-            return torch.zeros((1, 1, *grid.shape[1:4]))
-
+        prep = _preprocess(_brighter_half)
         with (
-            mock.patch.object(preprocess, "AffineRegistration", _StubRegistration),
-            mock.patch.object(preprocess, "bspline_grid_sample", side_effect=resample),
+            mock.patch.object(
+                preprocess, "unified_templates", return_value=([], np.eye(4))
+            ),
+            mock.patch.object(
+                preprocess, "affine_registration", return_value=(world, {})
+            ) as registration,
         ):
-            out = prep.run_affine_register(brain, mask)
-        self.assertEqual(
-            calls, [{"align_corners": True, "prefilter": True, "mask_value": 0}]
-        )
-        self.assertEqual(
-            set(out), {"affine", "brain_large", "mask_large", "affine_loss"}
-        )
-        self.assertEqual(out["brain_large"].shape, (6, 7, 8))
-        self.assertEqual(out["brain_large"].get_data_dtype(), np.float32)
-        np.testing.assert_array_equal(out["affine"].values, np.eye(4))
-        self.assertEqual(out["affine_loss"][0], 0.25)
+            out = prep.run_affine_register(t1, t1, mask)
+        self.assertEqual(registration.call_count, 1)
+        return out
 
-    def test_the_cost_is_deepmriprep_s(self):
-        MSEAndDice = _original(self, "deepmriprep.register", "MSEAndDice")
-        rng = np.random.default_rng(1)
-        x, y = (
-            torch.from_numpy(rng.random((1, 2, 6, 6, 6), dtype=np.float32))
-            for _ in range(2)
+    def test_the_brain_has_the_size_the_networks_know(self):
+        out = self._register(np.eye(4))
+        self.assertEqual(out["brain_large"].shape, GRID)
+        inside = np.asarray(out["mask_large"].dataobj) > 0.5
+        voxel = np.prod(out["mask_large"].header.get_zooms()[:3]) / 1000
+        # 2304 ml, which asks for a factor of 0.923
+        self.assertAlmostEqual(inside.sum() * voxel, 1813, delta=30)
+        brain = np.asarray(out["brain_large"].dataobj)
+        self.assertGreaterEqual(brain.min(), 0.0)
+        core = np.asarray(out["mask_large"].dataobj) > 0.99
+        self.assertAlmostEqual(float(np.median(brain[core])), 100.0, delta=0.5)
+
+    def test_a_background_of_nan_does_not_reach_the_brain(self):
+        """As a scan stripped with SPM has it (``--skip-skullstrip``)."""
+        plain, masked = (
+            np.asarray(self._register(np.eye(4), value)["brain_large"].dataobj)
+            for value in (0.0, np.nan)
         )
-        self.assertTrue(
-            torch.equal(preprocess.MSEAndDice(0.5)(x, y), MSEAndDice(0.5)(x, y))
+        np.testing.assert_array_equal(plain, masked)
+
+    def test_a_brain_that_cannot_have_it_is_reported(self):
+        import contextlib
+        import io
+
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self._register(np.diag([2.0, 2.0, 2.0, 1.0]))
+        self.assertIn("does not fit the registration", text.getvalue())
+
+
+class TestSegmentation(unittest.TestCase):
+    def test_label_and_corrected_brain_on_the_working_grid(self):
+        def run(name, x):
+            # the coarse network calls what is bright white matter; the others
+            # repeat its label, their second channel
+            return (
+                x[:, 1:]
+                if x.shape[1] == 2
+                else np.where(x > 0.3, 3.0, 0.0).astype(np.float32)
+            )
+
+        brain = np.zeros(GRID, np.float32)
+        ramp = 1 + 0.1 * np.linspace(-1, 1, 200, dtype=np.float32)
+        brain[70:270, 100:300, 70:270] = 100 * ramp[:, None, None]
+        mask = brain > 0
+        mask[:, :, :80] = False
+        prep = _preprocess(run)
+        affine = prep.affine_template.affine
+        out = prep.run_segment_brain(
+            nib.Nifti1Image(brain, affine),
+            nib.Nifti1Image(mask.astype(np.float32), affine),
         )
+        label, corrected = (
+            np.asarray(out[k].dataobj) for k in ("p0_large", "brain_large")
+        )
+        self.assertEqual(label.shape, GRID)
+        np.testing.assert_array_equal(out["p0_large"].affine, affine)
+        self.assertEqual(float(label[~mask].max()), 0.0)
+        core = np.zeros(GRID, bool)
+        core[85:255, 115:285, 95:255] = True
+        self.assertAlmostEqual(float(np.median(label[core])), 3.0, places=4)
+        self.assertLess(corrected[core].std() / corrected[core].mean(), 0.01)
+        self.assertGreater(brain[core].std() / brain[core].mean(), 0.04)
 
 
 if __name__ == "__main__":

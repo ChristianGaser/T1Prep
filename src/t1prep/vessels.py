@@ -734,7 +734,7 @@ def apply_blood_vessel_correction(
 
     Port of the BVC block in ``cat_main.m`` (l. 399-444), which runs after LAS
     and *before* AMAP, so that AMAP -- or, on the deepmriprep path,
-    ``run_segment_nogm`` -- never sees a WM-bright tube.
+    ``nogm`` step -- never sees a WM-bright tube.
 
     The label map is pulled towards CSF, but the intensity image only down to
     roughly GM level: CAT12's cap is ``1 - Ybv/4``, which bottoms out at 0.75

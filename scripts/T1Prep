@@ -1448,7 +1448,7 @@ ${BOLD}${GREEN}Expert Options:${NC}
       estimated on voxels 2 mm apart, and the bias field has a FWHM of 45 mm and is
       fitted from coarse to fine.
       The steps after the segmentation are the same. Experimental; needs
-      cat-surf >= 1.2.7.
+      cat-surf >= 1.2.9.
 
   --nn-backend <NAME>
       Set the framework that runs the neural networks (default: $nn_backend):

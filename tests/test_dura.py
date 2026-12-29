@@ -1,4 +1,4 @@
-"""Tests for the dura removal in :mod:`t1prep.dura`.
+"""Tests for the dura removal in :mod:`t1prep.dura`, whose rule is libCAT's.
 
 The phantom is a concentric brain on a 0.5 mm grid -- white matter, a grey
 matter ribbon, a layer of CSF -- wrapped in a shell of GM-bright dura that the
@@ -72,46 +72,52 @@ def _phantom(with_dura=True, csf_level=CSF, no_csf_side=False):
     return brain, p0, regions
 
 
+def _dura_mask(brain, p0, vx):
+    """What the removal takes, or ``None``."""
+    affine = np.diag([*vx, 1.0])
+    return dura.remove_dura(nib.Nifti1Image(brain, affine), nib.Nifti1Image(p0, affine))[2]
+
+
 class TestDuraMask(unittest.TestCase):
     def test_dura_outside_the_csf_is_removed(self):
         brain, p0, regions = _phantom()
-        removed = dura.dura_mask(brain, p0, (VX, VX, VX))
+        removed = _dura_mask(brain, p0, (VX, VX, VX))
         self.assertIsNotNone(removed)
         found = removed[regions["dura"]].mean()
         self.assertGreater(found, 0.9, f"only {found:.1%} of the dura removed")
 
     def test_csf_under_the_dura_is_kept(self):
         brain, p0, regions = _phantom()
-        removed = dura.dura_mask(brain, p0, (VX, VX, VX))
+        removed = _dura_mask(brain, p0, (VX, VX, VX))
         lost = removed[regions["csf"]].mean()
         self.assertLess(lost, 0.1, f"{lost:.1%} of the CSF removed")
 
     def test_brain_tissue_is_never_touched(self):
         brain, p0, regions = _phantom()
-        removed = dura.dura_mask(brain, p0, (VX, VX, VX))
+        removed = _dura_mask(brain, p0, (VX, VX, VX))
         self.assertEqual(int(removed[regions["gm"] | regions["wm"]].sum()), 0)
 
     def test_cortex_touching_the_dura_is_kept(self):
         """No CSF gap, no dura: the rule must not take the cortex."""
         brain, p0, regions = _phantom(no_csf_side=True)
-        removed = dura.dura_mask(brain, p0, (VX, VX, VX))
+        removed = _dura_mask(brain, p0, (VX, VX, VX))
         self.assertEqual(int(removed[regions["gm"] | regions["wm"]].sum()), 0)
 
     def test_nothing_removed_without_dura(self):
         brain, p0, _ = _phantom(with_dura=False)
-        self.assertIsNone(dura.dura_mask(brain, p0, (VX, VX, VX)))
+        self.assertIsNone(_dura_mask(brain, p0, (VX, VX, VX)))
 
     def test_contrast_guard_stops_the_rule(self):
         """CSF 0.05 below GM: the thresholds cannot be trusted, skip."""
         brain, p0, _ = _phantom(csf_level=GM - 0.05)
-        self.assertIsNone(dura.dura_mask(brain, p0, (VX, VX, VX)))
+        self.assertIsNone(_dura_mask(brain, p0, (VX, VX, VX)))
 
     def test_one_millimetre_grid(self):
         """At 1 mm there is no block averaging; the rule works the same."""
         brain, p0, regions = _phantom()
         brain, p0 = brain[::2, ::2, ::2], p0[::2, ::2, ::2]
         dura_1mm = regions["dura"][::2, ::2, ::2]
-        removed = dura.dura_mask(brain, p0, (1.0, 1.0, 1.0))
+        removed = _dura_mask(brain, p0, (1.0, 1.0, 1.0))
         self.assertGreater(removed[dura_1mm].mean(), 0.9)
         self.assertEqual(int(removed[p0 >= 1.5].sum()), 0)
 

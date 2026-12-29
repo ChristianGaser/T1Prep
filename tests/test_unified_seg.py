@@ -162,7 +162,7 @@ class TestTwoPasses(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         np.testing.assert_array_equal(calls[0]["src"], data)
         self.assertGreater(calls[0]["mat"][0, 0], 0)
-        self.assertFalse(calls[0]["kwargs"]["prob"])
+        self.assertTrue(calls[0]["kwargs"]["affine_only"])
         for key, value in useg.AFFINE_PASS.items():
             self.assertEqual(calls[0]["kwargs"][key], value)
         np.testing.assert_allclose(
@@ -199,9 +199,9 @@ class TestTwoPasses(unittest.TestCase):
         seg, calls, grid = self.run_segment(data, np.eye(4), denoised=3 * np.ones_like(data))
         second = calls[1]["src"]
         has_data = useg._on_grid_nearest(
-            np.ones_like(data) > 0, useg._sampling_grid(seg["affine"], grid.shape))
+            np.ones_like(data) > 0, useg.sampling_grid(seg["affine"], grid.shape))
         held = useg._on_grid_nearest(
-            data != 0, useg._sampling_grid(seg["affine"], grid.shape))
+            data != 0, useg.sampling_grid(seg["affine"], grid.shape))
         self.assertTrue(held.any() and (has_data & ~held).any())
         self.assertTrue((second[~held] == 0).all())
         self.assertTrue((second[held] > 0).all())
@@ -312,7 +312,7 @@ def _current_cat_surf(**kw):
 class TestAvailability(unittest.TestCase):
     def test_an_old_cat_surf_is_named(self):
         with mock.patch.object(useg, "cat_surf", mock.Mock(spec=[], __version__="1.1.8")):
-            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.7.*1\.1\.8"):
+            with self.assertRaisesRegex(RuntimeError, r"cat-surf >= 1\.2\.9.*1\.1\.8"):
                 useg.check_available()
 
     def test_a_cat_surf_without_an_option_is_named(self):
@@ -322,7 +322,7 @@ class TestAvailability(unittest.TestCase):
                                _current_cat_surf(vol_unified_seg_defaults=lambda: known,
                                                  __version__="1.2.1")):
             with self.assertRaisesRegex(RuntimeError,
-                                        r"cat-surf >= 1\.2\.7.*1\.2\.1.*not know skullstripped"):
+                                        r"cat-surf >= 1\.2\.9.*1\.2\.1.*not know skullstripped"):
                 useg.check_available()
 
     def test_a_cat_surf_without_step_control_is_refused(self):
@@ -343,7 +343,7 @@ class TestAvailability(unittest.TestCase):
                                _current_cat_surf(vol_unified_seg_defaults=lambda: known,
                                                  __version__="1.2.6")):
             with self.assertRaisesRegex(RuntimeError,
-                                        r"cat-surf >= 1\.2\.7.*1\.2\.6.*not know bias_levels"):
+                                        r"cat-surf >= 1\.2\.9.*1\.2\.6.*not know bias_levels"):
                 useg.check_available()
 
     def test_the_required_version_is_the_one_of_the_package(self):

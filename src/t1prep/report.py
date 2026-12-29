@@ -35,11 +35,7 @@ PROVENANCE_PACKAGES = (
     "torch",
     "tinygrad",
     "onnxruntime",
-    "torchreg",
     "fill-voids",
-    "spline-resize",
-    "SplineSmooth3D",
-    "nxbc",
     "cat-surf",
 )
 
