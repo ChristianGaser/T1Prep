@@ -54,7 +54,17 @@ def apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0):
 
 def wm_level(image, label):
     """Median intensity where the label map says pure white matter (arrays)."""
-    return float(np.median(image[np.abs(label - 3) < 0.1]))
+    samples = image[np.abs(label - 3) < 0.1]
+    if samples.size == 0:
+        raise ValueError(
+            "Cannot scale to WM = 1: the label map has no pure WM voxels"
+        )
+    level = float(np.median(samples))
+    if not np.isfinite(level) or level <= 0:
+        raise ValueError(
+            "Cannot scale to WM = 1: WM intensity must be finite and positive"
+        )
+    return level
 
 
 def scale_to_wm(t1, label):
