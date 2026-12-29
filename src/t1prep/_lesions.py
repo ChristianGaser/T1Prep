@@ -231,7 +231,7 @@ def lesion_signal(
     if full_discrepancy:
         diff = median_filter(diff, size=3)
     else:
-        diff = _median_in_band(diff, box_dilate(candidates, 1))
+        diff = _median_in_band(np.ascontiguousarray(diff), box_dilate(candidates, 1))
     diff = np.clip(diff, -1, 1)
 
     prior = get_atlas(
