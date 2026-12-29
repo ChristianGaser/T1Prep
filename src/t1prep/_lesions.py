@@ -26,13 +26,13 @@ from .utils import box_close, box_dilate, box_erode
 #: none/grade 2/grade 4 -- with ``evaluation/tools/eval_phantom.py wmh`` as the
 #: measure (``evaluation/tools/fit_wmh_calibration.py`` reproduces it).
 #: Leaving out one WMH grade or one noise level moved the signal slope by less
-#: than 10%, but the prior weight between 0.58 and 1.59.  One anatomy is thin
+#: than 10%, but the prior weight between 0.5 and 1.5.  One anatomy is thin
 #: ground: refit when simulations of others are available.
 #:
 #: Before 0.7.6 ``p4`` was the signal itself -- about 0.15 inside the lesions
 #: of the simulated brains -- so ``p4 > 0.5`` found nothing, and the lesion
 #: mask behind it flagged ~19 ml of white matter in every lesion-free brain.
-WMH_CALIBRATION = (-3.93, 20.581, 0.927)
+WMH_CALIBRATION = (-4.055, 24.119, 0.863)
 WMH_PRIOR_EPS = 0.01
 
 #: Width of the local level (Gaussian sigma, mm) and the largest signal that
@@ -44,11 +44,11 @@ WMH_HP_SIGMA_MM = 5.0
 WMH_HP_REF_MAX = 0.2
 
 #: A lesion is a 26-connected component of ``p > WMH_THRESHOLD`` of at least
-#: ``WMH_MIN_LESION_MM3``.  On the simulations this finds 59% of the lesions
-#: with a voxel precision of 0.83 and 1.2 ml of false volume per lesion-free
+#: ``WMH_MIN_LESION_MM3``.  On the simulations this finds 61% of the lesions
+#: with a voxel precision of 0.82 and 1.4 ml of false volume per lesion-free
 #: brain (up to 0.9.10, in the locally scaled image: 60%, 0.79 and 1.8 ml;
-#: 0.7.5: 74%, 0.45 and 19 ml), and the kept volume is 0.5 ml below the true
-#: WMH volume on average.  A single threshold, not hysteresis: growing
+#: 0.7.5: 74%, 0.45 and 19 ml), and the kept volume matches the true WMH
+#: volume on average.  A single threshold, not hysteresis: growing
 #: components from a low level merged up to 22 lesions into one.
 WMH_THRESHOLD = 0.1
 WMH_MIN_LESION_MM3 = 30.0

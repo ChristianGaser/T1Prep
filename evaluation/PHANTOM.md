@@ -256,19 +256,19 @@ removes part of its contrast, more so since it is libCAT's. The lesion signal is
 therefore taken from the bias-corrected image with one scale for the whole
 brain, and `--amap` uses the same detector instead of AMAP's excess GM
 probability. Steps 1, 2 and 4 above are unchanged; the refitted model is
-`logit p = -3.93 + 20.581·signal + 0.927·log(prior + 0.01)`. Leaving out one WMH
+`logit p = -4.055 + 24.119·signal + 0.863·log(prior + 0.01)`. Leaving out one WMH
 grade or noise level moved the signal slope by < 10% and the prior weight between
-0.58 and 1.59.
+0.5 and 1.5.
 
 The figures of `fit_wmh_calibration.py fit` at `p > 0.1` and 30 mm³, on the 14
 simulations the model was fitted on:
 
 | 14 simulations | 0.7.6 to 0.9.10 | globally scaled |
 |---|---|---|
-| lesions found | 60% | 59% (220/372) |
-| voxel precision of the flagged region | 0.79 | **0.83** |
-| flagged volume, WMH-free images | 1.8 ml | **1.2 ml** |
-| flagged minus true volume, mean | about 0 ml | -0.5 ml |
+| lesions found | 60% | 61% (228/372) |
+| voxel precision of the flagged region | 0.79 | **0.82** |
+| flagged volume, WMH-free images | 1.8 ml | **1.4 ml** |
+| flagged minus true volume, mean | about 0 ml | -0.1 ml |
 
 These come from the dumped signal, not from finished T1Prep runs, so they compare
 with each other and not with the 0.7.6 table above. `phantom_wmh_pinned.json`
