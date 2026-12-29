@@ -38,6 +38,7 @@ if [[ "$VIRTUAL_ENV" != "$ENV_DIR" ]]; then
     
     if [[ ! -d "$ENV_DIR" ]]; then
         echo "❌ Error: Virtual environment not found: $ENV_DIR"
+        echo "   Create it with: $PROJECT_DIR/scripts/T1Prep --install"
         exit 1
     fi
     
