@@ -17,7 +17,6 @@ import t1prep.utils as t1prep_utils
 from t1prep.utils import (
     _content_bounds,
     crop_nifti_image_with_border,
-    find_largest_cluster,
     get_filenames,
     get_packaged_data_path,
     get_ras,
@@ -28,51 +27,6 @@ from t1prep.utils import (
 )
 
 class TestUtils(unittest.TestCase):
-
-    def test_find_largest_cluster_no_cluster(self):
-        """Test that an empty mask is returned when no clusters are found."""
-        binary_volume = np.zeros((10, 10, 10), dtype=bool)
-        cluster_mask = find_largest_cluster(binary_volume)
-        self.assertTrue(np.all(cluster_mask == False))
-        self.assertEqual(cluster_mask.shape, binary_volume.shape)
-
-    def test_find_largest_cluster_one_cluster(self):
-        """Test that the largest cluster is correctly identified."""
-        binary_volume = np.zeros((10, 10, 10), dtype=bool)
-        binary_volume[2:5, 2:5, 2:5] = True
-        cluster_mask = find_largest_cluster(binary_volume)
-        self.assertTrue(np.all(cluster_mask == binary_volume))
-
-    def test_find_largest_cluster_multiple_clusters(self):
-        """Test that the largest cluster is identified among multiple clusters."""
-        binary_volume = np.zeros((10, 10, 10), dtype=bool)
-        binary_volume[2:4, 2:4, 2:4] = True  # Smaller cluster
-        binary_volume[6:9, 6:9, 6:9] = True  # Larger cluster
-
-        expected_mask = np.zeros((10, 10, 10), dtype=bool)
-        expected_mask[6:9, 6:9, 6:9] = True
-
-        cluster_mask = find_largest_cluster(binary_volume)
-        self.assertTrue(np.all(cluster_mask == expected_mask))
-
-    def test_find_largest_cluster_min_size_filters_all(self):
-        binary_volume = np.zeros((10, 10, 10), dtype=bool)
-        binary_volume[2:4, 2:4, 2:4] = True  # size 8
-        # min_size larger than cluster should yield empty
-        cluster_mask = find_largest_cluster(binary_volume, min_size=9)
-        self.assertTrue(np.all(cluster_mask == False))
-
-    def test_find_largest_cluster_max_n_cluster_two(self):
-        binary_volume = np.zeros((10, 10, 10), dtype=bool)
-        binary_volume[1:3, 1:3, 1:3] = True  # 8 voxels
-        binary_volume[6:9, 6:9, 6:9] = True  # 27 voxels
-        binary_volume[4:5, 4:5, 4:6] = True  # 2 voxels
-
-        cluster_mask = find_largest_cluster(binary_volume, max_n_cluster=2)
-        # should contain the two largest clusters (27 and 8) but not the tiny one
-        self.assertTrue(cluster_mask[7, 7, 7])
-        self.assertTrue(cluster_mask[1, 1, 1])
-        self.assertFalse(cluster_mask[4, 4, 4])
 
     def test_smart_round(self):
         """Test the smart_round function."""

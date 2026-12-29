@@ -119,7 +119,7 @@ Segmentation refinement:
 - Images without the usual contrast. If CSF, GM and WM do not get brighter in
   this order (infants, or a stripped scan whose CSF was set to zero), the local
   intensity normalisation and the blood vessel correction are left out with a
-  warning; `--amap` and `--lesions`, which need that contrast, stop.
+  warning, and the image is only scaled to WM = 1; `--amap` and `--lesions`, which need that contrast, stop.
 - Brains without two complete hemispheres (after a hemispherectomy, or with a
   very large lesion). Tissue maps, volumes and ROIs are written, but the run then
   stops with an error, as there are no two hemispheres to make surfaces of.
@@ -243,13 +243,12 @@ different label map in 8 of the 14 runs we checked. On IXI199 that changed
 GM volume by up to 1.2%, WM by up to 1.1% and TIV by up to 18 ml. T1Prep
 therefore lets one of its processes compute on MPS at a time: every MPS step
 waits for a lock all T1Prep processes share (`/tmp/t1prep-mps.lock`). Parallel
-runs then give the results of a single run. They lose little time, because a
-run holds the lock for about 5 s of its 60-130 s, and the CPU steps keep
-running in parallel. The lock does not cover other programs: while
-another program computes on the GPU (a second PyTorch job, for example),
-results can still differ, and `T1PREP_DEVICE=cpu` keeps T1Prep off the GPU
-altogether. `T1PREP_MPS_LOCK` names another lock file, or `0` switches the
-lock off.
+runs then give the results of a single run. A run holds the lock while it
+strips the skull, segments the brain and warps the atlases; its other steps
+keep running in parallel. The lock does not cover other programs: while another
+program computes on the GPU (a second PyTorch job, for example), results can
+still differ, and `T1PREP_DEVICE=cpu` keeps T1Prep off the GPU altogether.
+`T1PREP_MPS_LOCK` names another lock file, or `0` switches the lock off.
 
 `--nn-backend` selects the framework that runs them (`nn_backend` in the
 defaults file, `nn_backend=` in the Python API, *Network backend* under Expert

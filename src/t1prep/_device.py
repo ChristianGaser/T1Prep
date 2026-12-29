@@ -6,11 +6,10 @@ Two devices matter in a run:
   else the CPU; ``T1PREP_DEVICE`` overrides).  The networks run there
   (:mod:`t1prep.nn`): measured on torch 2.13 the brain segmentation took
   19.58 s on the CPU and 3.59 s on MPS.
-- :func:`stage_device` -- where the registrations taken over from deepmriprep
-  run (affine and atlas registration).  The same device, except that they
-  stay on the CPU on Apple Silicon unless ``T1PREP_DEVICE=mps`` asks for MPS
-  (see :func:`mps_routing_requested`).  That is the policy deepmriprep's own
-  device choice amounted to.
+- :func:`stage_device` -- where the image is resampled to the working grid.
+  The same device, except that this stays on the CPU on Apple Silicon unless
+  ``T1PREP_DEVICE=mps`` asks for MPS (see :func:`mps_routing_requested`).
+  The affine registration is libCAT's and always runs on the CPU.
 
 One op T1Prep exercises still has no MPS kernel as of torch 2.13,
 ``_adaptive_avg_pool3d`` (``interpolate(mode="area")``); it falls back to the
@@ -44,7 +43,6 @@ __all__ = [
     "gpu_exclusive",
     "interpolate",
     "mps_routing_requested",
-    "release_cache",
     "resolve_device",
     "stage_device",
 ]
@@ -183,23 +181,6 @@ def gpu_exclusive(device):
                     if _mps_fd is not None:
                         os.close(_mps_fd)  # closing releases the flock
                         _mps_fd = None
-
-
-def release_cache(device: torch.device) -> None:
-    """Return the accelerator's cached blocks to the system.
-
-    PyTorch's caching allocator keeps every block it has touched.  Since
-    ``segment.py`` sets ``PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0``, which removes
-    the allocator's ceiling on MPS, that accumulation has no backstop and a
-    multi-stage run can exhaust unified memory and push the machine into swap.
-
-    Args:
-        device: The device whose cache should be released.  CPU is a no-op.
-    """
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
-    elif device.type == "mps" and hasattr(torch, "mps"):
-        torch.mps.empty_cache()
 
 
 def interpolate(input: torch.Tensor, *args, **kwargs) -> torch.Tensor:

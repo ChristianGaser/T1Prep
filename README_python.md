@@ -203,7 +203,7 @@ normalised = apply_LAS(brain, label)               # CSF 1/3, GM 2/3, WM 1
 | `unified_seg.working_grid_maps(seg, mask_large)` | The affine as a DataFrame, and the corrected brain and the label map cut to the mask, as images |
 | `unified_seg.unified_templates(template_dir=None)` | The five six-class shooting templates (`Template_{0..4}_GS.nii.gz`) and their voxel-to-world matrix |
 | `unified_seg.affine_registration(data, mat, templates, template_mat, verbose=False)` | The first pass alone: the affine registration of a scan in RAS order to the templates. Returns `(world, params)`, the mapping from scan to template millimetres and cat-surf's summary |
-| `apply_LAS(t1, label, verbose=False, peaks=None)` | Global, then local intensity normalisation of a skull-stripped image, given a label map on its grid. Returns an image on the scale CSF 1/3, GM 2/3, WM 1, up to 5/3 for what is brighter than WM. `peaks` gives the intensity of pure CSF, GM and WM where it is known (None, or an entry that is None: estimated): the global mapping runs through a given peak and the local field of that tissue is held at its level |
+| `apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0)` | Local intensity normalisation of a skull-stripped, bias-corrected image, given a label map on its grid (libCAT's `cat_surf.vol_las`). Returns an image on the scale CSF 1/3, GM 2/3, WM 1. `peaks` gives the intensity of pure CSF, GM and WM where it is known (None, or an entry that is None: estimated): a given peak is where that tissue ends up. `strength` 0 uses one level per tissue for the whole image, which keeps the contrast of lesions, 1 levels that vary over it. Raises `RuntimeError` if CSF, GM and WM do not get brighter in this order |
 
 `seg["params"]` is what `cat_surf.vol_unified_seg` estimated: the mixture of
 Gaussians among it (`lkp`, the 0-based class of every Gaussian in the order of
@@ -213,10 +213,8 @@ partial volume model (`pve_mean`), on the scale of `corrected`.
 Left to itself, LAS estimates the three tissue peaks from the image and the
 label map. `peaks=(None, gm, None)` with the GM mean of the mixture makes
 that mean the intensity of pure GM instead, as CAT12 hands LAS the GM mean of
-SPM's mixture. The two differ: on a 0.75 mm MPRAGE the estimate was 362.7 and
-the mixture mean 380.0, which moved the GM/WM boundary of the normalised
-image by 0.14 mm and its WM volume by 7% (627 against 587 ml). T1Prep's own
-pipeline does not pass `peaks`.
+SPM's mixture. The two differ, and the GM/WM boundary of the normalised image
+moves with them. T1Prep's own pipeline does not pass `peaks`.
 
 The six-class templates `Template_{0..4}_GS.nii.gz` are not in the PyPI
 package. `template_dir` names a folder that holds them; without it they come

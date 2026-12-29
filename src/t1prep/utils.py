@@ -7,7 +7,6 @@ import numpy as np
 import torch
 
 # Import deep learning and image processing utilities
-from scipy.ndimage import label
 from cat_surf import vol_box_morph, vol_bspline_sample
 from pathlib import Path
 from typing import Optional
@@ -424,9 +423,8 @@ def remove_file(name):
     Remove file if it exists.
 
     A missing file is not an error: the callers clean up temporary output
-    that is only written on some code paths (e.g. the Amap branch writes
-    the ``*_brain_large*`` files, the lesion branch does not), so absence
-    is the normal case rather than something worth reporting.
+    that is only written on some code paths, so absence is the normal case
+    rather than something worth reporting.
 
     Args:
         name (str): Name of file.
@@ -491,53 +489,6 @@ def get_ras(aff, dim):
     directions = np.sign(aff_inv[np.arange(dim), aff_ras])
 
     return aff_ras, directions
-
-
-def find_largest_cluster(binary_volume, min_size=None, max_n_cluster=1):
-    """
-    Finds up to max_n_cluster largest connected clusters in a binary 3D volume,
-    optionally above min_size.
-
-    Parameters:
-        binary_volume (numpy.ndarray): A 3D binary numpy array (0 and 1).
-        min_size (int, optional): Minimum cluster size to include (in voxels).
-                                  If None, no threshold.
-        max_n_cluster (int, optional): Maximum number of clusters to include.
-                                       If None, all clusters above min_size.
-
-    Returns:
-        cluster_mask (numpy.ndarray): Binary 3D numpy array with selected clusters.
-    """
-    # Label connected components
-    labeled_volume, num_features = label(binary_volume)
-    if num_features == 0:
-        return np.zeros_like(binary_volume, dtype=bool)
-
-    # Get sizes of all components
-    component_sizes = np.bincount(labeled_volume.ravel())
-    component_sizes[0] = 0  # background
-
-    # Filter by min_size if specified
-    valid_labels = np.arange(len(component_sizes))
-    if min_size is not None:
-        keep = component_sizes >= min_size
-        keep[0] = False  # never keep background
-        valid_labels = valid_labels[keep]
-    else:
-        valid_labels = valid_labels[component_sizes > 0]
-
-    # Sort clusters by size, descending
-    sorted_labels = valid_labels[np.argsort(component_sizes[valid_labels])[::-1]]
-
-    # Apply max_n_cluster if set
-    if max_n_cluster is not None:
-        sorted_labels = sorted_labels[:max_n_cluster]
-    if sorted_labels.size == 0:
-        return np.zeros_like(binary_volume, dtype=bool)
-
-    # Build output mask
-    cluster_mask = np.isin(labeled_volume, sorted_labels)
-    return cluster_mask
 
 
 def crop_nifti_image_with_border(img, border=5, threshold=0):

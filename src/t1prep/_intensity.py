@@ -4,7 +4,7 @@ import cat_surf
 import nibabel as nib
 import numpy as np
 
-__all__ = ["apply_LAS"]
+__all__ = ["apply_LAS", "scale_to_wm", "wm_level"]
 
 
 def apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0):
@@ -30,6 +30,9 @@ def apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0):
 
     Returns:
         The image on the scale CSF 1/3, GM 2/3, WM 1.
+
+    Raises:
+        RuntimeError: CSF, GM and WM do not get brighter in this order.
     """
     if peaks is not None:
         if len(peaks) != 3:
@@ -47,3 +50,25 @@ def apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0):
         verbose=verbose,
     )["las"]
     return nib.Nifti1Image(las, t1.affine, t1.header)
+
+
+def wm_level(image, label):
+    """Median intensity where the label map says pure white matter (arrays)."""
+    samples = image[np.abs(label - 3) < 0.1]
+    if samples.size == 0:
+        raise ValueError(
+            "Cannot scale to WM = 1: the label map has no pure WM voxels"
+        )
+    level = float(np.median(samples))
+    if not np.isfinite(level) or level <= 0:
+        raise ValueError(
+            "Cannot scale to WM = 1: WM intensity must be finite and positive"
+        )
+    return level
+
+
+def scale_to_wm(t1, label):
+    """*t1* divided by its white matter level, for images LAS cannot normalise."""
+    data = np.asanyarray(t1.dataobj, dtype=np.float32)
+    level = wm_level(data, np.asanyarray(label.dataobj, dtype=np.float32))
+    return nib.Nifti1Image(data / level, t1.affine, t1.header)

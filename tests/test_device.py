@@ -55,9 +55,6 @@ class TestDeviceSelection(unittest.TestCase):
         os.environ["T1PREP_DEVICE"] = "mps"
         self.assertTrue(_device.mps_routing_requested())
 
-    def test_release_cache_on_cpu_is_noop(self):
-        _device.release_cache(torch.device("cpu"))
-
     def test_registrations_stay_off_mps_unless_asked(self):
         from unittest import mock
 

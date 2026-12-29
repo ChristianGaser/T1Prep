@@ -521,10 +521,9 @@ def cat_divergence(vol, vx, res=WORK_RES, floor=1.0 / 3.0, device="cpu"):
     """Divergence map, following ``cat_vol_div(..., norm=0)``.
 
     Thin bright structures -- vessels, meninges -- have a strongly negative
-    divergence while the interior of a tissue does not.  Unlike
-    ``_intensity._divergence``, which normalises the gradient (CAT12's
-    ``norm=1`` branch), this reproduces the default branch that
-    ``cat_vol_partvol.m`` actually uses: the plain gradient of ``max(1/3, Ym)``,
+    divergence while the interior of a tissue does not.  This
+    is the default branch (``norm=0``) that ``cat_vol_partvol.m`` uses, not the
+    one that normalises the gradient: the plain gradient of ``max(1/3, Ym)``,
     computed on a reduced grid with unit voxel spacing and divided once by the
     reduced voxel size.  Reproducing both the branch and the working resolution
     is what makes CAT12's constants transfer.
