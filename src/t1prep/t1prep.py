@@ -667,7 +667,7 @@ def run_t1prep(
     median_filter:
         Number of median-filter passes to reduce topology artefacts (default 1).
     vessel:
-        Blood-vessel-correction weight; set to 0 to disable (default 1).
+        Blood vessels labelled as brain tissue become CSF; 0: they stay (default 1).
     seed:
         Random seed for reproducibility (default 0).
     atlas:
@@ -724,7 +724,7 @@ def run_t1prep(
         Skull-strip, register and segment with CAT-Surface's unified
         segmentation (SPM's model with six-class shooting templates) instead
         of the DeepMRIPrep and deepbet networks and the affine registration.
-        Needs cat-surf >= 1.2.9.
+        Needs cat-surf >= 1.2.10.
     fmriprep:
         Save fMRIPrep-compatible outputs (deformation fields, dseg, etc.),
         registered with the setting for fMRIPrep: every scheduled
@@ -978,11 +978,11 @@ def _build_parser() -> ArgumentParser:
     g3.add_argument("--median-filter", type=int, default=1, metavar="N",
                     help="Median-filter passes (default 1)")
     g3.add_argument("--vessel", type=float, default=1.0,
-                    help="Blood-vessel correction weight; 0 = off (default 1)")
+                    help="Blood vessels labelled as brain tissue become CSF; 0: they stay (default 1)")
     # As T1Prep spells it
     g3.add_argument("--no-vessel", "--no-vessels", dest="vessel",
                     action="store_const", const=0.0,
-                    help="Disable the blood-vessel correction (--vessel 0)")
+                    help="Keep blood vessels labelled as brain tissue (--vessel 0)")
     # PBT is the only method left; 3 is kept so existing command lines keep
     # working
     g3.add_argument("--thickness-method", type=int, choices=(3,),
@@ -1000,7 +1000,7 @@ def _build_parser() -> ArgumentParser:
     g3.add_argument("--unified-seg", action="store_true",
                     help="Skull-strip, register and segment with CAT-Surface's "
                          "unified segmentation instead of the DeepMRIPrep "
-                         "networks (needs cat-surf >= 1.2.9)")
+                         "networks (needs cat-surf >= 1.2.10)")
     g3.add_argument("--nn-backend", metavar="NAME", choices=backend_names(),
                     help="Framework that runs the networks: torch, tinygrad "
                          "(experimental) or onnx (CPU only); default: "

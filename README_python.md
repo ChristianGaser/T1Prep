@@ -151,7 +151,7 @@ run_t1prep(
     seed=0,                  # int (reproducibility)
     pre_fwhm=2.0,            # float (mm), smoothing before Marching Cubes
     median_filter=1,         # int, number of median filter passes
-    vessel=1.0,              # float, vessel correction (0 switches it off)
+    vessel=1.0,              # float, blood vessels become CSF (0: they stay)
     no_correct_folding=False,
     # longitudinal
     initial_surf=None,       # str | Path
@@ -319,6 +319,7 @@ cs.write_values("lh.thickness_s20.sub-01", smoothed)
 |----------|-------------|
 | `vol_sanlm(volume)` | Non-local-means denoising |
 | `vol_blood_vessel_correction(label, voxelsize)` | Remove blood-vessel label artefacts |
+| `vol_vessels(volume, label, atlas, voxelsize)` | Blood vessels labelled grey or white matter, found with the vessel atlas on the same grid |
 | `vol_thickness_pbt(label, voxelsize)` | PBT cortical thickness: thickness map, percentage position map and the two distance maps |
 | `vol_amap(volume, labels)` | AMAP tissue segmentation, started from a label volume |
 | `vol_marching_cubes(volume, threshold)` | Marching-cubes surface extraction at a threshold of the volume |

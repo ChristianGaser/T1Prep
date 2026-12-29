@@ -34,7 +34,7 @@ T1Prep/
 │       ├── _segment_utils.py       # Small shared segmentation helpers
 │       ├── _device.py              # Device selection, interpolate()
 │       ├── _conv_chunk.py          # Memory-bounded 3-D convolution (CPU inference)
-│       ├── vessels.py              # Blood-vessel detection and correction
+│       ├── vessels.py              # Blood vessels labelled as tissue become CSF
 │       ├── qa.py                   # Image quality measures and ratings
 │       ├── report.py               # JSON report writer
 │       ├── bids_derivatives.py     # Sidecars and dataset description for --fmriprep
@@ -347,8 +347,8 @@ MPS computes wrong results, silently, while another process uses the GPU
 (see `_device.py`). Every step that computes on MPS therefore runs inside
 `_device.gpu_exclusive(device)`, a lock all T1Prep processes share, and
 copies its results back to the CPU before the section ends. The stages and
-the low-level helpers (`_atlas.resample_to`, `warp_atlas`, `get_atlas`,
-`vessels.cat_divergence`) already do. New code that moves tensors to a
+the low-level helpers (`_atlas.resample_to`, `warp_atlas`, `get_atlas`)
+already do. New code that moves tensors to a
 device must do the same.
 
 `src/t1prep/stages/` runs them: `Preprocess` keeps the sequence of
@@ -396,8 +396,8 @@ stages free of framework details.
 - **What libCAT has, T1Prep calls**: before writing a volume operation in Python,
   look for it in `cat_surf` (`vol_*`). Python keeps what libCAT does not do:
   longitudinal realignment (`realign_longitudinal.py`, a joint model of all time
-  points; `CAT_VolRealign` is for head motion in fMRI series), blood vessels,
-  lesions and the quality measures.
+  points; `CAT_VolRealign` is for head motion in fMRI series), lesions and the
+  quality measures.
 
 ## Ignore Rules
 - Coding agents should treat any files or folders matched by `.gitignore` as out of scope (do not search, edit, or base decisions on them) unless the user explicitly asks to work with those ignored paths.
