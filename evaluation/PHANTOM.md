@@ -192,7 +192,7 @@ The set used: one anatomy (HR075), SNR 25/50 × bias 45/90 × WMH none/grade
 2/grade 4, plus SNR 25 without bias and a noise-free, bias-free, WMH-free
 rendering. That is 14 images and 372 lesions.
 
-### The calibrated lesion map (0.7.6)
+### The calibrated lesion map (0.7.6 to 0.9.10)
 
 `p4` is now a probability, computed in `t1prep._lesions` in four steps:
 
@@ -248,8 +248,32 @@ What this set cannot tell:
   noise-free one. The tissue there is darker on T1, and the ground truth
   labels it a GM/WM mixture. They are anatomy, not noise.
 - **One anatomy.** Refit with simulations of more brains.
-- **`--amap` is untouched.** Its lesion map is still AMAP's excess GM
-  probability with the 0.7.5 selection.
+
+### Lesions in the globally scaled image (after 0.9.10)
+
+The local intensity normalisation (LAS) follows a lesion with its WM level and
+removes part of its contrast, more so since it is libCAT's. The lesion signal is
+therefore taken from the bias-corrected image with one scale for the whole
+brain, and `--amap` uses the same detector instead of AMAP's excess GM
+probability. Steps 1, 2 and 4 above are unchanged; the refitted model is
+`logit p = -3.93 + 20.581·signal + 0.927·log(prior + 0.01)`. Leaving out one WMH
+grade or noise level moved the signal slope by < 10% and the prior weight between
+0.58 and 1.59.
+
+The figures of `fit_wmh_calibration.py fit` at `p > 0.1` and 30 mm³, on the 14
+simulations the model was fitted on:
+
+| 14 simulations | 0.7.6 to 0.9.10 | globally scaled |
+|---|---|---|
+| lesions found | 60% | 59% (220/372) |
+| voxel precision of the flagged region | 0.79 | **0.83** |
+| flagged volume, WMH-free images | 1.8 ml | **1.2 ml** |
+| flagged minus true volume, mean | about 0 ml | -0.5 ml |
+
+These come from the dumped signal, not from finished T1Prep runs, so they compare
+with each other and not with the 0.7.6 table above. `phantom_wmh_pinned.json`
+still holds the figures of the locally scaled image until `make phantom-wmh-pin`
+is run.
 
 ## Baseline
 
