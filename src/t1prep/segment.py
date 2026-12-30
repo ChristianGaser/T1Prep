@@ -44,7 +44,6 @@ import torch
 
 from . import _segmentation as segmentation
 from ._atlas import resolve_atlas, roi_table
-from ._intensity import wm_level
 from ._telemetry import init_crash_reporting
 from .bids_derivatives import write_dataset_description, write_sidecar
 from .nn.backends import get_backend
@@ -353,6 +352,21 @@ def _output_names(opts: OutputOptions) -> _OutputNames:
     )
 
 
+def _wm_level(image, label):
+    """Median intensity where the label map says pure white matter (arrays)."""
+    samples = image[np.abs(label - 3) < 0.1]
+    if samples.size == 0:
+        raise ValueError(
+            "Cannot scale to WM = 1: the label map has no pure WM voxels"
+        )
+    level = float(np.median(samples))
+    if not np.isfinite(level) or level <= 0:
+        raise ValueError(
+            "Cannot scale to WM = 1: WM intensity must be finite and positive"
+        )
+    return level
+
+
 def _save_native_outputs(opts: OutputOptions, names: _OutputNames, seg) -> None:
     """Write the label, the normalised T1w and the tissue maps on the grid of the scan."""
 
@@ -367,7 +381,7 @@ def _save_native_outputs(opts: OutputOptions, names: _OutputNames, seg) -> None:
         head = seg.denoised * cat_surf.vol_bias_from_label(
             seg.denoised, seg.label, seg.t1.header.get_zooms()[:3]
         )
-        save(seg.image(head / wm_level(head, seg.label), np.float32), "mT1_volume")
+        save(seg.image(head / _wm_level(head, seg.label), np.float32), "mT1_volume")
         save(seg.image(seg.las), "skullstripped_volume")
     else:
         save(seg.image(seg.las), "mT1_volume")

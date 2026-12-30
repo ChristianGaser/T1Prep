@@ -4,7 +4,6 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-import nibabel as nib
 
 
 # Allow running tests without installing the package (repo checkout / editable dev)
@@ -15,12 +14,9 @@ if str(_SRC) not in sys.path:
 
 import t1prep.utils as t1prep_utils
 from t1prep.utils import (
-    _content_bounds,
-    crop_nifti_image_with_border,
     get_filenames,
     get_ras,
     load_namefile,
-    resample_and_save_nifti,
     smart_round,
     substitute_pattern,
 )
@@ -87,188 +83,6 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(bids["Hemi_volume"], "sub-01_hemi-L_seg.nii")
         self.assertEqual(bids["mT1_volume"], "sub-01_desc-preproc_T1w.nii")
 
-    def test_crop_nifti_image_with_border_even_dims(self):
-        data = np.zeros((9, 10, 11), dtype=np.float32)
-        data[2:7, 3:9, 4:10] = 2.0
-        img = nib.Nifti1Image(data, affine=np.eye(4))
-        cropped = crop_nifti_image_with_border(img, border=0, threshold=1.0)
-        # util pads odd dims to be even
-        sx, sy, sz = cropped.shape
-        self.assertEqual(sx % 2, 0)
-        self.assertEqual(sy % 2, 0)
-        self.assertEqual(sz % 2, 0)
-
-    def test_crop_nifti_image_with_border_empty(self):
-        # Nothing above threshold: there is no bounding box, so the image comes
-        # back uncropped instead of blowing up inside numpy's min reduction.
-        data = np.zeros((6, 6, 6), dtype=np.float32)
-        img = nib.Nifti1Image(data, affine=np.eye(4))
-        cropped = crop_nifti_image_with_border(img, border=5, threshold=1.1)
-        self.assertEqual(cropped.shape, data.shape)
-
-
-class TestResampleAndSaveNifti(unittest.TestCase):
-    """Kernel selection and overshoot clipping in ``resample_and_save_nifti``."""
-
-    @staticmethod
-    def _label_volume(shape=(32, 34, 30)):
-        """A label-like map with sharp steps, as ``get_partition`` produces.
-
-        Background is exactly 1.0, which is what puts it below the crop
-        threshold and lets the B-spline fast path find a content box.
-        """
-        data = np.ones(shape, dtype=np.float32)
-        lo = [s // 4 for s in shape]
-        hi = [3 * s // 4 for s in shape]
-        data[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]] = 2.0
-        mid_lo = [3 * s // 8 for s in shape]
-        mid_hi = [5 * s // 8 for s in shape]
-        data[mid_lo[0]:mid_hi[0], mid_lo[1]:mid_hi[1], mid_lo[2]:mid_hi[2]] = 3.0
-        return nib.Nifti1Image(data, affine=np.eye(4))
-
-    @staticmethod
-    def _rotation_grid(shape, degrees=9.0):
-        """Resampling grid for a pure in-plane rotation.
-
-        Built with the same ``align_corners`` convention the pipeline uses, so
-        the grid matches how ``resample_and_save_nifti`` samples it.
-        """
-        import torch
-        import torch.nn.functional as F
-
-        th = np.deg2rad(degrees)
-        rot = np.array([[np.cos(th), -np.sin(th), 0.0],
-                        [np.sin(th), np.cos(th), 0.0],
-                        [0.0, 0.0, 1.0]], dtype=np.float32)
-        mat = torch.tensor(np.hstack([rot, np.zeros((3, 1), np.float32)]))[None]
-        return F.affine_grid(mat, [1, 3, *shape],
-                             align_corners=t1prep_utils.ALIGN_CORNERS)
-
-    def _resample(self, img, tmpdir, name, **kwargs):
-        out = str(Path(tmpdir) / f"{name}.nii")
-        resample_and_save_nifti(
-            img, self._rotation_grid(img.shape), np.eye(4), img.header, out, **kwargs
-        )
-        return nib.load(out).get_fdata()
-
-    def test_default_matches_trilinear_grid_sample(self):
-        """Without ``bspline`` the kernel must stay plain trilinear."""
-        import torch
-        import torch.nn.functional as F
-
-        img = self._label_volume()
-        with tempfile.TemporaryDirectory() as tmp:
-            got = self._resample(img, tmp, "default")
-        expected = F.grid_sample(
-            torch.from_numpy(img.get_fdata().astype(np.float32))[None, None],
-            self._rotation_grid(img.shape),
-            align_corners=t1prep_utils.ALIGN_CORNERS,
-        )[0, 0].numpy()
-        np.testing.assert_allclose(got, expected, atol=1e-6)
-
-    def test_bspline_overshoots_and_clipping_removes_it(self):
-        """B-spline rings past the label range; ``clip_overshoot`` cuts it."""
-        img = self._label_volume()
-        data = img.get_fdata()
-        with tempfile.TemporaryDirectory() as tmp:
-            loose = self._resample(img, tmp, "loose", bspline=True)
-            tight = self._resample(img, tmp, "tight", bspline=True,
-                                   clip_overshoot=True)
-        self.assertGreater(loose.max(), data.max() + 1e-3)
-        self.assertGreaterEqual(tight.min(), data.min() - 1e-6)
-        self.assertLessEqual(tight.max(), data.max() + 1e-6)
-        # Clipping must only cut the overshoot, never alter the interior.
-        np.testing.assert_allclose(tight, np.clip(loose, data.min(), data.max()))
-
-    def test_bspline_keeps_edges_sharper_than_trilinear(self):
-        """The point of the option: less blurring of the thresholded boundary."""
-        img = self._label_volume()
-        with tempfile.TemporaryDirectory() as tmp:
-            linear = self._resample(img, tmp, "linear")
-            spline = self._resample(img, tmp, "spline", bspline=True,
-                                    clip_overshoot=True)
-
-        def edge_gradient(vol):
-            return np.mean(np.abs(np.gradient(vol, axis=0)))
-
-        self.assertGreater(edge_gradient(spline), edge_gradient(linear))
-
-    def test_clip_overshoot_applies_before_round(self):
-        """Rounding must see clipped values, not the raw ringing."""
-        img = self._label_volume()
-        data = img.get_fdata()
-        with tempfile.TemporaryDirectory() as tmp:
-            got = self._resample(img, tmp, "rounded", bspline=True,
-                                 clip_overshoot=True, round=True)
-        self.assertLessEqual(got.max(), data.max() + 1e-6)
-        np.testing.assert_allclose(got, np.round(got))
-
-
-    def test_crop_fast_path_matches_full_volume_spline(self):
-        """Restricting the gather to the crop box must not change the output."""
-        from unittest.mock import patch
-
-        # Large enough that the content box is a strict subset of the volume.
-        img = self._label_volume((96, 96, 96))
-        full_box = lambda mask, border: tuple(slice(0, n) for n in mask.shape)
-        kwargs = dict(bspline=True, clip_overshoot=True)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            # Sanity: the box really is smaller than the volume, so the fast
-            # path is exercised rather than trivially covering everything.
-            grid = self._rotation_grid(img.shape)
-            import torch.nn.functional as F
-            probe = F.grid_sample(
-                nib_to_tensor(img), grid,
-                align_corners=t1prep_utils.ALIGN_CORNERS,
-            )[0, 0]
-            box = _content_bounds(
-                probe > t1prep_utils._CROP_THRESHOLD,
-                t1prep_utils._CROP_BORDER + t1prep_utils._SPLINE_CROP_MARGIN,
-            )
-            self.assertIsNotNone(box)
-            self.assertLess(
-                int(np.prod([sl.stop - sl.start for sl in box])), probe.numel()
-            )
-
-            fast = self._resample(img, tmp, "fast", crop=True, align=True, **kwargs)
-            with patch.object(t1prep_utils, "_content_bounds", full_box):
-                full = self._resample(img, tmp, "full", crop=True, align=True,
-                                      **kwargs)
-
-        self.assertEqual(fast.shape, full.shape)
-        np.testing.assert_array_equal(fast, full)
-
-
-class TestContentBounds(unittest.TestCase):
-    """Bounding box helper backing the B-spline crop fast path."""
-
-    def test_returns_none_for_empty_mask(self):
-        import torch
-
-        self.assertIsNone(_content_bounds(torch.zeros(8, 8, 8, dtype=torch.bool), 2))
-
-    def test_box_covers_content_plus_border(self):
-        import torch
-
-        mask = torch.zeros(20, 20, 20, dtype=torch.bool)
-        mask[8:12, 7:13, 9:11] = True
-        box = _content_bounds(mask, 3)
-        self.assertEqual(box[0], slice(5, 15))
-        self.assertEqual(box[1], slice(4, 16))
-        self.assertEqual(box[2], slice(6, 14))
-
-    def test_box_is_clamped_to_volume(self):
-        import torch
-
-        mask = torch.zeros(10, 10, 10, dtype=torch.bool)
-        mask[0:2, 8:10, 4:6] = True
-        box = _content_bounds(mask, 5)
-        self.assertEqual(box[0], slice(0, 7))
-        self.assertEqual(box[1], slice(3, 10))
-        self.assertEqual(box[2], slice(0, 10))
-
-
 
 class TestBoxMorphology(unittest.TestCase):
     """The box helpers must equal the ``binary_*`` calls they replace.
@@ -326,81 +140,6 @@ class TestBoxMorphology(unittest.TestCase):
         np.testing.assert_array_equal(
             out, binary_dilation(weights, generate_binary_structure(3, 3), 2))
         np.testing.assert_array_equal(t1prep_utils.box_dilate(mask, 0), mask)
-
-
-class TestBsplineGridSample(unittest.TestCase):
-    """Quadratic B-spline interpolation in libCAT, on ``grid_sample`` positions."""
-
-    def _case(self):
-        import torch
-        import torch.nn.functional as F
-
-        rng = np.random.default_rng(5)
-        vol = rng.random((18, 22, 20)).astype(np.float32) * 100
-        vol[vol < 20] = 0.0                     # background for mask_value
-        c, s = np.cos(0.1), np.sin(0.1)
-        theta = torch.tensor([[[0.9 * c, -0.9 * s, 0.0, 0.03],
-                               [0.9 * s, 0.9 * c, 0.0, -0.02],
-                               [0.0, 0.0, 1.1, 0.01]]], dtype=torch.float32)
-        grid = F.affine_grid(theta, [1, 3, 15, 17, 16], align_corners=True)
-        return torch.from_numpy(vol)[None, None], grid
-
-    def test_it_interpolates(self):
-        """At the voxel centres it gives the voxels, between them a smooth curve."""
-        import torch
-        import torch.nn.functional as F
-
-        im, _ = self._case()
-        identity = F.affine_grid(
-            torch.eye(3, 4)[None], [1, 3, *im.shape[2:]], align_corners=True
-        )
-        got = t1prep_utils.bspline_grid_sample(im, identity)
-        self.assertEqual(got.dtype, torch.float32)
-        # beyond the border the volume counts as 0
-        inner = (0, 0) + (slice(6, -6),) * 3
-        np.testing.assert_allclose(got[inner].numpy(), im[inner].numpy(), atol=1e-2)
-
-        ramp = torch.arange(20, dtype=torch.float32).expand(1, 1, 18, 22, 20).clone()
-        half = F.affine_grid(torch.eye(3, 4)[None], [1, 3, 18, 22, 39], align_corners=True)
-        got = t1prep_utils.bspline_grid_sample(ramp, half)[0, 0, 9, 11].numpy()
-        np.testing.assert_allclose(got[8:-8], np.arange(39)[8:-8] / 2, atol=1e-3)
-
-    def test_background_does_not_ring(self):
-        im, grid = self._case()
-        im[0, 0, :, :, :10] = 0.0
-        plain = t1prep_utils.bspline_grid_sample(im, grid)[0, 0, :, :, :6]
-        masked = t1prep_utils.bspline_grid_sample(im, grid, mask_value=0)[0, 0, :, :, :6]
-        self.assertGreater(float(plain.abs().max()), 0.0)
-        self.assertEqual(float(masked.abs().max()), 0.0)
-
-
-class TestVolumeNativeSpace(unittest.TestCase):
-    """The voxel volume must not depend on the grid's axis order or flips."""
-
-    def _volume(self, axcodes):
-        shape = (4, 5, 6)
-        ornt = nib.orientations.axcodes2ornt(axcodes)
-        affine = np.diag([0.5, 0.5, 0.5, 1.0]) @ nib.orientations.inv_ornt_aff(
-            ornt, shape
-        )
-        img = nib.Nifti1Image(np.ones(shape, np.float32), affine)
-        return t1prep_utils.get_volume_native_space(img, 2.0)
-
-    def test_every_orientation_gives_the_same_volume(self):
-        # 120 voxels of 0.125 mm^3, scaled by 2: 0.03 cm^3.  PIL used to give
-        # 0 (a permuted affine has a zero diagonal) and LAS a negative volume.
-        for axcodes in ("RAS", "LAS", "PIL", "LPI", "ASL"):
-            with self.subTest(axcodes=axcodes):
-                self.assertAlmostEqual(self._volume(axcodes), 0.03, places=12)
-
-    def test_missing_map_gives_zero(self):
-        self.assertEqual(t1prep_utils.get_volume_native_space(None, 1.0), 0)
-
-def nib_to_tensor(img):
-    """Volume of ``img`` as a 5D tensor, matching the resampler's layout."""
-    import torch
-
-    return torch.from_numpy(img.get_fdata().astype(np.float32))[None, None]
 
 
 if __name__ == '__main__':

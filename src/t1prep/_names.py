@@ -2,8 +2,8 @@
 
 The data folder and ``Names.tsv`` are needed by every part of T1Prep: the
 pipeline, and the launcher and the viewers as well.  They live here, apart
-from ``t1prep.utils``, because ``utils`` imports torch: a window that only
-shows results should not wait for the networks' framework to load.
+from ``t1prep.utils``, because ``utils`` imports libCAT and nibabel: a window
+that only shows results should not wait for them.
 ``t1prep.utils`` re-exports every name of this module.
 """
 

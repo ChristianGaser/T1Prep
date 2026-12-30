@@ -93,7 +93,7 @@ make phantom                     # = eval_phantom.py run + check in /tmp/T1Prep_
 make phantom-check PHANTOM_DIR=DIR
 make phantom-pin                 # re-pin after an intended change (two devices, ~30 min)
 make phantom-wmh                 # WMH over the 14 simulations in evaluation/data/phantom (~1 h)
-python evaluation/tools/fit_wmh_calibration.py fit --work DIR  # refit WMH_CALIBRATION (after dump)
+python evaluation/tools/fit_wmh_calibration.py fit --work DIR  # refit the constants of CAT-Surface's Lib/CAT_Lesions.c (after dump)
 ```
 
 ## Environment
@@ -198,7 +198,7 @@ In a checkout of CAT-Templates beside this one, which T1Prep then uses instead o
   of `binary_dilation/erosion/closing/opening` with `generate_binary_structure(3, 3)`
   (libCAT `cat_surf.vol_box_morph`, cat-surf >= 1.0.32: ~25x, identical result).
   Region-constrained growth belongs in `cat_surf.vol_dilate_geodesic` (libCAT, 20x)
-- B-spline resampling: `utils.bspline_grid_sample` (libCAT `cat_surf.vol_bspline_sample`)
+- B-spline resampling: `cat_surf.vol_bspline_sample`
 - MPS work inside `_device.gpu_exclusive(device)`, results back on the CPU before it ends:
   MPS gives silently wrong results while another process uses the GPU (two T1Prep runs
   at once were enough); the lock lets one T1Prep process at a time on it
