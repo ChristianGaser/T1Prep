@@ -35,7 +35,6 @@ PROVENANCE_PACKAGES = (
     "torch",
     "tinygrad",
     "onnxruntime",
-    "fill-voids",
     "cat-surf",
 )
 

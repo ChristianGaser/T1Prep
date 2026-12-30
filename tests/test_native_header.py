@@ -22,7 +22,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1prep.utils import align_brain, get_resampled_header, reoriented_nifti  # noqa: E402
+from t1prep.utils import align_brain, reoriented_nifti  # noqa: E402
 
 ZOOMS = np.array([1.2, 0.9375, 0.9375])     # voxel sizes along R-L, P-A, S-I
 
@@ -80,17 +80,6 @@ class TestTheNativeHeader(unittest.TestCase):
                 out = reoriented_nifti(can.astype(np.float32), t1.affine, t1.header)
                 saved = nib.Nifti1Image.from_bytes(out.to_bytes())
                 self.assertTrue(_consistent(saved.header, saved.affine))
-
-    def test_the_working_grid_uses_the_zooms_of_the_data_axes(self):
-        img = _input("PSR")
-        vol, aff, hdr, _ = align_brain(
-            img.get_fdata(), img.affine, img.header.copy(), np.eye(4), do_flip=0
-        )
-        t1 = nib.Nifti1Image(vol, aff, hdr)
-        hdr_05, aff_05 = get_resampled_header(t1.header, t1.affine, np.array([0.5] * 3))
-        # PSR (20, 24, 16) -> RPS (16, 20, 24) with zooms (1.2, 0.9375, 0.9375)
-        np.testing.assert_array_equal(hdr_05["dim"][1:4], np.round([16 * 2.4, 20 * 1.875, 24 * 1.875]))
-        np.testing.assert_allclose(np.sqrt((aff_05[:3, :3] ** 2).sum(0)), 0.5)
 
 
 if __name__ == "__main__":

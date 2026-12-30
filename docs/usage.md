@@ -189,9 +189,10 @@ The files are processed one after another; for parallel batches use
 CAT-Surface's unified segmentation (see
 [Unified segmentation](#unified-segmentation-experimental)).
 
-The unified segmentation and LAS can also be called on their own, as
-`t1prep.unified_seg.segment` and `t1prep.apply_LAS`; see
-[README_python.md](../README_python.md#segmentation-steps-t1prepunified_seg-t1prepapply_las).
+Single steps are functions of cat-surf: the whole segmentation is
+`cat_surf.vol_segment`, the unified segmentation `cat_surf.vol_unified_seg` and
+the local intensity normalisation `cat_surf.vol_las`. T1Prep up to 0.10.0 had
+`t1prep.unified_seg` and `t1prep.apply_LAS` for the last two.
 
 ## Telemetry
 Unless you opt out, T1Prep reports two things to its developers (Sentry,
@@ -359,8 +360,7 @@ It needs the six-class shooting templates
 `Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
 as uint16). They are the same files the default registration reads, and are
 downloaded on first use (see above). Tools that need the unified segmentation
-without the rest of T1Prep call `t1prep.unified_seg.segment` (see
-[README_python.md](../README_python.md#segmentation-steps-t1prepunified_seg-t1prepapply_las)).
+without the rest of T1Prep call `cat_surf.vol_unified_seg`.
 
 The measurements below were taken before the settings of the two passes
 were last changed (cat-surf 1.1.9, T1Prep 0.9.x).

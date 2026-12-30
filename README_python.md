@@ -12,7 +12,6 @@ requiring a separate `cat-surf` import.
 - [Installation](#installation)
 - [Package Layout](#package-layout)
 - [Pipeline: `run_t1prep()`](#pipeline-run_t1prep)
-- [Segmentation Steps: `t1prep.unified_seg`, `t1prep.apply_LAS`](#segmentation-steps-t1prepunified_seg-t1prepapply_las)
 - [CAT-Surface Interface: `t1prep.cat_surf`](#cat-surface-interface-t1prepcat_surf)
   - [I/O](#io)
   - [Surface Metrics](#surface-metrics)
@@ -58,7 +57,6 @@ t1prep/
 ├── __init__.py          # top-level exports
 ├── t1prep.py            # run_t1prep() – pipeline entry point
 ├── segment.py           # volume pipeline (python -m t1prep.segment)
-├── unified_seg.py       # unified segmentation on the working grid, for other tools
 ├── surface_estimation.py  # surfaces and thickness per hemisphere
 ├── nn/                  # the networks: weights, architectures, backends
 ├── utils.py             # shared utilities
@@ -169,66 +167,6 @@ run_t1prep(
 
 ---
 
-## Segmentation Steps: `t1prep.unified_seg`, `t1prep.apply_LAS`
-
-Two steps can be called on their own, for tools that need the segmentation
-without the rest of T1Prep (a simulator that derives its ground truth from it,
-for instance): the unified segmentation and LAS, the local intensity
-normalisation. The whole segmentation as T1Prep runs it, with or without the
-networks, is one call of `cat_surf.vol_segment`.
-
-```python
-import cat_surf
-import nibabel as nib
-import numpy as np
-from t1prep import apply_LAS, unified_seg
-
-raw = nib.as_closest_canonical(nib.load("sub-01_T1w.nii.gz"))
-data = np.nan_to_num(raw.get_fdata(dtype=np.float32))
-raw = nib.Nifti1Image(data, raw.affine)
-denoised = nib.Nifti1Image(cat_surf.vol_sanlm(data), raw.affine)
-
-seg = unified_seg.segment(denoised, raw)           # on the 0.5 mm working grid
-mask = unified_seg.brain_mask(seg["prob"])
-affine, brain, label = unified_seg.working_grid_maps(seg, mask)
-normalised = apply_LAS(brain, label)               # CSF 1/3, GM 2/3, WM 1
-```
-
-| Name | Purpose |
-|---|---|
-| `unified_seg.segment(t1, t1_raw, working_grid=None, verbose=False, on_step=None, template_dir=None, deformation=False, world=None)` | Affine registration on the scan as it came (or the registration `world`, scan to template millimetres, from an earlier call of `unified_seg.affine_registration`), then the segmentation of the denoised scan on the working grid. Returns a dict with `label` (0 background, 1 CSF, 2 GM, 3 WM, partial volumes in between), `corrected` (denoised and bias-corrected, whole head), `prob` (posteriors of the six classes times 255), `affine`, `world`, `grid`, `native_mat`, `native_shape`, and `params`. With `deformation=True` also `iy` (for every voxel of the working grid the template voxel it maps to), `y` with its Jacobian determinant `jac`, and `template_mat`: what is needed to bring an atlas of the template space onto the working grid |
-| `unified_seg.default_working_grid()` | The 0.5 mm working grid `segment` uses when none is given |
-| `unified_seg.brain_mask(prob, threshold=0.5)` | Where GM, WM and CSF together reach the threshold: the largest component, its cavities filled |
-| `unified_seg.to_native(mask_large, seg)`, `unified_seg.to_working_grid(mask, seg)` | A mask between the working grid and the grid of the scan (RAS order) |
-| `unified_seg.working_grid_maps(seg, mask_large)` | The affine as a DataFrame, and the corrected brain and the label map cut to the mask, as images |
-| `unified_seg.unified_templates(template_dir=None)` | The five six-class shooting templates (`Template_{0..4}_GS.nii.gz`) and their voxel-to-world matrix |
-| `unified_seg.affine_registration(data, mat, templates, template_mat, verbose=False)` | The first pass alone: the affine registration of a scan in RAS order to the templates. Returns `(world, params)`, the mapping from scan to template millimetres and cat-surf's summary |
-| `apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0)` | Local intensity normalisation of a skull-stripped, bias-corrected image, given a label map on its grid (libCAT's `cat_surf.vol_las`). Returns an image on the scale CSF 1/3, GM 2/3, WM 1. `peaks` gives the intensity of pure CSF, GM and WM where it is known (None, or an entry that is None: estimated): a given peak is where that tissue ends up. `strength` 0 uses one level per tissue for the whole image, which keeps the contrast of lesions, 1 levels that vary over it. Raises `RuntimeError` if CSF, GM and WM do not get brighter in this order |
-
-`seg["params"]` is what `cat_surf.vol_unified_seg` estimated: the mixture of
-Gaussians among it (`lkp`, the 0-based class of every Gaussian in the order of
-`classes`; `mg`, `mn`, `vr`) and the intensities of pure CSF, GM and WM of its
-partial volume model (`pve_mean`), on the scale of `corrected`.
-
-Left to itself, LAS estimates the three tissue peaks from the image and the
-label map. `peaks=(None, gm, None)` with the GM mean of the mixture makes
-that mean the intensity of pure GM instead, as CAT12 hands LAS the GM mean of
-SPM's mixture. The two differ, and the GM/WM boundary of the normalised image
-moves with them. T1Prep's own pipeline does not pass `peaks`.
-
-The six-class templates `Template_{0..4}_GS.nii.gz` are not in the PyPI
-package. `template_dir` names a folder that holds them; without it they come
-with the other templates and atlases from
-[CAT-Templates](https://github.com/ChristianGaser/CAT-Templates),
-downloaded at first use (`t1prep-download-models` does it ahead of time).
-
-`t1prep.templates.folder(name)` returns the path of any of its folders and
-downloads the folder first if needed, e.g.
-`folder("templates_surfaces_32k") / "lh.sphere.freesurfer.gii"`. In a shell,
-`python -m t1prep.templates --folder templates_surfaces_32k` prints that path.
-
----
-
 ## CAT-Surface Interface: `t1prep.cat_surf`
 
 All functions from the [`cat-surf`](https://pypi.org/project/cat-surf/) package
@@ -317,6 +255,9 @@ cs.write_values("lh.thickness_s20.sub-01", smoothed)
 
 | Function | Description |
 |----------|-------------|
+| `vol_segment(volume, affine, templates, template_affine, ...)` | The whole segmentation as T1Prep runs it, with its networks or without |
+| `vol_unified_seg(src, templates, mat, template_mat, ...)` | Unified segmentation with six-class shooting templates: label map, bias-corrected image, registration, deformation |
+| `vol_las(src, label, voxelsize, ...)` | Local intensity normalisation from a label map |
 | `vol_sanlm(volume)` | Non-local-means denoising |
 | `vol_blood_vessel_correction(label, voxelsize)` | Remove blood-vessel label artefacts |
 | `vol_vessels(volume, label, atlas, voxelsize)` | Blood vessels labelled grey or white matter, found with the vessel atlas on the same grid |
@@ -437,23 +378,15 @@ tools; T1Prep installs none of them, the functions are their equivalents.
 ```python
 from t1prep import (
     progress_bar,
-    remove_file,
-    resample_and_save_nifti,
-    get_resampled_header,
     align_brain,
     get_filenames,
-    get_volume_native_space,
 )
 ```
 
 | Function | Description |
 |----------|-------------|
 | `get_filenames(use_bids_naming, bname, side, desc, space, nii_ext)` | The output file names of an image by their code in `Names.tsv`, in the CAT12 or the BIDS convention |
-| `resample_and_save_nifti(img, grid, affine, header, out_path, ...)` | Resample a NIfTI onto a sampling grid and save. `bspline=True` swaps the default trilinear kernel for a quadratic B-spline (sharper edges, ~10x slower); `clip_overshoot=True` clamps the result to the input range to remove spline ringing |
-| `get_resampled_header(header, aff, new_vox_size)` | Header and affine for a new voxel size |
 | `align_brain(data, aff, header, aff_ref)` | Reorient data to the orientation of a reference affine |
-| `get_volume_native_space(vol_nifti, wj_affine)` | Native-space volume of a registered probability map |
-| `remove_file(name)` | Delete a file if it exists |
 | `progress_bar(elapsed, total, name)` | Print a progress bar with percentage and ETA |
 
 ```python

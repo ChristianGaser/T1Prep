@@ -21,14 +21,11 @@ T1Prep/
 │       ├── surface_estimation.py   # Surfaces and thickness per hemisphere: one call of
 │       │                           # cat_surf.cli.surf_estimate, plus the --fmriprep
 │       │                           # extras (python -m t1prep.surface_estimation)
-│       ├── unified_seg.py          # The unified segmentation for other tools; public, with
-│       │                           # apply_LAS (README_python.md), not used by T1Prep
 │       ├── templates.py            # Templates and atlases of CAT-Templates: checked
 │       │                           # download into the user cache at first use
 │       ├── _download.py            # Cache folder, lock, download with progress (shared
 │       │                           # with nn/models.py)
 │       ├── _atlas.py               # Template lookup, region tables of the atlases
-│       ├── _intensity.py           # LAS (cat_surf.vol_las) for other tools
 │       ├── _device.py              # Device selection, interpolate()
 │       ├── _conv_chunk.py          # Memory-bounded 3-D convolution (CPU inference)
 │       ├── qa.py                   # Image quality measures and ratings
