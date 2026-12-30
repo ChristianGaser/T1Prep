@@ -2809,7 +2809,9 @@ class TestUnreadableFiles(unittest.TestCase):
         message = self._load(self.damaged)
         self.assertIn("damaged.nii", message)
         self.assertIn("Bad NIfTI header", message)
-        self.assertNotIn("0x", message)                  # no object addresses
+        # no object addresses; the path is left out, as a random name of the
+        # temporary folder can hold "0x" too
+        self.assertNotIn("0x", message.replace(str(self.damaged), ""))
         printed = _fd2_output(
             lambda: CatImageViewer(percentile_range=None).load_image(str(self.damaged)))
         self.assertNotIn("ERR", printed)
