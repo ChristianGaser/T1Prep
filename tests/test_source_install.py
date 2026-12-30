@@ -118,6 +118,29 @@ class TestTheSourceTreeInstaller(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertTrue([line for line in asked if "requirements.txt" in line])
 
+    def test_an_outdated_cat_surf_counts_as_missing(self):
+        # with the real interpreter, which imports a cat_surf of the given version
+        module = self.tmp / "modules" / "cat_surf.py"
+        module.parent.mkdir()
+        for minimum, installed, expected in (
+            ("cat-surf>=1.2.11", "1.2.11", 0),
+            ("cat-surf>=1.2.11", "1.2.10", 1),
+            ("cat-surf>=1.2.9", "1.2.10", 0),              # numbers, not text
+            ("cat-surf>=1.2.11", "1.3", 0),
+            ("cat-surf>=1.2.11,<2", "1.2.10", 1),
+            ("cat-surf>=1.2.11", "0.0.dev0", 0),           # run from its sources
+            ("cat-surf", "0.1", 0),                        # no minimum to hold it against
+        ):
+            with self.subTest(minimum=minimum, installed=installed):
+                (self.root / "requirements.txt").write_text(f"numpy>=2.0\n{minimum}\nscipy\n")
+                module.write_text(f'__version__ = "{installed}"\n')
+                snippet = (f'source "{_UTILS}" >/dev/null 2>&1; root_dir="{self.root}"; '
+                           f'python="{sys.executable}"; has_python_libraries; echo "returned $?"')
+                done = subprocess.run(
+                    ["bash", "-c", snippet], capture_output=True, text=True, timeout=60,
+                    env=dict(os.environ, PYTHONPATH=str(module.parent), PYTHONDONTWRITEBYTECODE="1"))
+                self.assertIn(f"returned {expected}", done.stdout, done.stderr)
+
     def test_install_keeps_a_complete_environment_and_re_install_replaces_it(self):
         # T1Prep --install used to be --re-install: it removed env/ first
         self.run_function("install_python_libraries", "deepmriprep")

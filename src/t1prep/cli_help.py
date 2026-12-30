@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import os
+import re
 import sys
+from pathlib import Path
 from typing import Iterator, List, Optional, Sequence
 
 __all__ = [
@@ -40,25 +41,12 @@ def hint(prog: str) -> str:
 def version() -> str:
     """Return the T1Prep version, the answer to ``--version``.
 
-    Read from the installed distribution's metadata, and from
-    ``t1prep/__init__.py`` in a source checkout — never by importing the
-    package, which would pull torch in just to print a version string.
+    Read from the ``__init__.py`` next to this file, so it is that of the code
+    that runs.  The installed package can be another one: a checkout runs its
+    own code, also in an environment that still has an older release.
     """
-    import importlib.metadata
-
-    try:
-        return importlib.metadata.version("T1Prep")
-    except importlib.metadata.PackageNotFoundError:
-        pass
-    init = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__init__.py")
-    try:
-        with open(init, encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("__version__"):
-                    return line.split("=", 1)[1].strip().strip("\"'")
-    except OSError:
-        pass
-    return "unknown"
+    init = Path(__file__).with_name("__init__.py").read_text(encoding="utf-8")
+    return re.search(r'^__version__ = "([^"]+)"', init, re.MULTILINE).group(1)
 
 
 class RawTextHelpFormatter(argparse.RawTextHelpFormatter):
