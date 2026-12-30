@@ -68,26 +68,3 @@ def test_stamping_the_affine_directly_corrupts_the_image(volume, axcodes):
         "a non-RAS affine must permute or flip the array; if this passes the "
         "orientation fixture is not exercising anything"
     )
-
-
-@pytest.mark.parametrize("axcodes", ORIENTATIONS)
-def test_label_and_image_agree_after_canonicalising(volume, axcodes):
-    """Both operands must be canonicalised before they can be paired.
-
-    Mirrors the pairing in ``_save_native_outputs``: the label is stored in the
-    native orientation, the input may be stored in another, and the bias fit
-    reads them as plain arrays.
-    """
-    affine = _affine(tuple(axcodes), SHAPE)
-    label = np.zeros(SHAPE, dtype=np.float32)
-    label[2:4, 3:5, 4:6] = 3.0                      # a "white matter" block
-
-    stored_label = reoriented_nifti(label, affine, None)
-    stored_image = reoriented_nifti(volume, _affine(("R", "A", "S"), SHAPE), None)
-
-    canonical_label = nib.as_closest_canonical(stored_label).get_fdata(dtype=np.float32)
-    canonical_image = nib.as_closest_canonical(stored_image).get_fdata(dtype=np.float32)
-
-    assert canonical_label.shape == canonical_image.shape
-    np.testing.assert_allclose(canonical_label, label, atol=0)
-    np.testing.assert_allclose(canonical_image, volume, atol=0)

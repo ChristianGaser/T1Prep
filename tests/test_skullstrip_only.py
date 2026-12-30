@@ -32,8 +32,7 @@ class TestSkullStripOnlyOutputs(unittest.TestCase):
         inside = np.zeros((8, 9, 10), dtype=np.float32)
         inside[2:6, 3:7, 2:8] = 1.0
         self.brain = nib.Nifti1Image(inside * 250.0, affine)
-        # As the skull-strip returns it: float, not 0/1
-        self.mask = nib.Nifti1Image(inside * 0.97, affine)
+        self.mask = nib.Nifti1Image(inside.astype(np.uint8), affine)
 
     def test_cat12_names(self):
         save_skullstrip_only_outputs(
@@ -52,12 +51,6 @@ class TestSkullStripOnlyOutputs(unittest.TestCase):
             self.brain, self.mask, True, str(self.tmp), "sub-01_T1w", "nii.gz")
         self.assertTrue((self.tmp / "sub-01_desc-skullstripped_T1w.nii.gz").is_file())
         self.assertTrue((self.tmp / "sub-01_desc-brain_mask.nii.gz").is_file())
-
-    def test_without_a_mask_the_image_is_still_written(self):
-        save_skullstrip_only_outputs(
-            self.brain, None, False, str(self.tmp), "sub1", "nii")
-        self.assertTrue((self.tmp / "msub1.nii").is_file())
-        self.assertFalse((self.tmp / "masksub1.nii").exists())
 
 
 if __name__ == "__main__":

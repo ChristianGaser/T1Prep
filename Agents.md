@@ -13,49 +13,40 @@ T1Prep/
 │       ├── t1prep.py               # Python API: run_t1prep() function
 │       ├── cli_help.py             # Shared CLI behaviour: synopsis, --help,
 │       │                           # --version, "--" options (see below)
-│       ├── segment.py              # Volume pipeline (python -m t1prep.segment)
+│       ├── segment.py              # Volume pipeline (python -m t1prep.segment): options,
+│       │                           # outputs, report
+│       ├── _segmentation.py        # The segmentation itself: one call of
+│       │                           # cat_surf.vol_segment, and its result in the forms
+│       │                           # the outputs need
 │       ├── surface_estimation.py   # Surfaces and thickness per hemisphere: one call of
 │       │                           # cat_surf.cli.surf_estimate, plus the --fmriprep
 │       │                           # extras (python -m t1prep.surface_estimation)
-│       ├── nogm.py                 # Tissue maps without non-cortical GM (replaces the
-│       │                           # DeepMRIPrep nogm model; the rule is libCAT's)
-│       ├── dura.py                 # Removes dura left outside the CSF by the skull-strip
-│       ├── unified_seg.py          # --unified-seg: cat_surf.vol_unified_seg in place of
-│       │                           # skull-strip, affine and segmentation networks;
-│       │                           # public, with apply_LAS (README_python.md)
+│       ├── unified_seg.py          # The unified segmentation for other tools; public, with
+│       │                           # apply_LAS (README_python.md), not used by T1Prep
 │       ├── templates.py            # Templates and atlases of CAT-Templates: checked
 │       │                           # download into the user cache at first use
 │       ├── _download.py            # Cache folder, lock, download with progress (shared
 │       │                           # with nn/models.py)
-│       ├── _atlas.py               # Template lookup, atlas resampling, region masks
-│       ├── _intensity.py           # LAS (cat_surf.vol_las)
-│       ├── _lesions.py             # WMH detection and tissue-map correction
-│       ├── _partition.py           # Hemisphere maps (cat_surf.vol_partition)
-│       ├── _segment_utils.py       # Small shared segmentation helpers
+│       ├── _atlas.py               # Template lookup, region tables of the atlases
+│       ├── _intensity.py           # LAS (cat_surf.vol_las) for other tools
 │       ├── _device.py              # Device selection, interpolate()
 │       ├── _conv_chunk.py          # Memory-bounded 3-D convolution (CPU inference)
-│       ├── vessels.py              # Blood vessels labelled as tissue become CSF
 │       ├── qa.py                   # Image quality measures and ratings
 │       ├── report.py               # JSON report writer
 │       ├── bids_derivatives.py     # Sidecars and dataset description for --fmriprep
 │       ├── fslr.py                 # Registration of the surfaces to fsLR (--fmriprep)
 │       ├── bbreg.py                # BOLD-to-T1w boundary-based registration (t1prep-bbreg)
 │       ├── cat_surf/               # Re-export of the cat-surf package as t1prep.cat_surf
-│       ├── _shoot.py               # Non-linear registration: geodesic shooting
-│       │                           # (cat_surf.vol_shoot, replaces deepmriprep's warp)
 │       ├── nn/                     # Neural networks (see "Neural Networks" below)
 │       │   ├── weights.py          # safetensors <-> numpy, no framework
 │       │   ├── backends/           # Backend base class + registry; torch, tinygrad, onnx
 │       │   ├── architectures/      # Registry; unet3d (deepmriprep), linknet3d (deepbet)
 │       │   ├── onnx_graph.py       # Architecture + weights -> ONNX model (onnx backend)
 │       │   ├── network.py          # Network = architecture + weights + backend
+│       │   ├── networks.py         # Networks: loads and runs them for libCAT, by name
 │       │   ├── models.py           # The shipped networks: files, download, conversion
 │       │   │                       # (t1prep-download-models, with templates.py)
 │       │   └── convert.py          # TorchScript/state_dict -> safetensors (+ CLI)
-│       ├── stages/                 # T1Prep's port of deepmriprep's stage sequence
-│       │   ├── preprocess.py       # Preprocess: skull-strip, affine, segmentation,
-│       │   │                       # shooting, atlases -- as segment.py drives them
-│       │   └── networks.py         # Networks: loads and runs them for libCAT
 │       ├── _telemetry.py           # Telemetry opt-out, crash reports without paths
 │       ├── transforms.py           # ITK .txt/.h5 transforms, SPM y_ deformations
 │       ├── utils.py                # Shared utilities
@@ -125,7 +116,7 @@ T1Prep/
 │   └── results/                    # README.md (results), RESULTS_long.md, per-arm CSVs, phantom_pinned.json
 ├── tests/
 │   ├── __init__.py
-│   └── test_*.py                   # One module per topic, e.g. test_nn.py, test_stages.py,
+│   └── test_*.py                   # One module per topic, e.g. test_nn.py, test_segmentation.py,
 │                                   # test_orchestrator_args.py, test_launch_options.py,
 │                                   # test_launch_progress.py, test_launch_results.py,
 │                                   # test_launcher_gui.py, test_source_install.py
@@ -346,22 +337,20 @@ docstring (`nn/__init__.py`) is the map.
 MPS computes wrong results, silently, while another process uses the GPU
 (see `_device.py`). Every step that computes on MPS therefore runs inside
 `_device.gpu_exclusive(device)`, a lock all T1Prep processes share, and
-copies its results back to the CPU before the section ends. The stages and
-the low-level helpers (`_atlas.resample_to`, `warp_atlas`, `get_atlas`)
-already do. New code that moves tensors to a
+copies its results back to the CPU before the section ends. `nn/networks.py`
+does. New code that moves tensors to a
 device must do the same.
 
-`src/t1prep/stages/` runs them: `Preprocess` keeps the sequence of
-deepmriprep's pipeline (skull-strip, affine registration, segmentation,
-non-linear registration, atlases) and imports neither deepmriprep nor deepbet.
-Skull-strip and segmentation run deepbet's and deepmriprep's trained networks;
-all the code around them is libCAT's (`Lib/CAT_BrainNet.c` in CAT-Surface),
-which gets a function that evaluates a network (`stages/networks.py`), so that
-T1Prep and the CAT-Surface tools share one implementation. The affine
-registration is that of the unified segmentation (`unified_seg.py`), the
-non-linear one geodesic shooting (`_shoot.py`), and non-cortical grey matter is
-removed by rule (`nogm.py`). Keep the framework (`nn/`) free of pipeline knowledge, and the
-stages free of framework details.
+libCAT runs them: `cat_surf.vol_segment` is the whole segmentation, the function
+behind CAT-Surface's `CAT_VolSegment` (`Lib/CAT_Segment.c`), and calls back a
+function that evaluates a network (`nn/networks.py`). T1Prep and the CAT-Surface
+tools so share one implementation of every stage: denoising, registration,
+skull-strip, segmentation, bias correction, dura, blood vessels, LAS, AMAP,
+lesions, geodesic shooting and the hemispheres. **A stage is changed in
+CAT-Surface, not here.** What T1Prep adds is in `_segmentation.py` (templates,
+settings of `--fmriprep`, the forms of the result) and `segment.py` (outputs,
+region volumes, quality measures, report). Neither imports deepmriprep nor
+deepbet. Keep the framework (`nn/`) free of pipeline knowledge.
 
 - **New backend**: subclass `nn.backends.Backend` in a new module of
   `nn/backends/` (implement `load` and `run`, and the operations of `Operations`) and add
@@ -396,8 +385,8 @@ stages free of framework details.
 - **What libCAT has, T1Prep calls**: before writing a volume operation in Python,
   look for it in `cat_surf` (`vol_*`). Python keeps what libCAT does not do:
   longitudinal realignment (`realign_longitudinal.py`, a joint model of all time
-  points; `CAT_VolRealign` is for head motion in fMRI series), lesions and the
-  quality measures.
+  points; `CAT_VolRealign` is for head motion in fMRI series) and the quality
+  measures.
 
 ## Ignore Rules
 - Coding agents should treat any files or folders matched by `.gitignore` as out of scope (do not search, edit, or base decisions on them) unless the user explicitly asks to work with those ignored paths.

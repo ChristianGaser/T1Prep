@@ -22,9 +22,8 @@ if str(_SRC) not in sys.path:
 
 from scipy.ndimage import binary_fill_holes, map_coordinates  # noqa: E402
 
-from t1prep.stages import preprocess  # noqa: E402
+from t1prep import unified_seg  # noqa: E402
 from t1prep._atlas import resolve_template_file  # noqa: E402
-from t1prep.utils import centre_extent_volume  # noqa: E402
 
 
 def _corners(img):
@@ -44,7 +43,7 @@ class TestWorkingGridTemplate(unittest.TestCase):
         )
         cls.header = nib.Nifti1Image(bundled.dataobj, claimed, bundled.header)
         cls.warp = nib.load(resolve_template_file("Template_4_GS", ".nii.gz"))
-        cls.grid = preprocess._working_grid_template(cls.header, cls.warp)
+        cls.grid = unified_seg._working_grid_template(cls.header, cls.warp)
 
     def test_corner_centres_are_the_warp_templates(self):
         for mine, theirs in zip(_corners(self.grid), _corners(self.warp)):
@@ -63,13 +62,8 @@ class TestWorkingGridTemplate(unittest.TestCase):
         # deepmriprep's module-level template is left as it was
         np.testing.assert_allclose(self.header.header.get_zooms()[:3], [0.5, 0.5, 0.5])
 
-    def test_one_volume_factor_serves_both_grids(self):
-        self.assertAlmostEqual(
-            centre_extent_volume(self.grid) / centre_extent_volume(self.warp), 1.0, places=12
-        )
-
     def test_already_consistent_geometry_is_kept(self):
-        again = preprocess._working_grid_template(self.grid, self.warp)
+        again = unified_seg._working_grid_template(self.grid, self.warp)
         np.testing.assert_allclose(again.affine, self.grid.affine, atol=1e-12)
 
     def test_the_content_sits_where_the_new_geometry_says(self):
@@ -90,22 +84,6 @@ class TestWorkingGridTemplate(unittest.TestCase):
 
         # Measured: 0.9404 against 0.9352 through the 0.5 mm header
         self.assertGreater(dice(self.grid.affine), dice(self.header.affine) + 0.003)
-
-
-class TestPreprocessGrid(unittest.TestCase):
-    def _template_passed(self, *args, **kwargs):
-        return preprocess.Preprocess(*args, **kwargs).affine_template
-
-    def test_the_working_grid_replaces_the_header_geometry(self):
-        template = self._template_passed(no_gpu=True)
-        np.testing.assert_allclose(
-            template.header.get_zooms()[:3], [168 / 338, 204 / 410, 168 / 338], rtol=1e-6
-        )
-
-    def test_an_explicit_template_is_used_as_given(self):
-        mine = nib.Nifti1Image(np.zeros((3, 3, 3), np.float32), np.eye(4))
-        self.assertIs(self._template_passed(no_gpu=True, affine_template=mine), mine)
-        self.assertIs(self._template_passed(True, mine), mine)
 
 
 if __name__ == "__main__":

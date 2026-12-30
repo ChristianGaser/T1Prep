@@ -120,9 +120,8 @@ def test_every_metric_has_a_valid_direction():
 
 def test_hook_records_the_partition_masks(tmp_path):
     # The manual run loads the hook as sitecustomize into T1Prep's processes.
-    # Here it patches a real get_partition on the synthetic two-hemisphere
-    # phantom of test_partition, and a hemisphere write then carries the
-    # fill and clearance masks along.
+    # Here it follows a segmentation that returns two synthetic hemispheres,
+    # with a deep nucleus to fill in each and a cerebellum to clear.
     import json
     import os
     import subprocess
@@ -132,22 +131,36 @@ def test_hook_records_the_partition_masks(tmp_path):
     (tmp_path / "hook").mkdir()
     (tmp_path / "hook" / "sitecustomize.py").write_text(ep.HOOK)
     out = tmp_path / "out"
-    code = f"""
-import numpy as np, nibabel as nib, torch, torch.nn.functional as F
-from tests.test_partition import _phantom, _nifti, _guard_atlas
-from t1prep._partition import get_partition
-from t1prep.utils import ALIGN_CORNERS, resample_and_save_nifti
-lab, p0, reg = _phantom()
-guard = _nifti(_guard_atlas(lab, reg), np.uint8)
-lh, rh, _ = get_partition(_nifti(p0), _nifti(lab), guard)
-theta = torch.eye(3, 4)[None]
-grid = F.affine_grid(theta, (1, 1) + lh.shape, align_corners=ALIGN_CORNERS)
-img = _nifti(lh)
-resample_and_save_nifti(img, grid, img.affine, img.header, "{tmp_path}/lh.seg.x.nii")
+    code = """
+import types
+import nibabel as nib, numpy as np
+import sitecustomize
+from t1prep import _segmentation
+
+shape = (88, 60, 64)
+x, y, z = np.indices(shape)
+side = x >= 44
+r = np.sqrt((np.abs(x - 43.5) - 19)**2 + (y - 30)**2 + (z - 38)**2)
+bridge = (np.abs(x - 43.5) < 8) & (np.abs(y - 30) < 4) & (np.abs(z - 38) < 4)
+below = np.sqrt((x - 43.5)**2 + (y - 30)**2 + (z - 10)**2) < 8
+p0 = np.select([(r < 14) | bridge, (r < 18) | below, r < 21], [3, 2, 1], 0).astype(np.float32)
+p0[r < 4] = 2                                    # deep grey matter
+atlas = np.where(p0 == 3, 2 + 39 * side, np.where(p0 == 2, 3 + 39 * side, 0))
+atlas[r < 4] = (12 + 39 * side)[r < 4]
+atlas[below] = (8 + 39 * side)[below]
+image = nib.Nifti1Image(atlas.astype(np.uint8), np.eye(4))
+none = nib.Nifti1Image(np.zeros(shape, np.uint8), np.eye(4))
+_segmentation.template = lambda name: image if name == "IBSR" else none
+half = nib.Nifti1Image(np.zeros([2 * n for n in shape], np.float32), np.diag([0.5, 0.5, 0.5, 1]))
+seg = types.SimpleNamespace(
+    grid_label=p0, _iy=np.stack([x, y, z], -1).astype(np.float32), _template=np.eye(4),
+    _grid_affine=np.eye(4), to_grid=np.eye(4), t1=none, lh=half, rh=half)
+sitecustomize._masks(_segmentation, seg)
+assert _segmentation.segment.__module__ == "sitecustomize"
 """
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
-        [str(tmp_path / "hook"), str(root), str(root / "src")]
+        [str(tmp_path / "hook"), str(root / "src"), *(p for p in sys.path if p)]
     )
     env["T1PREP_EVAL_GT_OUT"] = str(out)
     proc = subprocess.run(
@@ -158,14 +171,13 @@ resample_and_save_nifti(img, grid, img.affine, img.header, "{tmp_path}/lh.seg.x.
         check=False,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    assert not (out / "gt_hook_error.json").exists()
     info = json.loads((out / "gt_hook.json").read_text())
     for side in ("lh", "rh"):
         assert info[side]["fill_voxels"] > 0
         assert info[side]["excluded_voxels"] > 0
         assert info[side]["fill_agreement"] == pytest.approx(1.0)
-    assert (out / "lh.fill.x.nii").exists() and (out / "lh.excl.x.nii").exists()
-    assert not (out / "rh.fill.x.nii").exists()  # only the side written
+        for kind in ("fill", "excl"):
+            assert (out / f"{side}.{kind}.mask.nii").exists()
 
 
 def test_csf_errors_land_in_their_zone():

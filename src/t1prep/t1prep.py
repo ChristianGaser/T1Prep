@@ -441,8 +441,8 @@ def _process_single(
     if estimate_seg:
         atlas_arg = "" if no_atlas else atlas
         # --surf: segment.py writes the hemisphere partition maps, which only
-        # the surfaces and --hemi use; warped and atlas outputs (needs_warp in
-        # segment.py) come without them.
+        # the surfaces and --hemi use; warped and atlas outputs come
+        # without them.
         need_surf_outputs = estimate_surf or hemisphere
         seg_cmd = _build_segment_cmd(
             actual_input,
@@ -724,7 +724,6 @@ def run_t1prep(
         Skull-strip, register and segment with CAT-Surface's unified
         segmentation (SPM's model with six-class shooting templates) instead
         of the DeepMRIPrep and deepbet networks and the affine registration.
-        Needs cat-surf >= 1.2.10.
     fmriprep:
         Save fMRIPrep-compatible outputs (deformation fields, dseg, etc.),
         registered with the setting for fMRIPrep: every scheduled
@@ -734,7 +733,7 @@ def run_t1prep(
         Fast mode: skip spherical registration, pial/white surfaces,
         modulated warped maps, and atlas labelling.
     debug:
-        Retain temporary files and save additional diagnostic outputs.
+        Retain the temporary files of the surface pipeline.
     verbose:
         Print progress messages (default ``True``).
     retry:
@@ -1000,7 +999,7 @@ def _build_parser() -> ArgumentParser:
     g3.add_argument("--unified-seg", action="store_true",
                     help="Skull-strip, register and segment with CAT-Surface's "
                          "unified segmentation instead of the DeepMRIPrep "
-                         "networks (needs cat-surf >= 1.2.10)")
+                         "networks")
     g3.add_argument("--nn-backend", metavar="NAME", choices=backend_names(),
                     help="Framework that runs the networks: torch, tinygrad "
                          "(experimental) or onnx (CPU only); default: "
@@ -1022,7 +1021,7 @@ def _build_parser() -> ArgumentParser:
                     help="Do not report a crash to the T1Prep developers "
                          "(only its type and code location are sent)")
     g3.add_argument("--debug", action="store_true",
-                    help="Retain temporary files and save extra diagnostic outputs")
+                    help="Retain the temporary files of the surface pipeline")
     g3.add_argument("--verbose", action="store_true", default=True,
                     help="Print progress messages (default: on)")
     g3.add_argument("--quiet", dest="verbose", action="store_false",

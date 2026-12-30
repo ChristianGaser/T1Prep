@@ -4,7 +4,7 @@ import cat_surf
 import nibabel as nib
 import numpy as np
 
-__all__ = ["apply_LAS", "scale_to_wm", "wm_level"]
+__all__ = ["apply_LAS", "wm_level"]
 
 
 def apply_LAS(t1, label, verbose=False, peaks=None, strength=1.0):
@@ -65,10 +65,3 @@ def wm_level(image, label):
             "Cannot scale to WM = 1: WM intensity must be finite and positive"
         )
     return level
-
-
-def scale_to_wm(t1, label):
-    """*t1* divided by its white matter level, for images LAS cannot normalise."""
-    data = np.asanyarray(t1.dataobj, dtype=np.float32)
-    level = wm_level(data, np.asanyarray(label.dataobj, dtype=np.float32))
-    return nib.Nifti1Image(data / level, t1.affine, t1.header)

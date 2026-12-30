@@ -19,6 +19,9 @@ run them.  The layers, from the bottom up:
     each network family written once, against a backend's operations.
 ``network``
     :class:`Network` = an architecture + its weights + a backend.
+``networks``
+    :class:`~t1prep.nn.networks.Networks`, the networks as libCAT's stages
+    call them, by name.
 ``models``
     the networks T1Prep ships: names, where their files live, and how they
     are downloaded and converted (``t1prep-download-models``).
@@ -26,8 +29,8 @@ run them.  The layers, from the bottom up:
     TorchScript archives and torch ``state_dict``s to network files, also
     for retrained models (``python -m t1prep.nn.convert``).
 
-The pipeline stages that run the networks -- skull-stripping and
-segmentation -- are in :mod:`t1prep.stages`.
+What happens before, between and after the networks -- skull-stripping and
+segmentation -- is libCAT's (``cat_surf.vol_segment``).
 
 Extending it:
 

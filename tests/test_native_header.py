@@ -69,7 +69,6 @@ class TestTheNativeHeader(unittest.TestCase):
                     )
 
     def test_outputs_written_through_deepbet_stay_consistent(self):
-        # the path of every native output: align_brain -> reoriented_nifti
         for codes in self.CASES:
             with self.subTest(codes=codes):
                 img = _input(codes)

@@ -18,7 +18,6 @@ from t1prep.utils import (
     _content_bounds,
     crop_nifti_image_with_border,
     get_filenames,
-    get_packaged_data_path,
     get_ras,
     load_namefile,
     resample_and_save_nifti,
@@ -87,12 +86,6 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(legacy["Report_file"], "log_sub-01_T1w.json")
         self.assertEqual(bids["Hemi_volume"], "sub-01_hemi-L_seg.nii")
         self.assertEqual(bids["mT1_volume"], "sub-01_desc-preproc_T1w.nii")
-
-    def test_get_packaged_data_path_exists(self):
-        # Should resolve both in editable (repo) mode and when installed.
-        p = get_packaged_data_path("cat_surf_view_defaults.txt")
-        self.assertEqual(p.name, "cat_surf_view_defaults.txt")
-        self.assertTrue(p.exists())
 
     def test_crop_nifti_image_with_border_even_dims(self):
         data = np.zeros((9, 10, 11), dtype=np.float32)

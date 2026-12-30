@@ -78,16 +78,16 @@ therefore also runs on **hemisphere labels built from the ground truth**, and
 the two arms are compared vertex by vertex (nearest vertex between the central
 surfaces, where they are less than 1 mm apart).
 
-The hemisphere labels carry more than tissue. `get_partition` fills the deep
+The hemisphere labels carry more than tissue. The partition fills the deep
 grey nuclei and ventricles with WM and clears the other hemisphere, the
 cerebellum and the brainstem. For the arms to differ in the tissue label alone,
 the ground-truth arm has to reuse the run's own partition:
 
 1. **A hook records the partition.** During the T1Prep run a
-   `sitecustomize` hook re-runs `get_partition` on the label lowered by 1e-4.
+   `sitecustomize` hook repeats the partition with the label lowered by 1e-4.
    After that shift, a fill is the only way a voxel can reach exactly 3.0, and
    a value of exactly 1.0 over tissue can only be a clearance. Both masks are
-   written through the same reslice as `?h.seg`. The hook never changes the
+   written on the grid of `?h.seg`. The hook never changes the
    pipeline's own result, and a `fill_agreement` of 1.0 confirms the shift
    changed no fill.
 2. **The ground-truth hemispheres are built from the masks.** They are made
@@ -197,7 +197,8 @@ rendering. That is 14 images and 372 lesions.
 
 ### The calibrated lesion map (0.7.6 to 0.9.10)
 
-`p4` is now a probability, computed in `t1prep._lesions` in four steps:
+`p4` is now a probability, computed (after 0.10.0 in CAT-Surface's
+`CAT_Lesions()`) in four steps:
 
 1. **Signal.** Take the deficit above and subtract its local level in deep
    WM: a 5 mm Gaussian over voxels whose deficit is below 0.2. Lesions are
@@ -313,13 +314,13 @@ The first run turned up the following. Each is fixed, and each has a test:
 | problem | fix |
 |---|---|
 | DK40/Destrieux region names in the native annots carried heap bytes | CAT-Surface annot reader and writer (cat-surf 1.0.29), the four templates rewritten |
-| with `--lesions`, `?h.seg` reached 3.8 (WMH values leaked into the surface label) | `get_partition` clips its input to [0, 3] |
+| with `--lesions`, `?h.seg` reached 3.8 (WMH values leaked into the surface label) | the partition clips its input to [0, 3] |
 | the environment ran cat-surf 1.0.23 against `>=1.0.27`, so the shared sulcal-barrier gate was off | reinstalled from source (1.0.29) |
 | `t1prep.cat_surf` lacked 14 public cat-surf functions, `vol_pbt_barrier_reference` among them | it now re-exports everything cat-surf exports |
 | `get_volume_native_space` gave 0 for permuted and a negative volume for flipped affines | uses \|det\| of the affine |
 | the help text and `docs/usage.md` named the lesion map `p7…`; it is `p4…` | corrected |
 | the report said "Use MPS in Python" under `T1PREP_DEVICE=cpu` | `scripts/T1Prep` reports the device `resolve_device()` picks, plus `T1PREP_DEVICE` |
-| `p4` was 3× the intensity deficit, not a probability; its lesion mask flagged ~22 ml per lesion-free brain | calibrated probability with deep-GM exclusion and a size-limited threshold (`_lesions.py`) |
+| `p4` was 3× the intensity deficit, not a probability; its lesion mask flagged ~22 ml per lesion-free brain | calibrated probability with deep-GM exclusion and a size-limited threshold (now `CAT_Lesions()` in CAT-Surface) |
 | the report added the WMH volume to a WM map that already contained it | WMH reported as part of WM |
 
 Between the first run and the baseline of 0.7.5, the median thickness of this subject

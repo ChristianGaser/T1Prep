@@ -168,18 +168,6 @@ def mark_to_grade(mark: float) -> str:
     return "F"
 
 
-def mark_to_rps(mark: float) -> float:
-    """Convert a numeric mark to a *Rating Percentage Score* (RPS).
-
-    Args:
-        mark: Numeric mark on [0.5, 10.5] scale.
-
-    Returns:
-        Percentage score in [0, 100] (higher is better).
-    """
-    return float(np.clip(105.0 - mark * 10.0, 0.0, 100.0))
-
-
 # ---------------------------------------------------------------------------
 # Low-level helpers mirroring the CAT12 building blocks
 # ---------------------------------------------------------------------------

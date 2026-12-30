@@ -50,27 +50,6 @@ class TestDeviceSelection(unittest.TestCase):
             self.assertEqual(device.type, "cpu")
             self.assertTrue(no_gpu)
 
-    def test_mps_routing_is_opt_in(self):
-        self.assertFalse(_device.mps_routing_requested())
-        os.environ["T1PREP_DEVICE"] = "mps"
-        self.assertTrue(_device.mps_routing_requested())
-
-    def test_registrations_stay_off_mps_unless_asked(self):
-        from unittest import mock
-
-        def resolved(kind):
-            return mock.patch.object(
-                _device, "resolve_device", return_value=(torch.device(kind), kind == "cpu")
-            )
-
-        with resolved("mps"):
-            self.assertEqual(_device.stage_device().type, "cpu")
-            os.environ["T1PREP_DEVICE"] = "mps"
-            self.assertEqual(_device.stage_device().type, "mps")
-        for kind in ("cuda", "cpu"):
-            with resolved(kind):
-                self.assertEqual(_device.stage_device().type, kind)
-
 
 @unittest.skipIf(torch is None, "PyTorch not installed")
 @unittest.skipIf(sys.platform == "win32", "flock is POSIX")

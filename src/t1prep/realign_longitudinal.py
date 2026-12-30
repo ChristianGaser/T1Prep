@@ -614,7 +614,7 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--use-skullstrip",
         action="store_true",
         help=(
-            "Estimate rigid transforms using skull-stripped copies of the inputs (via segment.py skull_strip), "
+            "Estimate rigid transforms using skull-stripped copies of the inputs "
             "but apply transforms to the original images for output."
         ),
     )
@@ -639,41 +639,22 @@ def _skullstrip_for_realign(
     dependencies unless requested.
     """
 
-    # ``segment`` uses package-relative imports (``from .report import ...``), so
-    # it has to be reached through the package.  Putting this directory on
-    # sys.path and importing a bare ``segment`` finds the same file with no
-    # parent package attached, and the first relative import inside it then
-    # fails with "attempted relative import with no known parent package".
-    if __package__:
-        from .segment import (
-            Preprocess,
-            prepare_model_files,
-            resolve_device,
-            skull_strip,
-        )
-    else:
-        # Run as a bare script, so there is no parent package to be relative to.
-        # Make ``src`` importable and go through the package name instead.
+    if not __package__:
+        # Run as a bare script, so there is no parent package to be relative to
         src_dir = str(Path(__file__).resolve().parent.parent)
         if src_dir not in sys.path:
             sys.path.insert(0, src_dir)
-        from t1prep.segment import (
-            Preprocess,
-            prepare_model_files,
-            resolve_device,
-            skull_strip,
-        )
+    from t1prep._segmentation import strip_skull
+    from t1prep.nn.models import prepare_model_files
+    from t1prep.nn.networks import Networks
 
     prepare_model_files()
-    _, no_gpu = resolve_device()
-    prep = Preprocess(no_gpu)
-
+    networks = Networks()
     stripped: List[nib.Nifti1Image] = []
     for i, img in enumerate(images, start=1):
         if verbose:
             print(f"Skull-stripping for realignment: {i}/{len(images)}")
-        brain, _mask, _ = skull_strip(prep, img, verbose=False, count=0, end_count=1)
-        stripped.append(brain)
+        stripped.append(strip_skull(img, networks)[0])
     return stripped
 
 

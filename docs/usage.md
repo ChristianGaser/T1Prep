@@ -85,7 +85,7 @@ Segmentation refinement:
   which can be brighter than white matter (at 7 T above all), veins and the
   large sinuses. The cortex beside them came out too thick otherwise. They are
   found from an atlas of vessels in angiograms, their distance to the white
-  matter, intensity and label (`cat_surf.vol_vessels`). In a person whose sinus
+  matter, intensity and label. In a person whose sinus
   is small on one side the outer rim of the cortex there can be lost as well.
   The option also switches off the correction before the thickness estimation.
 - Non-cortical grey matter removal (always on, no flag). This step fixes a
@@ -97,11 +97,12 @@ Segmentation refinement:
   following the strategy CAT12 uses in `cat_vol_partvol.m`: a
   Neuromorphometrics admission region where cortical grey matter cannot
   exist, and inside it a test for voxels whose neighbourhood holds both white
-  matter and CSF but little grey matter (`cat_surf.vol_noncortical_gm`).
+  matter and CSF but little grey matter.
 
   The rule replaces the DeepMRIPrep `nogm` UNet. Measured on one 0.5 mm
   subject the two masks agree at Dice 0.74 (12.3 vs 13.7 cm3 corrected). The
-  step is skipped with `--amap`, which replaces the whole segmentation.
+  step is skipped with `--amap`, which replaces the whole segmentation, and
+  with `--unified-seg`, which tells such a voxel from grey matter by itself.
 
   This step cannot move the surfaces. Reassigning grey matter evenly to white
   matter and CSF leaves `p0 = csf + 2*gm + 3*wm` unchanged by construction, so
@@ -134,7 +135,7 @@ Segmentation refinement:
 Deformation fields:
 
 The non-linear registration to MNI152NLin2009cAsym is CAT12's optimised
-geodesic shooting, ported to C in CAT-Surface (`cat_surf.vol_shoot`): the
+geodesic shooting, ported to C in CAT-Surface: the
 affine-registered GM and WM maps are registered onto the GM and WM of CAT12's
 1.5 mm shooting templates (`Template_0..4_GS`) with CAT12's own setting, the
 one for VBM. It replaces deepmriprep's warp network, which T1Prep used up to
@@ -236,8 +237,9 @@ non-cortical grey matter is removed by rule (see above).
 
 The affine registration to the templates is that of the unified segmentation
 below, on the scan as it came. It is scaled by up to 12% for the networks,
-which know brains of about 1.8 litres in template space; every volume is
-corrected for it.
+which know brains of about 1.8 litres in template space. No output carries
+this scale: volumes are corrected for it, and the affinely registered maps
+(`rp1*`, `rp2*`) have the size of the templates.
 
 The networks run on the GPU when there is one (CUDA, else Apple's MPS) and
 on the CPU otherwise; `T1PREP_DEVICE=cpu`, `mps` or `cuda` forces a device
@@ -251,8 +253,7 @@ GM volume by up to 1.2%, WM by up to 1.1% and TIV by up to 18 ml. T1Prep
 therefore lets one of its processes compute on MPS at a time: every MPS step
 waits for a lock all T1Prep processes share (`/tmp/t1prep-mps.lock`). Parallel
 runs then give the results of a single run. A run holds the lock while it
-strips the skull, segments the brain and warps the atlases; its other steps
-keep running in parallel. The lock does not cover other programs: while another
+runs a network; its other steps keep running in parallel. The lock does not cover other programs: while another
 program computes on the GPU (a second PyTorch job, for example), results can
 still differ, and `T1PREP_DEVICE=cpu` keeps T1Prep off the GPU altogether.
 `T1PREP_MPS_LOCK` names another lock file, or `0` switches the lock off.
@@ -315,8 +316,8 @@ without internet).
 in the Python API, *Unified segmentation* under Expert in `t1prep-gui`)
 replaces the three steps that run deepbet's and DeepMriPrep's networks --
 skull-stripping, affine registration and segmentation -- with the unified
-segmentation of [CAT-Surface](https://github.com/ChristianGaser/CAT-Surface)
-(`cat_surf.vol_unified_seg`): SPM's model, a mixture of Gaussians per tissue
+segmentation of [CAT-Surface](https://github.com/ChristianGaser/CAT-Surface):
+SPM's model, a mixture of Gaussians per tissue
 class with a smooth bias field and tissue priors, whose priors are a series
 of shooting templates of six classes (GM, WM, CSF, bone, soft tissue, air)
 deformed onto the image by geodesic shooting. No network runs, and the
@@ -340,23 +341,26 @@ It runs in two passes:
    partial volume model weighted by the noise (a weight of 0 on the eight
    SANLM-filtered scans measured, so it did nothing there). cat-surf's own denoising
    (ORNLM, and noise added for the estimation) stays off: on the resampled
-   scan both made the label less accurate on the phantom below. Everything
-   else keeps cat-surf's defaults (`t1prep.unified_seg.UNIFIED_SETTINGS`).
+   scan both made the label less accurate on the phantom below. These are the
+   settings of CAT-Surface's own tool `CAT_VolSegment`, which gives the same
+   result.
 
 The brain mask is where the posteriors of GM, WM and CSF add up to at least
 0.5 (the largest component, its holes filled). Everything after the
 segmentation runs as it does by default: the removal of dura and blood vessels,
-LAS, the non-cortical grey matter, the lesions, the shooting and the surfaces. With `--amap`, AMAP starts from
+LAS, the lesions, the shooting and the surfaces. The volumes of the tissues come
+from the partial volume model, which tells a mixture of white matter and CSF from
+grey matter; the rule for non-cortical grey matter is not needed. With `--amap`, AMAP starts from
 the unified segmentation instead of the network's, as CAT12 starts it from
-SPM's. The report records the method, its settings and the volumes of all
-six classes under `software.segmentation`.
+SPM's. The report records the method and what every stage did under
+`software.segmentation`, as it does for the networks.
 
-It needs cat-surf 1.2.10 or newer and the six-class shooting templates
+It needs the six-class shooting templates
 `Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
-as uint16). They are the same files the default shooting registration reads
-GM and WM from, and are downloaded on first use (see above). From Python,
-`t1prep.unified_seg.segment(..., template_dir=DIR)` takes them from another
-folder.
+as uint16). They are the same files the default registration reads, and are
+downloaded on first use (see above). Tools that need the unified segmentation
+without the rest of T1Prep call `t1prep.unified_seg.segment` (see
+[README_python.md](../README_python.md#segmentation-steps-t1prepunified_seg-t1prepapply_las)).
 
 The measurements below were taken before the settings of the two passes
 were last changed (cat-surf 1.1.9, T1Prep 0.9.x).
@@ -561,12 +565,6 @@ is the volume of these lesions (it is part of the WM volume, not added to it).
 With `--amap` the lesions are the same, and grey matter AMAP finds in them goes
 back to white matter.  How the map was calibrated and what it achieves on
 simulated brains is described in `evaluation/PHANTOM.md`.
-
-`--debug` additionally writes the map the lesion probability is read from
-(`pd*`, or `*_label-Discrepance.nii.gz`): the intensity the segmentation implies
-minus the observed one, on the label scale, so a positive value means the
-image is darker than the label says.  It covers the whole volume, lesions or
-not, which makes it useful for seeing why a lesion was or was not found.
 
 ```bash
   T1Prep --amap sTRIO*.nii

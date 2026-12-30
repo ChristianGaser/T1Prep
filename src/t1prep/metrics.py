@@ -137,11 +137,6 @@ def _resample_to_grid(
     return out.reshape(spatial + src.shape[3:])
 
 
-def _to_bool_mask_from_labels(arr: np.ndarray, labels_arr: np.ndarray) -> np.ndarray:
-    """Return a boolean mask where arr is one of the given labels."""
-    return np.isin(arr, labels_arr)
-
-
 def compute_dice_nifti(
     gt: NiftiLike,
     pred: NiftiLike,

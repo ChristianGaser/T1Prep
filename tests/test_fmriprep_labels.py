@@ -22,55 +22,28 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-import torch  # noqa: E402
-import torch.nn.functional as F  # noqa: E402
-
+from t1prep import _segmentation as segmentation  # noqa: E402
 from t1prep import segment  # noqa: E402
-from t1prep.utils import resample_and_save_nifti  # noqa: E402
 
 
-def _label_map(shape=(24, 24, 24)):
-    """A 0.5 mm p0 label map: CSF shell, GM shell, WM core (values 1, 2, 3)."""
-    zz, yy, xx = np.indices(shape) - (np.array(shape)[:, None, None, None] - 1) / 2
-    r = np.sqrt(xx**2 + yy**2 + zz**2)
-    p0 = np.select([r < 5, r < 8, r < 11], [3.0, 2.0, 1.0], 0.0)
-    return nib.Nifti1Image(p0.astype(np.float32), np.diag([0.5, 0.5, 0.5, 1]))
+class _Segmentation:
+    """What the extras read of :class:`t1prep._segmentation.Segmentation`."""
 
+    lh = True
+    label = np.zeros((6, 6, 6), np.float32)
+    t1 = nib.Nifti1Image(label, np.diag([1.0, 1.0, 1.0, 1]))
 
-def _native(shape=(12, 12, 12)):
-    """A 1 mm native image with a uint8 header, as deepbet's mask has."""
-    img = nib.Nifti1Image(np.zeros(shape, np.uint8), np.diag([1.0, 1.0, 1.0, 1]))
-    img.header.set_data_dtype(np.uint8)
-    return img
+    def image(self, data, dtype=np.uint8):
+        return segmentation.like(self.t1, data, dtype)
 
+    def nearest_label(self):
+        """0 to 3, a partial volume and a lesion (3.7)."""
+        out = np.zeros(self.label.shape, np.float32)
+        out[1:5], out[2:5], out[3:5], out[4] = 1.0, 2.0, 2.8, 3.7
+        return out
 
-def _grid(native):
-    """Sample the native grid over the label map's field of view."""
-    return F.affine_grid(torch.eye(4)[None, :3], [1, 3, *native.shape],
-                         align_corners=False)
-
-
-class TestResampleLabels(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-
-    def test_nearest_and_integer_dtype_give_exact_labels(self):
-        native = _native()
-        out = self.tmp / "dseg.nii.gz"
-        resample_and_save_nifti(_label_map(), _grid(native), native.affine,
-                                native.header, str(out), nearest=True, dtype=np.uint8)
-        img = nib.load(out)
-        self.assertEqual(img.get_data_dtype(), np.uint8)
-        self.assertLessEqual(set(np.unique(img.get_fdata())), {0.0, 1.0, 2.0, 3.0})
-
-    def test_the_old_way_was_neither(self):
-        native = _native()
-        out = self.tmp / "old.nii.gz"
-        resample_and_save_nifti(_label_map(), _grid(native), native.affine,
-                                native.header, str(out), clip=[0, 4])
-        values = np.unique(nib.load(out).get_fdata())
-        self.assertGreater(len(values), 4)
+    def ribbon(self):
+        return (np.round(self.nearest_label()) == 2).astype(np.uint8)
 
 
 class TestFmriprepExtras(unittest.TestCase):
@@ -87,17 +60,16 @@ class TestFmriprepExtras(unittest.TestCase):
         )
         opts = segment.OutputOptions.from_args(args)
         names = segment._output_names(opts)
-        native = _native()
-        segment._save_fmriprep_extras(opts, names, _label_map(), native, _grid(native))
+        segment._save_fmriprep_extras(opts, names, _Segmentation())
 
-        dseg = nib.load(self.tmp / names.native["dseg_volume"])
-        mask = nib.load(self.tmp / names.native["mask_volume"])
-        d, m = dseg.get_fdata(), mask.get_fdata()
-        self.assertLessEqual(set(np.unique(d)), {0.0, 1.0, 2.0, 3.0})
-        self.assertEqual(set(np.unique(m)), {0.0, 1.0})
-        # fMRIPrep's order: GM=1, WM=2, CSF=3; WM sits in the centre
-        self.assertEqual(d[6, 6, 6], 2)
-        np.testing.assert_array_equal(m > 0, d > 0)
+        dseg, mask = (nib.load(self.tmp / names.native[code]) for code in ("dseg_volume", "mask_volume"))
+        self.assertEqual(dseg.get_data_dtype(), np.uint8)
+        # fMRIPrep's order: GM 1, WM 2, CSF 3
+        self.assertEqual(dseg.get_fdata()[:, 3, 3].tolist(), [0, 3, 1, 2, 2, 0])
+        self.assertEqual(mask.get_fdata()[:, 3, 3].tolist(), [0, 1, 1, 1, 1, 0])
+        for name in ("mask_volume", "ribbon_volume", "mT1_volume"):
+            sidecar = names.native[name].replace(".nii.gz", ".json")
+            self.assertTrue((self.tmp / sidecar).is_file(), sidecar)
 
 
 if __name__ == "__main__":

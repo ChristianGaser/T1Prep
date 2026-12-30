@@ -782,113 +782,96 @@ def invariants(met: dict, det: dict) -> dict[str, bool]:
 
 #: Imported by every Python process T1Prep starts during ``run`` (it sits on
 #: PYTHONPATH as ``sitecustomize``).  It only acts in the process that imports
-#: ``t1prep._partition``, and never changes what the pipeline computes.
+#: ``t1prep._segmentation``, and never changes what the pipeline computes.
 #:
-#: It records *where* ``get_partition`` overrode the label: the deep grey
-#: nuclei and ventricles it filled with WM, and the tissue it cleared (other
-#: hemisphere, cerebellum, brainstem).  A second call on the label lowered by
-#: 1e-4 makes both exact -- a fill is then the only way to reach 3.0, and 1.0
-#: over tissue can only be a clearance -- and the two masks go through the same
-#: reslice as the hemisphere.  The ground-truth hemispheres are then built on
-#: that grid from these masks (see ``build_gt_hemispheres``), so the two arms
-#: share atlas, fills and clearances and differ in the tissue label alone.
-#:
-#: Re-partitioning the ground truth itself on the working grid is not an
-#: option: that grid lives in the affinely registered space, so its affine does
-#: not place native data correctly (a GT resampled onto it correlated at 0.21).
+#: It records *where* the partition into hemispheres overrode the label: the deep
+#: grey nuclei and ventricles it filled with WM, and the tissue it cleared (other
+#: hemisphere, cerebellum, brainstem).  The partition is repeated with the label,
+#: atlases and deformation of the run, but the label lowered by 1e-4, which makes
+#: both exact: a fill is then the only way to reach 3.0, and 1.0 over tissue can
+#: only be a clearance.  The ground-truth hemispheres are then built from these
+#: masks (see ``build_gt_hemispheres``), so the two arms share atlas, fills and
+#: clearances and differ in the tissue label alone.
 HOOK = r"""
 '''Partition masks for evaluation/tools/eval_phantom.py (one run only).'''
 import importlib.abc
 import importlib.machinery
 import json
 import os
-import re
 import sys
 
 _OUT = os.environ.get("T1PREP_EVAL_GT_OUT")
-_STASH = {}
-_HEMI = re.compile(r"^(lh|rh)\.seg\.|_hemi-(L|R)_seg\.")
 _EPS = 1e-4
 
 
 def _note(name, payload):
-    os.makedirs(_OUT, exist_ok=True)
     with open(os.path.join(_OUT, name), "w") as fh:
         json.dump(payload, fh, indent=1)
 
 
-def _patch_partition(module):
-    original = module.get_partition
+def _masks(module, seg):
+    import cat_surf
+    import nibabel as nib
+    import numpy as np
+    from scipy.ndimage import affine_transform
 
-    def get_partition(p0_large, atlas, guard_atlas=None):
-        result = original(p0_large, atlas, guard_atlas)
+    roles = None
+    for name in ("IBSR", "Neuromorphometrics"):
+        atlas = module.template(name)
+        labels = cat_surf.vol_partition_atlas_to_image(
+            np.asanyarray(atlas.dataobj), seg._iy, np.linalg.inv(atlas.affine) @ seg._template)
+        roles = (cat_surf.vol_partition_roles_aseg(labels) if roles is None
+                 else cat_surf.vol_partition_roles_nmm(labels, roles))
+    zooms = nib.affines.voxel_sizes(seg._grid_affine)
+    p0 = np.clip(seg.grid_label, 0, 3)
+    marked = np.where(p0 > 0, p0 - _EPS, p0).astype(np.float32)
+    run, parts = (cat_surf.vol_partition(label, roles, zooms) for label in (p0, marked))
+    info = {}
+    for side, hemisphere in (("lh", seg.lh), ("rh", seg.rh)):
+        fill = parts[side] == 3.0
+        excl = (parts[side] == 1.0) & (marked > 1.0)
+        # Where the run filled tissue that was not pure WM, the marked label
+        # must have been filled too: the check that 1e-4 changed nothing
+        ref = (run[side] == 3.0) & (p0 < 3.0)
+        info[side] = {
+            "fill_voxels": int(fill.sum()),
+            "excluded_voxels": int(excl.sum()),
+            "fill_agreement": float((fill & ref).sum() / max(ref.sum(), 1)),
+        }
+        to_grid = seg.to_grid @ np.linalg.inv(seg.t1.affine) @ hemisphere.affine
+        for kind, mask in (("fill", fill), ("excl", excl)):
+            data = affine_transform(mask.astype(np.float32), to_grid[:3, :3], to_grid[:3, 3],
+                                    hemisphere.shape, order=1)
+            nib.save(nib.Nifti1Image(data, hemisphere.affine),
+                     os.path.join(_OUT, side + "." + kind + ".mask.nii"))
+    _note("gt_hook.json", info)
+
+
+def _patch(module):
+    original = module.segment
+
+    def segment(*args, **kw):
+        seg = original(*args, **kw)
         try:
-            import nibabel as nib
-            import numpy as np
-
-            p0 = np.clip(np.asarray(p0_large.dataobj, np.float32), 0, 3)
-            marked = np.where(p0 > 0, p0 - _EPS, p0).astype(np.float32)
-            parts = original(nib.Nifti1Image(marked, p0_large.affine, p0_large.header),
-                             atlas, guard_atlas)
-            info = {}
-            for side, orig, mark in zip(("lh", "rh"), result, parts):
-                fill = mark == 3.0
-                excl = (mark == 1.0) & (marked > 1.0)
-                # Where the original run filled tissue that was not pure WM, the
-                # marked run must have filled it too -- the check that the
-                # 1e-4 shift left the partition alone.
-                ref = (orig == 3.0) & (p0 < 3.0)
-                info[side] = {
-                    "fill_voxels": int(fill.sum()),
-                    "excluded_voxels": int(excl.sum()),
-                    "fill_agreement": float((fill & ref).sum() / max(ref.sum(), 1)),
-                }
-                _STASH[side] = {"fill": fill.astype(np.float32),
-                                "excl": excl.astype(np.float32)}
-            _note("gt_hook.json", info)
+            _masks(module, seg)
         except Exception as exc:
             _note("gt_hook_error.json", {"error": repr(exc)})
-        return result
+        return seg
 
-    module.get_partition = get_partition
-
-
-def _patch_utils(module):
-    original = module.resample_and_save_nifti
-
-    def resample_and_save_nifti(nifti_obj, grid, affine, header, out_name, *args, **kw):
-        out = original(nifti_obj, grid, affine, header, out_name, *args, **kw)
-        base = os.path.basename(str(out_name))
-        match = _HEMI.search(base)
-        if match:
-            side = "lh" if (match.group(1) == "lh" or match.group(2) == "L") else "rh"
-            import nibabel as nib
-
-            for kind, data in _STASH.pop(side, {}).items():
-                name = (base.replace(".seg.", "." + kind + ".", 1) if match.group(1)
-                        else base.replace("_seg.", "_" + kind + ".", 1))
-                img = nib.Nifti1Image(data, nifti_obj.affine, nifti_obj.header)
-                target = os.path.join(_OUT, name)
-                original(img, grid, affine, header, target, *args, **kw)
-        return out
-
-    module.resample_and_save_nifti = resample_and_save_nifti
-
-
-_TARGETS = {"t1prep._partition": _patch_partition, "t1prep.utils": _patch_utils}
+    module.segment = segment
 
 
 class _Finder(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target=None):
-        if name not in _TARGETS:
+        if name != "t1prep._segmentation":
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path)
         if spec is None or spec.loader is None:
             return None
         run = spec.loader.exec_module
 
-        def exec_module(module, _run=run, _patch=_TARGETS[name]):
-            _run(module)
+        def exec_module(module):
+            run(module)
             _patch(module)
 
         spec.loader.exec_module = exec_module
@@ -896,6 +879,7 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 
 if _OUT:
+    os.makedirs(_OUT, exist_ok=True)
     sys.meta_path.insert(0, _Finder())
 """
 

@@ -2,17 +2,16 @@
 """Other settings of T1Prep's geodesic shooting, on T1Prep's own tissue maps.
 
 The settings table of ``results/RESULTS_long.md``.  T1Prep registers its
-affine-registered GM and WM maps by geodesic shooting
-(``t1prep._shoot.shoot_register``, CAT-Surface's ``cat_surf.vol_shoot``) with
-its default setting, CAT12's own; this tool repeats the shooting with others
+affine-registered GM and WM maps by geodesic shooting (inside
+``cat_surf.vol_segment``) with its default setting, CAT12's own; this tool
+repeats the shooting (``cat_surf.vol_shoot``) with others
 -- ``--fmriprep``'s, every scheduled iteration with half the regularisation,
-for instance -- on exactly the maps the pipeline registered, and composes
-each field into a ``y_`` the way T1Prep composes its own.
+for instance -- on the maps of the pipeline's segmentation, and writes each
+field as a ``y_`` like T1Prep's own.
 
 ``prepare``  T1Prep's segmentation for every subject, keeping the shooting's
-             inputs: ``rp1``/``rp2`` on the 1.5 mm template grid, the affine
-             in normalised coordinates and the native brain mask.  T1Prep's
-             own ``y_`` (the default setting) is written alongside.
+             inputs: ``rp1``/``rp2`` on the 1.5 mm template grid and the
+             affine registration.  T1Prep's own ``y_`` (the default setting) is written alongside.
 ``shoot``    The shooting with the settings given as ``--set key=value``
              (keywords of ``cat_surf.vol_shoot``), written as
              ``<work>/<arm>/<subject>/y_<subject>.nii`` together with the
@@ -59,36 +58,25 @@ def find_t1(root: Path, subject: str) -> Path:
 def segment_with_dump(dump: Path, argv: list[str]) -> None:
     """``t1prep.segment`` with the shooting's inputs written to *dump*.
 
-    Runs in its own process (``prepare`` starts one per subject): the first
-    two maps ``_to_template_space`` produces are GM and WM on the 1.5 mm
-    template grid, and ``_save_deformations`` receives the affine and the
-    native mask the ``y_`` is composed with.
+    Runs in its own process; ``prepare`` starts one per subject.
     """
     import nibabel as nib
     import numpy as np
 
     sys.path.insert(0, str(REPO / "src"))
-    from t1prep import segment
+    from t1prep import _segmentation, segment
 
-    to_template, save_deformations = segment._to_template_space, segment._save_deformations
-    maps = []
+    save_results = segment.save_results
 
-    def _to_template_space(img, warp_template):
-        out = to_template(img, warp_template)
-        maps.append(out)
-        if len(maps) <= 2:
-            data = np.asarray(out.dataobj, dtype=np.float32)
-            nib.save(nib.Nifti1Image(data, out.affine), str(dump / f"rp{len(maps)}.nii"))
-        return out
+    def save_with_dump(opts, seg):
+        affine = _segmentation.template(_segmentation.TEMPLATES[0]).affine
+        for tissue in (0, 1):
+            rp = nib.Nifti1Image(seg.affine_map(tissue), affine)
+            nib.save(rp, str(dump / f"rp{tissue + 1}.nii"))
+        save_results(opts, seg)
+        np.save(dump / "linear.npy", seg.linear)    # last: the subject is complete
 
-    def _save_deformations(opts, names, warp_xy, warp_yx, affine, mask):
-        values = affine.values if hasattr(affine, "values") else affine
-        np.save(dump / "affine.npy", np.asarray(values, dtype=np.float64))
-        nib.save(mask, str(dump / "mask.nii.gz"))
-        return save_deformations(opts, names, warp_xy, warp_yx, affine, mask)
-
-    segment._to_template_space = _to_template_space
-    segment._save_deformations = _save_deformations
+    segment.save_results = save_with_dump
     dump.mkdir(parents=True, exist_ok=True)
     sys.argv = ["t1prep.segment", *argv]
     segment.run_segment()
@@ -102,7 +90,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 
     def one(subject):
         out = work / subject
-        if (out / "shoot" / "mask.nii.gz").exists():
+        if (out / "shoot" / "linear.npy").exists():
             return subject, "done before"
         for sub in ("mri", "report", "label"):
             (out / sub).mkdir(parents=True, exist_ok=True)
@@ -125,7 +113,7 @@ def jacobian_summary(jac, brain) -> dict:
     """1st/99th percentile, median |log det J| and folded fraction in *brain*."""
     import numpy as np
 
-    d = np.asarray(jac.dataobj, dtype=np.float64)[brain]
+    d = np.asarray(jac, dtype=np.float64)[brain]
     return {"p01": float(np.percentile(d, 1)), "p99": float(np.percentile(d, 99)),
             "median_abs_log": float(np.median(np.abs(np.log(np.clip(d, 1e-6, None))))),
             "folded": float((d <= 0).mean())}
@@ -149,16 +137,19 @@ def cmd_shoot(args: argparse.Namespace) -> int:
     import numpy as np
 
     sys.path.insert(0, str(REPO / "src"))
-    from t1prep._shoot import shoot_register, shooting_templates
+    import cat_surf
+
+    from t1prep import _segmentation
     from t1prep.transforms import save_deformation_spm
 
-    settings = parse_settings(args.set)
+    settings = {"regstr": 0.5, "reg_scale": 1.0, **parse_settings(args.set)}
     prepared = Path(args.work) / "t1prep"
     todo = subjects(args, [p.name for p in prepared.iterdir()
-                           if (p / "shoot" / "mask.nii.gz").exists()])
-    templates, _ = shooting_templates()
-    brain = templates[-1][..., 0] + templates[-1][..., 1] > 0.5   # stored order
-    del templates
+                           if (p / "shoot" / "linear.npy").exists()])
+    images = [_segmentation.template(name) for name in _segmentation.TEMPLATES]
+    templates = [np.asarray(image.dataobj[..., :2], dtype=np.float32) for image in images]
+    affine = images[0].affine
+    brain = templates[-1].sum(axis=-1) > 0.5
     arm = Path(args.work) / args.arm
     rows = []
     for subject in todo:
@@ -169,11 +160,15 @@ def cmd_shoot(args: argparse.Namespace) -> int:
             print(f"{subject}: done before", flush=True)
             continue
         out.mkdir(parents=True, exist_ok=True)
-        rp = [nib.load(str(dump / f"rp{k}.nii")) for k in (1, 2)]
-        reg = shoot_register(rp[0], rp[1], 1.0, **settings)
-        save_deformation_spm(reg["warp_xy"], np.load(dump / "affine.npy"),
-                             nib.load(str(dump / "mask.nii.gz")), str(out / f"y_{subject}.nii"))
-        stats = jacobian_summary(reg["jac"], brain)   # both in the templates' order
+        rp = [
+            np.asarray(nib.load(str(dump / f"rp{k}.nii")).dataobj, dtype=np.float32)
+            for k in (1, 2)
+        ]
+        reg = cat_surf.vol_shoot(*rp, templates, affine, affine, **settings)
+        to_scan = np.load(dump / "linear.npy") @ affine
+        save_deformation_spm(reg["y"] @ to_scan[:3, :3].T + to_scan[:3, 3], affine,
+                             str(out / f"y_{subject}.nii"))
+        stats = jacobian_summary(reg["jac"], brain)
         (out / "jacobian.json").write_text(json.dumps(stats, indent=1))
         rows.append(stats)
         print(f"{subject}: ok ({reg['info']['iterations']} iterations)", flush=True)

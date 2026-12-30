@@ -48,8 +48,7 @@ def test_report_contains_provenance(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "MODEL_DIR", tmp_path)
     report.model_provenance.cache_clear()
     names = get_filenames(False, "sub01", "", "", "", "")
-    (tmp_path / names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
-    report.write_t1prep_report(str(tmp_path), "sub01", False, str(tmp_path / "sub01.nii"))
+    report.write_t1prep_report(str(tmp_path), "sub01", False, str(tmp_path / "sub01.nii"), {}, {})
     sw = json.loads((tmp_path / names["Report_file"]).read_text())["software"]
     assert sw["versions"]["numpy"]
     assert sw["models"]["complete"] and len(sw["models"]["fingerprint"]) == 64
@@ -67,8 +66,7 @@ def test_version_and_system_without_the_bash_log(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "MODEL_DIR", tmp_path)
     report.model_provenance.cache_clear()
     names = get_filenames(False, "sub01", "", "", "", "")
-    (tmp_path / names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
-    report.write_t1prep_report(str(tmp_path), "sub01", False, str(tmp_path / "sub01.nii"))
+    report.write_t1prep_report(str(tmp_path), "sub01", False, str(tmp_path / "sub01.nii"), {}, {})
     sw = json.loads((tmp_path / names["Report_file"]).read_text())["software"]
     assert sw["version_t1prep"] == t1prep.__version__
     assert sw["system"] != "unknown"

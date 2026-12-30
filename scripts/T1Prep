@@ -819,16 +819,13 @@ process()
 
     # Number of end counts for progress_bar for volume segmentation
     if [ "${estimate_seg}" -eq 1 ]; then
-      ((end_count+=4))
-      ((count+=4))
-      # Warping + Atlas creation + Resampling are triggered whenever
-      # --surf is passed to segment.py (i.e. save_hemilabel is true).
-      if [ "${estimate_surf}" -eq 1 ] || [ "${save_hemi}" -eq 1 ] || \
-         [ "${save_mwp}" -eq 1 ] || [ "${save_wp}" -eq 1 ] || \
-         [ -n "${atlas_vol}" ]; then
-        ((end_count+=3))
-        ((count+=3))
-      fi
+      # STEPS in _segmentation.py; the unified segmentation strips no skull,
+      # and its deformation is part of it
+      local seg_steps=7
+      [ "${use_unified_seg:-0}" -eq 1 ] && seg_steps=5
+      [ "${skullstrip_only:-0}" -eq 1 ] && seg_steps=1
+      ((end_count+=seg_steps))
+      ((count+=seg_steps))
     fi
 
     # A front end that reads this output (t1prep-gui; it sets T1PREP_WEBUI,
@@ -877,7 +874,7 @@ process()
       [ "${multi}" -ne -2 ] && cmd+=(--verbose)
       [ "${debug}" -eq 1 ] && cmd+=(--debug)
       # --surf writes the hemisphere label maps, which only the surfaces and
-      # --hemi use; warped and atlas outputs come without it (needs_warp)
+      # --hemi use; warped and atlas outputs come without it
       { [ "${estimate_surf}" -eq 1 ] || [ "${save_hemi}" -eq 1 ]; } && cmd+=(--surf)
       [ "${save_csf}" -eq 1 ] && cmd+=(--csf)
       [ "${skullstrip_only}" -eq 1 ] && cmd+=(--skullstrip-only)
@@ -1241,9 +1238,8 @@ ${BOLD}${GREEN}General Options:${NC}
       Set the random seed for deterministic processing (default: $seed).
 
   --debug
-      Enable verbose output, retain all temporary files, and save additional
-      debugging information for inspection, among it the label-vs-intensity
-      discrepancy map (pd*) the WMH probability is read from.
+      Enable verbose output, and retain the temporary files of the surface
+      pipeline for inspection.
 
   --verbose
       Print the command of every processing step as it is run: the call of
@@ -1447,8 +1443,7 @@ ${BOLD}${GREEN}Expert Options:${NC}
       grid the networks segment on, and segmented there; the parameters are
       estimated on voxels 2 mm apart, and the bias field has a FWHM of 45 mm and is
       fitted from coarse to fine.
-      The steps after the segmentation are the same. Experimental; needs
-      cat-surf >= 1.2.10.
+      The steps after the segmentation are the same. Experimental.
 
   --nn-backend <NAME>
       Set the framework that runs the neural networks (default: $nn_backend):

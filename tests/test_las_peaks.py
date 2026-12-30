@@ -17,7 +17,6 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from t1prep import apply_LAS  # noqa: E402
-from t1prep._intensity import scale_to_wm  # noqa: E402
 
 CSF, GM, WM = 100.0, 250.0, 400.0
 
@@ -100,16 +99,13 @@ class TestGivenPeaks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "three values"):
             apply_LAS(self.t1, self.label, peaks=(250.0,))
 
-    def test_without_t1_contrast_the_image_is_scaled_to_white_matter(self):
+    def test_an_image_without_t1_contrast_is_refused(self):
         # an infant: white matter darker than grey matter
         image = np.array([0, 100, 400, 250], np.float32)[
             np.asarray(self.label.dataobj).astype(int)]
         t1 = nib.Nifti1Image(image, np.eye(4))
         with self.assertRaises(RuntimeError):
             apply_LAS(t1, self.label)
-        out = np.asarray(scale_to_wm(t1, self.label).dataobj)
-        self.assertAlmostEqual(float(np.median(out[self.inside["WM"]])), 1.0, places=5)
-        self.assertAlmostEqual(float(np.median(out[self.inside["GM"]])), 1.6, places=5)
 
 
 if __name__ == "__main__":

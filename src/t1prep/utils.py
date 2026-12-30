@@ -17,7 +17,6 @@ from ._names import (  # noqa: F401
     ROOT_PATH,
     NameTable,
     _package_data_root,
-    _res_files,
     _resolve_names_tsv,
     name_file,
     output_bname,
@@ -110,52 +109,6 @@ class ProgressBar:
             progress_bar(self._py_count, self.end_count, label)
 
 
-def get_packaged_data_path(rel: str) -> Path:
-    """Return a Path to a packaged data file under t1prep.data, with repo fallback.
-
-    Args:
-        rel: relative path inside t1prep.data (e.g., 'cat_surf_view_defaults.txt').
-
-    Returns:
-        Path pointing to the resource on disk (may be within site-packages or the repo).
-    """
-    if _res_files is not None:
-        try:
-            p = _res_files('t1prep.data').joinpath(rel)
-            # Accept files or directories from packaged resources
-            is_ok = False
-            try:
-                is_ok = p.is_file() or p.is_dir()  # type: ignore[attr-defined]
-            except Exception:
-                # Fallback: try opening; if it works, assume ok
-                try:
-                    _ = p.open('rb')  # type: ignore[attr-defined]
-                    is_ok = True
-                except Exception:
-                    is_ok = False
-            if is_ok:
-                return Path(str(p))
-        except Exception:
-            pass
-    return (ROOT_PATH / 'src' / 't1prep' / 'data' / rel) if (ROOT_PATH / 'src').exists() else (ROOT_PATH / 'data' / rel)
-
-
-def get_packaged_bin_path(rel: str) -> Path:
-    """Return a Path to a packaged binary under t1prep.bin, with repo fallback.
-
-    Args:
-        rel: relative path inside t1prep.bin, optionally with platform subdir.
-    """
-    if _res_files is not None:
-        try:
-            p = _res_files('t1prep.bin').joinpath(rel)
-            if p.is_file():
-                return Path(str(p))
-        except Exception:
-            pass
-    # Fallback to repo bin/ dir
-    return ROOT_PATH / 'bin' / rel
-
 codes = [
     "Hemi_volume",
     "mT1_volume",
@@ -163,8 +116,6 @@ codes = [
     "WM_volume",
     "CSF_volume",
     "WMH_volume",
-    "Vessel_volume",
-    "Discrepance_volume",
     "Label_volume",
     "mask_volume",
     "dseg_volume",
@@ -173,7 +124,6 @@ codes = [
     "Warp_space",
     "Warp_modulated_space",
     "Def_volume",
-    "invDef_volume",
     "Def_h5_volume",
     "invDef_h5_volume",
     "Def6_h5_volume",
@@ -433,43 +383,6 @@ def remove_file(name):
         remove_file("Filename")
     """
     Path(name).unlink(missing_ok=True)
-
-
-_RAS_ORNT = np.array([[0, 1], [1, 1], [2, 1]])
-
-
-def to_ras_storage(data, affine):
-    """Return *data*, stored as *affine* describes, in RAS storage order.
-
-    For the steps that work on the stored voxel lattice (SANLM, the first
-    bias fit): run on the same anatomy, they gave different results for a
-    flipped storage order (GM -0.73% and thickness -1.3% between the LPI and
-    PSR copies of one scan).  Contiguous, so it can go to C code.
-    """
-    ornt = nib.io_orientation(affine)
-    transform = nib.orientations.ornt_transform(ornt, _RAS_ORNT)
-    return np.ascontiguousarray(nib.apply_orientation(data, transform))
-
-
-def from_ras_storage(data, affine):
-    """Inverse of :func:`to_ras_storage`: back to the order *affine* describes."""
-    ornt = nib.io_orientation(affine)
-    transform = nib.orientations.ornt_transform(_RAS_ORNT, ornt)
-    return np.ascontiguousarray(nib.apply_orientation(data, transform))
-
-
-def centre_extent_volume(img) -> float:
-    """Volume (mm^3) of the box between the centres of the corner voxels.
-
-    T1Prep's affine maps normalised coordinates with ``align_corners=True``, where
-    -1 and +1 are those centres; the Jacobian of an affine in mm is therefore
-    det(A) times the ratio of these boxes of the two grids.  The voxel sizes
-    come from the affine's columns, so they belong to the data axes whatever
-    pixdim says, and the product needs no reorientation.
-    """
-    shape = np.asarray(img.shape[:3], dtype=np.float64)
-    zooms = np.sqrt((np.asarray(img.affine, dtype=np.float64)[:3, :3] ** 2).sum(axis=0))
-    return float(np.prod((shape - 1) * zooms))
 
 
 def get_ras(aff, dim):
@@ -796,44 +709,6 @@ def get_resampled_header(header, aff, new_vox_size):
     header2["qoffset_z"] = aff2[2, 3]
 
     return header2, aff2
-
-
-def lattice_transform(aff, shape, aff_from, shape_from):
-    """Where the voxels of one lattice lie on another one in the same world.
-
-    :func:`get_resampled_header` keeps the outer edges of the image, whereas
-    normalised coordinates with ``align_corners=True`` put -1 and +1 on the
-    centres of its corner voxels.  A grid made from the new matrix size alone
-    therefore spreads the voxels between the old corner centres, and what is
-    sampled there is not what the header says: up to 0.9.7 the hemisphere maps
-    and all surfaces came out larger by (old - new voxel size) / field of view,
-    0.2-0.4% for a 1 mm image.
-
-    Args:
-        aff (np.ndarray): Affine of the lattice to sample on.
-        shape (sequence of int): Its matrix size.
-        aff_from (np.ndarray): Affine of the other lattice, with the same axes.
-        shape_from (sequence of int): Its matrix size.
-
-    Returns:
-        np.ndarray: 4x4 matrix from the normalised coordinates of the first
-        lattice to those of the second, both in RAS order and, as torch has
-        them, with the last axis first (``align_corners=True``).
-    """
-    def normalised_to_world(affine, size):
-        size = [int(n) for n in size]
-        image = nib.as_closest_canonical(
-            nib.Nifti1Image(np.broadcast_to(np.uint8(0), size), affine)
-        )
-        half = (np.array(image.shape) - 1) / 2.0
-        voxel = np.zeros((4, 4))
-        voxel[[0, 1, 2], [2, 1, 0]] = half
-        voxel[:3, 3] = half
-        voxel[3, 3] = 1.0
-        return image.affine @ voxel
-
-    return (np.linalg.inv(normalised_to_world(aff_from, shape_from))
-            @ normalised_to_world(aff, shape))
 
 
 def align_brain(data, aff, header, aff_ref, do_flip=1):

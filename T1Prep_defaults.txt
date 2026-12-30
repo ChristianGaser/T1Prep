@@ -45,8 +45,8 @@ track=1               # Send telemetry: file counts, crash type and location,
                       # never paths or file names (0: off, see --no-track)
 use_amap=0            # Refine the DeepMRIPrep segmentation with CAT12's AMAP
 use_unified_seg=0     # Skull-strip, register and segment with CAT-Surface's unified
-                      # segmentation instead of the DeepMRIPrep networks (needs
-                      # cat-surf >= 1.2.10; combines with use_amap)
+                      # segmentation instead of the DeepMRIPrep networks
+                      # (combines with use_amap)
 nn_backend='torch'    # Framework that runs the networks: torch, tinygrad
                       # (experimental; pip install "T1Prep[tinygrad]")
                       # or onnx (CPU only; pip install "T1Prep[onnx]")

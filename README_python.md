@@ -58,9 +58,8 @@ t1prep/
 ├── __init__.py          # top-level exports
 ├── t1prep.py            # run_t1prep() – pipeline entry point
 ├── segment.py           # volume pipeline (python -m t1prep.segment)
-├── unified_seg.py       # unified segmentation on the working grid (--unified-seg)
+├── unified_seg.py       # unified segmentation on the working grid, for other tools
 ├── surface_estimation.py  # surfaces and thickness per hemisphere
-├── stages/              # skull-strip, affine registration, segmentation
 ├── nn/                  # the networks: weights, architectures, backends
 ├── utils.py             # shared utilities
 ├── metrics.py           # Dice / evaluation metrics
@@ -172,10 +171,11 @@ run_t1prep(
 
 ## Segmentation Steps: `t1prep.unified_seg`, `t1prep.apply_LAS`
 
-Two steps of the volume pipeline can be called on their own, for tools that
-need the segmentation without the rest of T1Prep (a simulator that derives
-its ground truth from it, for instance): the unified segmentation of
-`--unified-seg` and LAS, the local intensity normalisation.
+Two steps can be called on their own, for tools that need the segmentation
+without the rest of T1Prep (a simulator that derives its ground truth from it,
+for instance): the unified segmentation and LAS, the local intensity
+normalisation. The whole segmentation as T1Prep runs it, with or without the
+networks, is one call of `cat_surf.vol_segment`.
 
 ```python
 import cat_surf
