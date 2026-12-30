@@ -1,13 +1,13 @@
 {
- "pinned": "2026-12-30T01:25:51+01:00",
+ "pinned": "2026-12-30T10:01:52+01:00",
  "comment": "Characterization of T1Prep on the HR075 phantom; see evaluation/tools/eval_phantom.py. Re-pin after an intended change.",
  "model_hash": "3fdf5a43272a3515",
  "versions": {
-  "t1prep": "0.9.10",
-  "cat_surf": "1.2.10"
+  "t1prep": "0.10.1",
+  "cat_surf": "1.2.11"
  },
  "git": {
-  "commit": "80c5859",
+  "commit": "dd2d814",
   "dirty": false
  },
  "devices": [
@@ -15,12 +15,12 @@
  ],
  "metrics": {
   "f1": {
-   "value": 0.699367,
+   "value": 0.700123,
    "tol": 0.02,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.699367
+    0.700123
    ]
   },
   "found_frac": {
@@ -42,57 +42,57 @@
    ]
   },
   "dice_t050": {
-   "value": 0.613826,
+   "value": 0.616367,
    "tol": 0.02,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.613826
+    0.616367
    ]
   },
   "soft_dice": {
-   "value": 0.510404,
+   "value": 0.512964,
    "tol": 0.02,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.510404
+    0.512964
    ]
   },
   "vol_abs_err_ml": {
-   "value": 1.030016,
+   "value": 1.010525,
    "tol": 0.3,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    1.030016
+    1.010525
    ]
   },
   "clean_fp_ml": {
-   "value": 0.468635,
+   "value": 0.455847,
    "tol": 0.2,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    0.468635
+    0.455847
    ]
   },
   "precision": {
-   "value": 0.78031,
+   "value": 0.782686,
    "tol": 0.03,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.78031
+    0.782686
    ]
   },
   "clean_flagged_ml": {
-   "value": 2.152195,
-   "tol": 0.538049,
+   "value": 2.152125,
+   "tol": 0.538031,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    2.152195
+    2.152125
    ]
   }
  }
