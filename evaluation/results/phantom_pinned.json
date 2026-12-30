@@ -1,14 +1,14 @@
 {
- "pinned": "2026-09-22T18:24:24+02:00",
+ "pinned": "2026-12-30T01:32:17+01:00",
  "comment": "Characterization of T1Prep on the HR075 phantom; see evaluation/tools/eval_phantom.py. Re-pin after an intended change.",
- "model_hash": "4d39513319f2a73e",
+ "model_hash": "3fdf5a43272a3515",
  "versions": {
-  "t1prep": "0.7.5",
-  "cat_surf": "1.0.29"
+  "t1prep": "0.9.10",
+  "cat_surf": "1.2.10"
  },
  "git": {
-  "commit": "0bce7ec",
-  "dirty": true
+  "commit": "80c5859",
+  "dirty": false
  },
  "devices": [
   "mps",
@@ -16,213 +16,213 @@
  ],
  "metrics": {
   "CSF_dice": {
-   "value": 0.83242,
+   "value": 0.834214,
    "tol": 0.005,
    "direction": "higher",
-   "spread": 0.0,
+   "spread": 1e-06,
    "runs": [
-    0.83242,
-    0.83242
+    0.834214,
+    0.834213
    ]
   },
   "GM_dice": {
-   "value": 0.930119,
+   "value": 0.931923,
    "tol": 0.005,
    "direction": "higher",
-   "spread": 0.0,
+   "spread": 1e-06,
    "runs": [
-    0.930119,
-    0.930119
+    0.931924,
+    0.931922
    ]
   },
   "WM_dice": {
-   "value": 0.954996,
+   "value": 0.958412,
    "tol": 0.005,
    "direction": "higher",
-   "spread": 0.0,
+   "spread": 1e-06,
    "runs": [
-    0.954996,
-    0.954996
+    0.958412,
+    0.958411
    ]
   },
   "CSF_soft_dice": {
-   "value": 0.796563,
+   "value": 0.799798,
    "tol": 0.005,
    "direction": "higher",
-   "spread": 0.0,
+   "spread": 1e-06,
    "runs": [
-    0.796563,
-    0.796563
+    0.799798,
+    0.799799
    ]
   },
   "GM_soft_dice": {
-   "value": 0.887344,
+   "value": 0.88832,
    "tol": 0.005,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.887344,
-    0.887344
+    0.88832,
+    0.88832
    ]
   },
   "WM_soft_dice": {
-   "value": 0.9309,
+   "value": 0.933091,
    "tol": 0.005,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.930901,
-    0.9309
+    0.933091,
+    0.933091
    ]
   },
   "CSF_vol_err_pct": {
-   "value": -11.091981,
+   "value": -9.25915,
    "tol": 1.0,
    "direction": "both",
-   "spread": 0.0,
+   "spread": 0.000116,
    "runs": [
-    -11.091981,
-    -11.091981
+    -9.259208,
+    -9.259092
    ]
   },
   "GM_vol_err_pct": {
-   "value": 2.221827,
+   "value": 0.481427,
    "tol": 1.0,
    "direction": "both",
-   "spread": 1.5e-05,
+   "spread": 0.000212,
    "runs": [
-    2.221834,
-    2.221819
+    0.481533,
+    0.481321
    ]
   },
   "WM_vol_err_pct": {
-   "value": 3.400821,
+   "value": 2.717356,
    "tol": 1.0,
    "direction": "both",
-   "spread": 9e-06,
+   "spread": 0.00023,
    "runs": [
-    3.400817,
-    3.400826
+    2.717241,
+    2.717471
    ]
   },
   "label_mae": {
-   "value": 0.140098,
+   "value": 0.137943,
    "tol": 0.005,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    0.140098,
-    0.140098
+    0.137943,
+    0.137943
    ]
   },
   "report_TIV_err_pct": {
-   "value": -1.126569,
+   "value": -2.070584,
    "tol": 1.0,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    -1.126569,
-    -1.126569
+    -2.070584,
+    -2.070584
    ]
   },
   "report_GM_err_pct": {
-   "value": 1.204837,
+   "value": -0.973358,
    "tol": 1.0,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    1.204837,
-    1.204837
+    -0.973358,
+    -0.973358
    ]
   },
   "report_WM_err_pct": {
-   "value": 4.551316,
+   "value": 3.666144,
    "tol": 1.0,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    4.551316,
-    4.551316
+    3.666144,
+    3.666144
    ]
   },
   "report_CSF_err_pct": {
-   "value": -14.571854,
+   "value": -13.246639,
    "tol": 1.0,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    -14.571854,
-    -14.571854
+    -13.246639,
+    -13.246639
    ]
   },
   "shift_white_mm": {
-   "value": 0.069294,
+   "value": 0.055368,
    "tol": 0.03,
    "direction": "both",
-   "spread": 0.0,
+   "spread": 5e-06,
    "runs": [
-    0.069294,
-    0.069294
+    0.055366,
+    0.05537
    ]
   },
   "shift_pial_mm": {
-   "value": 0.127876,
+   "value": 0.069273,
    "tol": 0.03,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    0.127876,
-    0.127876
+    0.069273,
+    0.069273
    ]
   },
   "fp_gm_far_ml": {
-   "value": 0.689766,
+   "value": 0.41175,
    "tol": 0.3,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    0.689766,
-    0.689766
+    0.41175,
+    0.41175
    ]
   },
   "fp_brain_far_ml": {
-   "value": 1.665563,
+   "value": 1.200656,
    "tol": 0.5,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    1.665563,
-    1.665563
+    1.200656,
+    1.200656
    ]
   },
   "missed_brain_ml": {
-   "value": 2.950594,
-   "tol": 0.590119,
+   "value": 3.010078,
+   "tol": 0.602016,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    2.950594,
-    2.950594
+    3.010078,
+    3.010078
    ]
   },
   "wmh_soft_dice": {
-   "value": 0.337058,
+   "value": 0.388535,
    "tol": 0.02,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.337058,
-    0.337057
+    0.388535,
+    0.388535
    ]
   },
   "wmh_dice_t010": {
-   "value": 0.63029,
+   "value": 0.689144,
    "tol": 0.02,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.63029,
-    0.63029
+    0.689144,
+    0.689144
    ]
   },
   "wmh_detected_t010": {
@@ -236,23 +236,23 @@
    ]
   },
   "wmh_pred_ml": {
-   "value": 1.825857,
+   "value": 2.002233,
    "tol": 0.3,
    "direction": "both",
-   "spread": 2e-06,
+   "spread": 3e-06,
    "runs": [
-    1.825858,
-    1.825856
+    2.002234,
+    2.002231
    ]
   },
   "wmh_mass_in_lesion": {
-   "value": 0.779238,
+   "value": 0.840823,
    "tol": 0.03,
    "direction": "higher",
-   "spread": 0.0,
+   "spread": 1e-06,
    "runs": [
-    0.779238,
-    0.779238
+    0.840823,
+    0.840823
    ]
   },
   "wmh_f1": {
@@ -276,83 +276,83 @@
    ]
   },
   "wmh_dice_t050": {
-   "value": 0.401526,
+   "value": 0.458551,
    "tol": 0.02,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.401526,
-    0.401526
+    0.458551,
+    0.458551
    ]
   },
   "wmh_precision": {
-   "value": 0.687529,
+   "value": 0.760719,
    "tol": 0.03,
    "direction": "higher",
    "spread": 0.0,
    "runs": [
-    0.687529,
-    0.687529
+    0.760719,
+    0.760719
    ]
   },
   "wmh_flagged_ml": {
-   "value": 6.363141,
-   "tol": 0.954471,
+   "value": 6.336563,
+   "tol": 0.950484,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    6.363141,
-    6.363141
+    6.336563,
+    6.336563
    ]
   },
   "m_wm_cv": {
-   "value": 0.018855,
+   "value": 0.009298,
    "tol": 0.002,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    0.018855,
-    0.018855
+    0.009298,
+    0.009298
    ]
   },
   "m_wm_lowfreq_cv": {
-   "value": 0.014086,
+   "value": 0.003957,
    "tol": 0.002,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    0.014086,
-    0.014086
+    0.003957,
+    0.003957
    ]
   },
   "m_cjv": {
-   "value": 0.202241,
+   "value": 0.163419,
    "tol": 0.01,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    0.202241,
-    0.202241
+    0.163419,
+    0.163418
    ]
   },
   "qa_NCR": {
-   "value": 0.0291,
-   "tol": 0.001455,
+   "value": 0.0292,
+   "tol": 0.00146,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    0.0291,
-    0.0291
+    0.0292,
+    0.0292
    ]
   },
   "qa_ICR": {
-   "value": 0.2081,
-   "tol": 0.010405,
+   "value": 0.2065,
+   "tol": 0.010325,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    0.2081,
-    0.2081
+    0.2065,
+    0.2065
    ]
   },
   "qa_IQR": {
@@ -366,83 +366,83 @@
    ]
   },
   "thick_diff_median_mm": {
-   "value": 0.000982,
+   "value": -0.04114,
    "tol": 0.02,
    "direction": "both",
-   "spread": 0.001055,
+   "spread": 9.1e-05,
    "runs": [
-    0.001509,
-    0.000454
+    -0.041094,
+    -0.041185
    ]
   },
   "thick_mae_mm": {
-   "value": 0.132412,
-   "tol": 0.016031,
+   "value": 0.113669,
+   "tol": 0.01,
    "direction": "lower",
-   "spread": 0.005344,
+   "spread": 4.5e-05,
    "runs": [
-    0.12974,
-    0.135084
+    0.113692,
+    0.113647
    ]
   },
   "thick_r": {
-   "value": 0.931683,
-   "tol": 0.014519,
+   "value": 0.94602,
+   "tol": 0.01,
    "direction": "higher",
-   "spread": 0.00484,
+   "spread": 0.000118,
    "runs": [
-    0.934103,
-    0.929263
+    0.945961,
+    0.946079
    ]
   },
   "central_dist_mm": {
-   "value": 0.395274,
+   "value": 0.375093,
    "tol": 0.02,
    "direction": "lower",
-   "spread": 8.1e-05,
+   "spread": 2.1e-05,
    "runs": [
-    0.395234,
-    0.395315
+    0.375083,
+    0.375104
    ]
   },
   "region_bias_median_mm": {
-   "value": 0.008759,
+   "value": -0.041922,
    "tol": 0.02,
    "direction": "both",
-   "spread": 0.000882,
+   "spread": 0.006538,
    "runs": [
-    0.008318,
-    0.0092
+    -0.038653,
+    -0.045191
    ]
   },
   "region_spearman": {
-   "value": 0.93776,
+   "value": 0.948601,
    "tol": 0.03,
    "direction": "higher",
-   "spread": 0.004161,
+   "spread": 0.003321,
    "runs": [
-    0.93984,
-    0.93568
+    0.94694,
+    0.950261
    ]
   },
   "defects_lh": {
-   "value": 50.0,
-   "tol": 12.5,
+   "value": 81.0,
+   "tol": 20.25,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    50.0,
-    50.0
+    81.0,
+    81.0
    ]
   },
   "defects_rh": {
-   "value": 61.0,
-   "tol": 15.25,
+   "value": 86.0,
+   "tol": 21.5,
    "direction": "lower",
    "spread": 0.0,
    "runs": [
-    61.0,
-    61.0
+    86.0,
+    86.0
    ]
   }
  }
