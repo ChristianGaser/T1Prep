@@ -274,39 +274,37 @@ simulations the model was fitted on:
 | flagged minus true volume, mean | about 0 ml | -0.1 ml |
 
 These come from the dumped signal, not from finished T1Prep runs, so they compare
-with each other and not with the 0.7.6 table above. `phantom_wmh_pinned.json`
-still holds the figures of the locally scaled image until `make phantom-wmh-pin`
-is run.
+with each other and not with the 0.7.6 table above. Finished runs of 0.10.0
+(`phantom_wmh_pinned.json`) find 64% (0.7.6: 62%) with a voxel precision of 0.78
+(0.72) and flag 2.2 ml (2.8 ml) in WMH-free images.
 
 ## Baseline
 
-T1Prep 0.7.5 at `0bce7ec` with the fixes below and the calibrated WMH map,
-cat-surf 1.0.29, pinned from
-two runs on an Apple M-series machine: the default device (MPS) and
-`--device cpu`. A full run takes 15 min: about 10.5 min for T1Prep, the rest
-for the ground-truth arm and scoring.
+T1Prep at `80c5859`, the code of 0.10.0, with cat-surf 1.2.10, pinned from two
+runs on an Apple M-series machine: the default device (MPS) and `--device cpu`.
+The segmentations are the same; the thickness metrics differ by at most 0.007
+through the deformation the atlases take. 0.9.10 was run on a Linux CPU for the
+comparison; 0.7.5 had been the baseline before.
 
-The two devices produced bit-identical segmentations. In 0.7.5, which these
-pins describe, only brain extraction and the atlas warp ran on MPS by default
-and the deepmriprep segmentation stages stayed on the CPU. (Today all
-networks run on the selected device, the warp network is replaced by geodesic
-shooting, and only the affine and atlas registrations stay on the CPU on
-Apple Silicon.) The thickness metrics still differed by about 0.003,
-most likely through the warp's effect on the hemisphere partition. That
-difference is the spread their tolerances rest on.
-
-| | | | |
+| | 0.7.5 | 0.9.10 | **0.10.0** |
 |---|---|---|---|
-| GM Dice / soft | 0.930 / 0.887 | GM volume | +2.3% |
-| WM Dice / soft | 0.955 / 0.931 | WM volume | +3.4% |
-| CSF Dice / soft | 0.832 / 0.796 | CSF volume | −11.2% |
-| white-surface shift | +0.07 mm | pial shift | +0.13 mm |
-| GM > 2 mm from true GM | 0.7 ml | report TIV | −1.1% |
-| WMH soft Dice / Dice at 0.5 | 0.34 / 0.40 | lesions found, false clusters | 18 of 34, 7 |
-| WMH volume (report) | 4.8 ml (true 6.6) | voxel precision of the lesions | 0.69 |
-| WM low-freq. CV raw → `m` | 0.081 → 0.014 | QA NCR / true at QA resolution | 0.029 / 0.033 |
-| thickness paired median | +0.002 mm | thickness MAE / r | 0.13 mm / 0.93 |
-| DK40 regional bias | +0.01 mm (Spearman 0.94) | most thinned / thickened | pericalcarine −0.26 / insula +0.20 |
+| Dice GM / WM / CSF | 0.930 / 0.955 / 0.832 | 0.930 / 0.954 / 0.833 | 0.932 / 0.958 / 0.834 |
+| volume GM / WM / CSF | +2.3 / +3.4 / -11.2% | +1.8 / +3.6 / -10.8% | +0.5 / +2.7 / -9.3% |
+| shift of the white surface | +0.07 mm | +0.074 mm | +0.055 mm |
+| shift of the pial surface | +0.13 mm | +0.122 mm | +0.069 mm |
+| GM > 2 mm from true GM | 0.7 ml | 0.7 ml | 0.4 ml |
+| WMH soft Dice / voxel precision | 0.34 / 0.69 | 0.34 / 0.68 | 0.39 / 0.76 |
+| WM low-frequency CV of `m` | 0.014 | 0.013 | 0.004 |
+| thickness, paired median | +0.002 mm | -0.007 mm | -0.041 mm |
+| thickness, MAE / r | 0.13 mm / 0.93 | 0.120 mm / 0.939 | 0.114 mm / 0.946 |
+| topological defects lh / rh | 50 / 61 | 86 / 103 | 81 / 86 |
+
+**The thickness falls by as much as the surfaces move.** From 0.9.10 to 0.10.0 the
+pial boundary comes in by 0.052 mm and the white one by 0.018 mm; the difference of
+0.034 mm is that of the median thickness. The thickness estimation takes off a
+fixed 0.05 mm (`CAT_SURFEST_CORRECT_THICKNESS` in CAT-Surface) to make up for a
+grey matter that reaches too far out, which it now does less. Without a bias on
+this phantom it would be 0.01 mm; one phantom is no reason to change it.
 
 ## Problems this test found
 
@@ -324,7 +322,7 @@ The first run turned up the following. Each is fixed, and each has a test:
 | `p4` was 3× the intensity deficit, not a probability; its lesion mask flagged ~22 ml per lesion-free brain | calibrated probability with deep-GM exclusion and a size-limited threshold (`_lesions.py`) |
 | the report added the WMH volume to a WM map that already contained it | WMH reported as part of WM |
 
-Between the first run and this baseline, the median thickness of this subject
+Between the first run and the baseline of 0.7.5, the median thickness of this subject
 moved by about +0.1 mm (lh 2.22 → 2.32 mm). Two things changed in between:
 cat-surf 1.0.23 → 1.0.29, which brought back the shared barrier reference,
 and the hemisphere clip. Neither has been measured alone. Steps of that size
