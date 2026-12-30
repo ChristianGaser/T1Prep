@@ -6,12 +6,19 @@ volumes whose answers are known in closed form.
 """
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-_PATH = Path(__file__).resolve().parents[1] / "evaluation" / "tools" / "eval_phantom.py"
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "src"))
+
+from t1prep.utils import get_filenames  # noqa: E402
+
+_PATH = _ROOT / "evaluation" / "tools" / "eval_phantom.py"
 _spec = importlib.util.spec_from_file_location("eval_phantom", _PATH)
 ep = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ep)
@@ -249,3 +256,14 @@ def test_a_missing_scikit_image_is_named_before_the_long_run(tmp_path, monkeypat
     monkeypatch.setattr(ep, "run", lambda *args: pytest.fail("T1Prep was started"))
     with pytest.raises(SystemExit, match="scikit-image"):
         ep.main(["run", "--work", str(tmp_path)])
+
+
+def test_the_wmh_outputs_are_looked_for_under_the_names_t1prep_gives_them(tmp_path):
+    scan = "sub_desc-snr25Wmh2_T1w"
+    for name in (scan, "sub_desc-Wmh2Clean_dseg"):
+        (tmp_path / f"{name}.nii.gz").touch()
+    case, = ep.discover_sims(tmp_path)
+    assert (case["desc"], case["bname"]) == ("snr25Wmh2", scan)
+    assert case["gt"].name == "sub_desc-Wmh2Clean_dseg.nii.gz"
+    names = get_filenames(False, case["bname"], "", "", "", "nii")
+    assert names["WMH_volume"] == f"p4{scan}.nii"
