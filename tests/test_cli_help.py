@@ -14,6 +14,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Allow running tests without installing the package (repo checkout / editable dev)
 _ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +100,12 @@ class TestTheSharedParser(unittest.TestCase):
         text, status = run(build_parser().parse_args, ["--version"])
         self.assertEqual(status, 0)
         self.assertIn(version(), text)
+
+    def test_the_version_is_that_of_the_code_and_not_of_the_installed_package(self):
+        from t1prep import __version__
+
+        with mock.patch("importlib.metadata.version", return_value="0.0.1"):
+            self.assertEqual(version(), __version__)
 
     def test_a_tool_can_opt_out_of_version(self):
         parser = ArgumentParser(prog="demo", add_version=False)
