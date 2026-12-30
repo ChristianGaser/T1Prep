@@ -946,8 +946,10 @@ check_python_libraries()
   source ${T1prep_env}/bin/activate
   echo "${YELLOW}source ${T1prep_env}/bin/activate${NC}"
   
-  # Check that installation was successful and try it a 2nd time otherwise
+  # Check that installation was successful and try it a 2nd time otherwise; this
+  # also brings an environment up to date that is older than the checkout
   if ! has_python_libraries; then
+    echo "${YELLOW}The Python libraries in ${T1prep_env} are incomplete or older than requirements.txt.${NC}"
     install_python_libraries
   fi
 }
@@ -980,6 +982,11 @@ merge_surface_measures(sys.argv[1], sys.argv[2])' "$1" "$2" || true
 # itself would add seconds (torch) to every call.  Given further modules,
 # those have to import as well.
 #
+# It also has to be as new as requirements.txt asks for: T1Prep calls functions
+# of the release it names.  After a "git pull" that raised it, an old
+# environment used to pass, and the run then stopped with an AttributeError.
+# A cat-surf run from its sources calls itself 0.0.dev0 and is taken as it is.
+#
 # The check used to be "import deepmriprep".  deepmriprep left the
 # requirements in 0.9.0 (T1Prep runs its networks itself, see t1prep.nn), so
 # from then on no fresh environment passed it: the installer ended in
@@ -987,8 +994,12 @@ merge_surface_measures(sys.argv[1], sys.argv[2])' "$1" "$2" || true
 
 has_python_libraries()
 {
-  local _modules="cat_surf${1:+, $1}"
-  $python -c "import ${_modules}" &>/dev/null
+  local _modules="cat_surf${1:+, $1}" _minimum
+  _minimum="$(sed -n 's/^cat-surf>=\([0-9.]*\).*/\1/p' "${root_dir}/requirements.txt" 2>/dev/null)"
+  $python -c "import ${_modules}
+import re
+digits = lambda version: [int(n) for n in re.findall('[0-9]+', version)]
+raise SystemExit([0, 0, 0] < digits(cat_surf.__version__)[:3] < digits('${_minimum:-0}'))" &>/dev/null
 }
 
 # ----------------------------------------------------------------------
