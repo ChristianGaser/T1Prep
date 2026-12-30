@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+import cat_surf
 import nibabel as nib
 import numpy as np
 import torch
@@ -363,8 +364,10 @@ def _save_native_outputs(opts: OutputOptions, names: _OutputNames, seg) -> None:
         # fMRIPrep's ``desc-preproc_T1w`` keeps the skull, and it coregisters
         # BOLD against it: the bias field goes on over scalp and skull, WM is
         # 1.  float32, because the scalp reaches ~5x the intensity of WM.
-        head = seg.corrected / wm_level(seg.corrected, seg.label)
-        save(seg.image(head, np.float32), "mT1_volume")
+        head = seg.denoised * cat_surf.vol_bias_from_label(
+            seg.denoised, seg.label, seg.t1.header.get_zooms()[:3]
+        )
+        save(seg.image(head / wm_level(head, seg.label), np.float32), "mT1_volume")
         save(seg.image(seg.las), "skullstripped_volume")
     else:
         save(seg.image(seg.las), "mT1_volume")

@@ -179,7 +179,7 @@ class TestSegment(unittest.TestCase):
         self.assertTrue(self._call(amap=True)["wmh"])       # AMAP needs the lesions
         self.assertEqual(self._call(skullstripped=True)["skullstripped"], 1)
         asked = self._call(fmriprep=True)
-        self.assertEqual((asked["deform_regstr"], asked["corrected"]), (1.0, True))
+        self.assertEqual((asked["deform_regstr"], asked["denoised"]), (1.0, True))
 
     def test_steps_reach_the_progress_bar_and_free_the_cache(self):
         seen, nets = [], mock.Mock()
@@ -323,6 +323,22 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(report["subjectmeasures"]["vol_TIV"]["value"], 1400.0)
         self.assertNotIn("euler_lh", report["qualitymeasures"])
         self.assertIsNone(self._run("--p", hemispheres=False)[0])       # nobody asked for them
+
+    def test_the_t1w_for_fmriprep_keeps_the_head(self):
+        """fMRIPrep registers BOLD against it, so scalp and skull have to stay."""
+        label = np.zeros((24, 24, 24), np.float32)
+        label[6:18, 6:18, 6:18] = 3
+        scan = np.where(label > 0, 200, 80).astype(np.float32)
+        seg = mock.Mock(label=label, denoised=scan, las=label / 3)
+        seg.t1 = nib.Nifti1Image(scan, np.eye(4))
+        seg.image = lambda data, dtype=np.uint8: segmentation.like(seg.t1, data, dtype)
+        with tempfile.TemporaryDirectory() as folder:
+            opts = mock.Mock(mri_dir=folder, use_bids=True, out_name="sub-01_T1w", ext="nii",
+                             save_fmriprep=True, save_p=False, save_lesions=False)
+            pipeline._save_native_outputs(opts, pipeline._output_names(opts), seg)
+            head = nib.load(Path(folder, "sub-01_desc-preproc_T1w.nii")).get_fdata()
+        self.assertAlmostEqual(float(np.median(head[label == 3])), 1.0, places=2)
+        self.assertGreater(float(head[label == 0].min()), 0.2)
 
     def test_an_unknown_atlas_ends_it_before_the_work(self):
         error, files, _ = self._run("--atlas", "'Neuromorfometrics'")

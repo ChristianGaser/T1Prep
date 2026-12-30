@@ -62,14 +62,19 @@ def dump_one(scan: Path, out: Path) -> None:
     prepare_model_files()
     t1 = load_scan(str(scan))
     vol_segment = cat_surf.vol_segment
-    segmentation.cat_surf.vol_segment = lambda *args, **kw: vol_segment(
-        *args, **{**kw, "corrected": True})
+    result = {}
+
+    def keep(*args, **kw):
+        result.update(vol_segment(*args, **{**kw, "corrected": True}))
+        return result
+
+    segmentation.cat_surf.vol_segment = keep
     # libCAT looks for lesions before it removes the vessels from the label map
     seg = segmentation.segment(t1, Networks(), lesions=True, vessels=False)
 
     # The signal of CAT_Lesions() on the grid it works on
     to_scan = np.linalg.inv(seg.to_grid)
-    image = affine_transform(seg.corrected, to_scan[:3, :3], to_scan[:3, 3],
+    image = affine_transform(result["corrected"], to_scan[:3, :3], to_scan[:3, 3],
                              seg.grid_label.shape, order=1)
     label = np.clip(seg.grid_label, 0, 3)
     zooms = nib.affines.voxel_sizes(seg._grid_affine)

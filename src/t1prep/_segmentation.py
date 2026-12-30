@@ -141,8 +141,9 @@ def segment(
             always does.
         vessels: Turn blood vessels labelled as tissue into CSF.
         skullstripped: The scan holds a brain alone.
-        fmriprep: Deform with :data:`DEFORM_FMRIPREP`, and keep the whole head,
-            denoised and bias-corrected.
+        fmriprep: Deform with :data:`DEFORM_FMRIPREP`, and keep the denoised
+            scan with the whole head, which libCAT's bias-corrected image lacks
+            after the networks.
         on_step: Called with the text of the progress bar at the begin of every
             step of :data:`STEPS`.
         verbose: Print what the stages do.
@@ -172,7 +173,7 @@ def segment(
         skullstripped=1 if skullstripped else -1,
         amap=amap,
         wmh=amap or lesions,
-        corrected=fmriprep,
+        denoised=fmriprep,
         grid=True,
         step=step,
         verbose=int(verbose),
@@ -197,7 +198,7 @@ class Segmentation:
 
     Attributes:
         t1: The scan.
-        label, las, wmh, corrected: Maps on its grid, arrays as
+        label, las, wmh, denoised: Maps on its grid, arrays as
             ``cat_surf.vol_segment`` describes them; None where not asked for.
         prob: The fractions of GM, WM and CSF there, times 255.
         lh, rh: Label maps of the hemispheres as images, in RAS order; None if
@@ -214,7 +215,7 @@ class Segmentation:
         self.las = result["las"]
         self.prob = result["prob"]
         self.wmh = result.get("wmh")
-        self.corrected = result.get("corrected")
+        self.denoised = result.get("denoised")
         self.info = result["info"]
         self.lh, self.rh = (
             nib.as_closest_canonical(nib.Nifti1Image(*result[side])) if side in result else None
