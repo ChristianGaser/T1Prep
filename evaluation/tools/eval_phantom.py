@@ -1142,7 +1142,7 @@ def discover_sims(sims: Path) -> list[dict]:
         grade = re.search(r"Wmh\d+", m.group(2))
         gt = sims / f"{m.group(1)}{grade.group(0) if grade else ''}Clean_dseg.nii.gz"
         if gt.exists():
-            bname = re.sub(r"_T1w\.nii(\.gz)?$", "", t1.name)
+            bname = re.sub(r"\.nii(\.gz)?$", "", t1.name)  # T1Prep keeps the _T1w
             cases.append({"desc": m.group(2), "t1": t1, "gt": gt, "bname": bname})
     return cases
 
