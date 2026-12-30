@@ -392,7 +392,7 @@ OPTIONS: Tuple[Option, ...] = (
            variable="use_unified_seg", on="--unified-seg", needs="seg",
            help="Skull-strip, register and segment with CAT-Surface's unified "
                 "segmentation (SPM's model, six-class templates) instead of "
-                "the networks. Experimental; needs cat-surf 1.1.9."),
+                "the networks. Experimental."),
     Option("vessel", "Vessel removal", "expert", variable="vessel",
            fallback=True, off="--no-vessel",
            help="Remove blood vessels from the tissue maps and the surface "
@@ -415,8 +415,7 @@ OPTIONS: Tuple[Option, ...] = (
                 "surfaces later without the segmentation."),
     Option("debug", "Keep temporary files (debug)", "expert",
            variable="debug", on="--debug",
-           help="Keep temporary files and save additional maps for "
-                "inspection."),
+           help="Keep the temporary files of the surfaces for inspection."),
     Option("track", "Send anonymous usage statistics", "expert",
            variable="track", fallback=True, off="--no-track",
            help="Report the number of processed and failed images with the "

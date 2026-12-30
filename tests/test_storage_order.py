@@ -24,11 +24,7 @@ if str(_SRC) not in sys.path:
 
 import cat_surf  # noqa: E402
 
-from t1prep.utils import (  # noqa: E402
-    centre_extent_volume,
-    from_ras_storage,
-    to_ras_storage,
-)
+from t1prep._segmentation import denoise  # noqa: E402
 
 
 def _phantom(shape=(40, 44, 36), seed=0):
@@ -57,12 +53,6 @@ def _world(img):
 
 
 class TestStorageOrder(unittest.TestCase):
-    def test_round_trip_and_common_ras_array(self):
-        ras, lpi = _two_storage_orders()
-        a = to_ras_storage(np.asanyarray(lpi.dataobj), lpi.affine)
-        np.testing.assert_array_equal(a, np.asanyarray(ras.dataobj))
-        np.testing.assert_array_equal(from_ras_storage(a, lpi.affine), lpi.dataobj)
-
     def test_sanlm_depends_on_the_lattice_unless_run_in_ras_order(self):
         ras, lpi = _two_storage_orders()
         raw = [nib.Nifti1Image(cat_surf.vol_sanlm(np.asanyarray(i.dataobj)), i.affine)
@@ -70,30 +60,11 @@ class TestStorageOrder(unittest.TestCase):
         # on the stored lattice a flipped copy changes the values by up to ~0.5
         self.assertGreater(np.abs(_world(raw[0]) - _world(raw[1])).max(), 1e-2)
 
-        wrapped = [
-            nib.Nifti1Image(
-                from_ras_storage(
-                    cat_surf.vol_sanlm(to_ras_storage(np.asanyarray(i.dataobj), i.affine)),
-                    i.affine,
-                ),
-                i.affine,
-            )
-            for i in (ras, lpi)
-        ]
+        wrapped = [denoise(i) for i in (ras, lpi)]
+        np.testing.assert_array_equal(wrapped[1].affine, lpi.affine)
         # identical up to SANLM's own run-to-run noise (threaded float32 sums,
         # ~2e-7 on this phantom; cat-surf 1.1.4)
         np.testing.assert_allclose(_world(wrapped[0]), _world(wrapped[1]), atol=1e-6)
-
-
-class TestCentreExtent(unittest.TestCase):
-    def test_box_between_the_corner_voxel_centres(self):
-        img = nib.Nifti1Image(np.zeros((11, 21, 5), np.uint8), np.diag([0.5, 2.0, 3.0, 1.0]))
-        self.assertAlmostEqual(centre_extent_volume(img), (10 * 0.5) * (20 * 2.0) * (4 * 3.0))
-
-    def test_independent_of_storage_order_and_of_pixdim(self):
-        ras, lpi = _two_storage_orders()
-        lpi.header.set_zooms((9.0, 9.0, 9.0))   # a wrong pixdim must not matter
-        self.assertAlmostEqual(centre_extent_volume(ras), centre_extent_volume(lpi))
 
 
 if __name__ == "__main__":

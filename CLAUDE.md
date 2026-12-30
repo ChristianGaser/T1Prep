@@ -127,7 +127,8 @@ See [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) for details.
 | Scripts in `scripts/` (add/remove/rename) | `scripts/README.md`, `Agents.md` → Project Structure, `CLAUDE.md` |
 | Viewer features or options | `docs/viewers.md` |
 | The other GUI tools | `docs/tools.md` |
-| Networks, backends or model files (`src/t1prep/nn/`), image stages (`src/t1prep/stages/`) | `docs/usage.md` → Neural networks, `Agents.md` → Neural Networks; the torch backend must stay bit-identical to the archives (`tests/test_nn.py`). The code around the networks is libCAT's (`cat_surf.vol_brainnet_*`): change it in CAT-Surface |
+| Networks, backends or model files (`src/t1prep/nn/`) | `docs/usage.md` → Neural networks, `Agents.md` → Neural Networks; the torch backend must stay bit-identical to the archives (`tests/test_nn.py`) |
+| A stage of the segmentation | It is libCAT's (`cat_surf.vol_segment`, `Lib/CAT_Segment.c`): change it in CAT-Surface, release it, then raise `cat-surf>=` in `requirements.txt` and `pyproject.toml`. T1Prep holds only options, outputs and report (`_segmentation.py`, `segment.py`) |
 | Installation process | `docs/installation.md`, `README.md`, `README_pypi.md`, `scripts/install.sh` (bash bootstrapper is secondary to `pip install T1Prep`) |
 | Docker configuration | `docs/installation.md`, `Dockerfile` |
 | Supported Python range | `pyproject.toml` classifiers, `.github/workflows/tests.yml` matrix, `scripts/T1Prep_utils.sh`, `scripts/install.sh`, README badges, `docs/installation.md`, `Agents.md`; new Pythons also need cat-surf wheels (CAT-Surface `cat_surface_cython/pyproject.toml`) |

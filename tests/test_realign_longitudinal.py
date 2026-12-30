@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -127,38 +128,21 @@ class TestOutputPaths(unittest.TestCase):
 
 
 class TestSkullstripImport(unittest.TestCase):
-    """The import path that ``--use-skullstrip`` takes.
+    """The import path that ``--use-skullstrip`` takes, with the networks stubbed out."""
 
-    The models themselves are stubbed out: what is under test is that
-    ``segment`` is reached through the package, not that skull-stripping works.
-    """
+    def test_reaches_the_skull_strip_through_the_package(self):
+        from t1prep import _segmentation
+        from t1prep.nn import models
 
-    def test_reaches_segment_through_the_package(self):
-        import t1prep.segment as segment
-
-        originals = {
-            name: getattr(segment, name)
-            for name in (
-                "prepare_model_files",
-                "resolve_device",
-                "Preprocess",
-                "skull_strip",
-            )
-        }
-        segment.prepare_model_files = lambda *a, **k: None
-        segment.resolve_device = lambda *a, **k: (None, True)
-        segment.Preprocess = lambda *a, **k: object()
-        segment.skull_strip = lambda prep, img, **k: (img, None, None)
-        try:
-            images = [
-                nib.Nifti1Image(np.zeros((6, 6, 6), dtype=np.float32), np.eye(4))
-                for _ in range(2)
-            ]
+        images = [
+            nib.Nifti1Image(np.zeros((6, 6, 6), dtype=np.float32), np.eye(4)) for _ in range(2)
+        ]
+        with (
+            mock.patch.object(models, "prepare_model_files"),
+            mock.patch.object(_segmentation, "strip_skull", lambda image, networks: (image, None)),
+        ):
             stripped = R._skullstrip_for_realign(images, verbose=False)
-            self.assertEqual(len(stripped), 2)
-        finally:
-            for name, value in originals.items():
-                setattr(segment, name, value)
+        self.assertEqual(len(stripped), 2)
 
     def test_module_does_not_put_its_own_directory_on_sys_path(self):
         # That is what made a bare ``import segment`` resolve to the package

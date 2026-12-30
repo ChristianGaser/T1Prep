@@ -1,20 +1,10 @@
 """Compute-device selection.
 
-Two devices matter in a run:
-
-- :func:`resolve_device` -- the accelerator T1Prep selected (CUDA, else MPS,
-  else the CPU; ``T1PREP_DEVICE`` overrides).  The networks run there
-  (:mod:`t1prep.nn`): measured on torch 2.13 the brain segmentation took
-  19.58 s on the CPU and 3.59 s on MPS.
-- :func:`stage_device` -- where the image is resampled to the working grid.
-  The same device, except that this stays on the CPU on Apple Silicon unless
-  ``T1PREP_DEVICE=mps`` asks for MPS (see :func:`mps_routing_requested`).
-  The affine registration is libCAT's and always runs on the CPU.
-
-One op T1Prep exercises still has no MPS kernel as of torch 2.13,
-``_adaptive_avg_pool3d`` (``interpolate(mode="area")``); it falls back to the
-CPU automatically because ``segment.py`` sets ``PYTORCH_ENABLE_MPS_FALLBACK=1``
-on macOS.
+:func:`resolve_device` is the accelerator T1Prep selected (CUDA, else MPS, else
+the CPU; ``T1PREP_DEVICE`` overrides).  The networks run there
+(:mod:`t1prep.nn`): measured on torch 2.13 the brain segmentation took 19.58 s
+on the CPU and 3.59 s on MPS.  Everything else of the segmentation is libCAT's
+and runs on the CPU.
 
 The deterministic algorithms ``segment.py`` enables slow down one op on an
 accelerator for nothing T1Prep uses, linear interpolation;
@@ -42,9 +32,7 @@ import torch.nn.functional as F
 __all__ = [
     "gpu_exclusive",
     "interpolate",
-    "mps_routing_requested",
     "resolve_device",
-    "stage_device",
 ]
 
 #: Escape hatch: ``T1PREP_DEVICE=cpu`` forces the whole pipeline back onto the
@@ -86,29 +74,6 @@ def resolve_device() -> Tuple[torch.device, bool]:
     if torch.backends.mps.is_available():
         return torch.device("mps"), False
     return torch.device("cpu"), True
-
-
-def mps_routing_requested() -> bool:
-    """Whether the caller explicitly asked for the MPS-everywhere path.
-
-    Placing the atlases on MPS is **opt-in** (``T1PREP_DEVICE=mps``) rather
-    than automatic: MPS executes asynchronously, so Python queues more
-    allocations than the GPU has retired, and a full run could exhaust the
-    unified memory of a 24 GB machine.
-    """
-    return os.environ.get(_DEVICE_ENV, "auto").strip().lower() == "mps"
-
-
-def stage_device() -> torch.device:
-    """Device of the stages that place atlases and tissue maps.
-
-    The device :func:`resolve_device` selects, except MPS, which they use only
-    when :func:`mps_routing_requested`.
-    """
-    device, _ = resolve_device()
-    if device.type == "mps" and not mps_routing_requested():
-        return torch.device("cpu")
-    return device
 
 
 def _acquire_mps_lock():

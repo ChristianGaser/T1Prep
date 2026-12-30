@@ -96,47 +96,67 @@ def model_provenance() -> dict:
     }
 
 
+#: Jacobian determinant of the deformation of the priors above which it may have
+#: run away: where CAT's hot-spot filter starts to correct the velocity.
+SHOOTING_DET_MAX = 20.0
+
+
+def shooting_signs(shooting: dict) -> list:
+    """Why the deformation of the priors is not to be trusted, if it is not.
+
+    The unified segmentation deforms its priors by geodesic shooting, and where
+    the intensities of the scan do not tell two classes of the templates apart
+    the deformation can run away: the brain of the templates then expands over
+    the head, and what it leaves behind becomes bone or soft tissue.  libCAT's
+    step control prevents that; this looks for its signs.
+
+    Args:
+        shooting: libCAT's summary of the shooting.
+
+    Returns:
+        The signs, empty if there is none.
+    """
+    signs = []
+    if shooting["det_max"] > SHOOTING_DET_MAX:
+        signs.append(f"Jacobian determinants up to {shooting['det_max']:.3g}")
+    if shooting["det_min"] <= 0:
+        signs.append(f"folded voxels (smallest Jacobian determinant {shooting['det_min']:.3g})")
+    if shooting["hotspot_corrections"]:
+        signs.append(f"{shooting['hotspot_corrections']} corrections by the hot-spot filter")
+    return signs
+
+
 def write_t1prep_report(
     report_dir: str,
     out_name: str,
     use_bids: bool,
     input_fname: str,
+    subjectmeasures: dict,
+    qualitymeasures: dict,
     segmentation: dict = None,
 ) -> None:
-    """Write a comprehensive T1Prep JSON report to the report directory.
+    """Write the JSON report of the volume pipeline to the report directory.
 
-    Reads the existing volume-summary JSON (Report_file), parses the
-    T1Preplog file for version info and topology changed-voxel counts, and
-    writes ``t1prep_{bname}.json`` (or its BIDS equivalent).  The function
-    may be called both immediately after the volume pipeline (changed-voxel
-    count = 0 at that point) and again after the surface pipeline to capture
-    the final topology quality measure.
-
-    The output JSON mirrors the CAT12 XML-report structure with four
-    top-level sections: ``filedata``, ``software``, ``subjectmeasures``,
-    and ``qualitymeasures``.
+    It mirrors the CAT12 XML-report structure with four top-level sections:
+    ``filedata``, ``software``, ``subjectmeasures``, and ``qualitymeasures``.
+    The surface pipeline adds its own measures (:func:`merge_surface_measures`).
 
     Args:
         report_dir: Directory where report files are written.
         out_name: Base name of the subject (no extension).
         use_bids: Whether to use BIDS-style output filenames.
         input_fname: Full path to the original input T1 file.
-        segmentation: What segmented the image when deepmriprep's networks
-            did not: ``--unified-seg``'s entry
-            (:func:`t1prep.unified_seg.report_entry`).  The report then
-            records it instead of the provenance of the network weights, and
-            its ``shooting_qa`` as the quality measure ``unified_shooting``
-            (1 where the deformation of the priors may have run away).
+        subjectmeasures: Tissue volumes, ``{name: {value, desc}}``.
+        qualitymeasures: Quality of the image and the segmentation, likewise.
+        segmentation: libCAT's report of the segmentation
+            (``cat_surf.vol_segment``).  Of the unified segmentation, whether
+            the deformation of its priors may have run away becomes the quality
+            measure ``unified_shooting`` (:func:`shooting_signs`).
     """
-    code_vars = get_filenames(use_bids, out_name, "", "", "", "")
+    names = get_filenames(use_bids, out_name, "", "", "", "")
+    log_path = Path(report_dir) / names["Log_file"]
 
-    report_json_name = code_vars.get("Report_file", "")
-    log_name = code_vars.get("Log_file", "")
-
-    report_json_path = Path(report_dir) / report_json_name
-    log_path = Path(report_dir) / log_name
-
-    # --- Parse T1Preplog for version and changed-voxel quality measure ---
+    # --- Parse T1Preplog for the version ---
     # Only the bash orchestrator writes that log; t1prep-run, the Python API
     # and Docker do not, so start from the running package and platform
     from . import __version__
@@ -155,54 +175,20 @@ def write_t1prep_report(
         if m:
             system_str = m.group(1).strip()
 
-    # --- Read existing volume summary JSON (written by save_results) ---
-    vol_data: dict = {}
-    if report_json_path.exists():
-        with open(report_json_path, "r") as fh:
-            vol_data = json.load(fh)
-
-    # --- Build report (handle both flat and already-structured formats) ---
-    if "subjectmeasures" in vol_data:
-        # Already in report format (from a previous write_t1prep_report call)
-        subjectmeasures = vol_data["subjectmeasures"]
-        qualitymeasures = vol_data.get("qualitymeasures", {})
-    else:
-        # Flat format written by save_results()
-        subjectmeasures = {
-            "vol_TIV": {
-                "value": vol_data.get("vol_tiv", {}).get("value"),
-                "desc": "Total intracranial volume in mL (CSF+GM+WM incl. WMH)",
-            },
-            "vol_abs_CGW": {
-                "value": vol_data.get("vol_CGW", {}).get("value"),
-                "desc": "Absolute tissue volumes in mL [CSF, GM, WM incl. WMH]",
-            },
-            "vol_rel_CGW": {
-                "value": vol_data.get("vol_rel_CGW", {}).get("value"),
-                "desc": "Relative tissue volumes (fraction of TIV) "
-                "[CSF, GM, WM incl. WMH]",
-            },
-            "vol_WMH": {
-                "value": vol_data.get("vol_WMH", {}).get("value", 0.0),
-                "desc": "WMH volume in mL",
-            },
-            "vol_rel_WMH": {
-                "value": vol_data.get("WMH_rel_WM", {}).get("value", 0.0),
-                "desc": "WMH volume relative to WM (incl. WMH)",
-            },
-        }
-        qualitymeasures = vol_data.get("qualitymeasures", {})
-
-    if segmentation is not None and "shooting_qa" in segmentation:
-        reasons = segmentation["shooting_qa"]
+    qualitymeasures = dict(qualitymeasures)
+    segmentation = segmentation or {}
+    networks = bool(segmentation.get("networks", {}).get("done", True))
+    if not networks:
+        signs = shooting_signs(segmentation["unified_seg"]["shooting"])
+        if signs:
+            print("Warning: the deformation of the unified segmentation may have run away "
+                  f"({'; '.join(signs)}): check the segmentation.")
         qualitymeasures["unified_shooting"] = {
-            "value": int(bool(reasons)),
+            "value": int(bool(signs)),
             "desc": (
                 "Whether the deformation of the priors of the unified "
                 "segmentation may have run away (1: check the segmentation) "
-                "or shows no sign of it (0; see "
-                "t1prep.unified_seg.shooting_qa)"
-                + (": " + "; ".join(reasons) if reasons else "")
+                "or shows no sign of it (0)" + (": " + "; ".join(signs) if signs else "")
             ),
         }
 
@@ -218,14 +204,17 @@ def write_t1prep_report(
             "date": datetime.now().strftime("%Y%m%d-%H%M%S"),
             "system": system_str,
             "versions": _package_versions(),
-            "segmentation": segmentation or {"method": "deepmriprep"},
-            "models": model_provenance() if segmentation is None else None,
+            "segmentation": {
+                "method": "deepmriprep" if networks else "unified",
+                **{key: value for key, value in segmentation.items() if key != "image"},
+            },
+            "models": model_provenance() if networks else None,
         },
         "subjectmeasures": subjectmeasures,
         "qualitymeasures": qualitymeasures,
     }
 
-    with open(report_json_path, "w") as fh:
+    with open(Path(report_dir) / names["Report_file"], "w") as fh:
         json.dump(report, fh, indent=2)
 
 

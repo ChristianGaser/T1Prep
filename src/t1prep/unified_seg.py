@@ -1,16 +1,17 @@
-"""Unified segmentation in place of deepbet, the affine fit and deepmriprep's networks.
+"""The unified segmentation on T1Prep's working grid, for tools that need no more.
 
-``--unified-seg`` hands the first stages of the volume pipeline to
-``cat_surf.vol_unified_seg`` (cat-surf >= 1.2.10): SPM's unified segmentation
--- a mixture of Gaussians per class, a smooth bias field and tissue priors --
-whose priors, a series of shooting templates with six classes (GM, WM, CSF,
-bone, soft tissue, air), are deformed onto the image by geodesic shooting.
-The model covers the whole head, so it replaces three stages:
+T1Prep itself does not use this module: with ``--unified-seg`` libCAT runs the
+unified segmentation as part of the whole chain (``cat_surf.vol_segment``).
+
+``cat_surf.vol_unified_seg`` is SPM's unified segmentation -- a mixture of
+Gaussians per class, a smooth bias field and tissue priors -- whose priors, a
+series of shooting templates with six classes (GM, WM, CSF, bone, soft tissue,
+air), are deformed onto the image by geodesic shooting.  The model covers the
+whole head, so it gives
 
 - the affine registration to MNI152NLin2009cAsym;
-- the label map with partial volumes and the bias-corrected image
-  (deepmriprep's segmentation networks and T1Prep's first bias correction);
-- the brain mask, from the posteriors of GM, WM and CSF (deepbet's networks).
+- the label map with partial volumes and the bias-corrected image;
+- the brain mask, from the posteriors of GM, WM and CSF.
 
 The segmentation is computed on the 0.5 mm working grid, where deepmriprep's
 networks segment, not at the resolution of the scan.  That takes two passes:
@@ -79,13 +80,14 @@ import torch.nn.functional as F
 from scipy import ndimage
 
 from ._atlas import resolve_template_file
+from ._segmentation import TEMPLATES
 from .utils import bspline_grid_sample, reoriented_nifti
 
 #: The shooting templates the priors come from, coarse to fine: the series
-#: the default registration shoots onto (:data:`t1prep._shoot.SHOOT_TEMPLATES`,
-#: 1.5 mm, MNI152NLin2009cAsym), with six classes -- GM, WM, CSF, bone, soft
+#: the default registration shoots onto (1.5 mm, MNI152NLin2009cAsym), with six
+#: classes -- GM, WM, CSF, bone, soft
 #: tissue and air.  The registration reads only GM and WM.
-UNIFIED_TEMPLATES = tuple(f"Template_{k}_GS" for k in range(5))
+UNIFIED_TEMPLATES = TEMPLATES
 
 #: Number of classes a template of :data:`UNIFIED_TEMPLATES` must hold.
 N_CLASSES = 6
@@ -135,13 +137,13 @@ TEMPLATE_FLOOR = 1e-4
 #:   early switch the template's CSF stayed in the narrow sulci of young
 #:   brains, and 40-83 ml of their grey matter became CSF (9 of 60 adults of
 #:   ds005270).  This is the deformation of the segmentation only; the one
-#:   for VBM is :data:`t1prep._shoot.SHOOT_SETTINGS` and stays at 0.5.
+#:   for VBM stays at 0.5.
 #: - ``step_control``: a step of that shooting is kept only if it does not
 #:   lower the penalised likelihood of the scan.  Without it, at ``regstr``
 #:   1, the deformation of one NKI scan in 250 ran away (Jacobian
 #:   determinants up to 1638) and 300 ml of its brain became bone and soft
 #:   tissue; the template's soft tissue and grey matter have the same
-#:   intensity there.  :func:`shooting_qa` flags such a run.
+#:   intensity there.
 UNIFIED_SETTINGS = {"samp": 2.0, "biasfwhm": 45.0, "bias_levels": 2,
                     "sanlm": False, "ornlm": False, "est_noise": 0.0,
                     "cleanup": 3, "pve_gm_vote": True, "pve_gm_tol": 0.32,
@@ -158,11 +160,6 @@ AFFINE_PASS = {"sanlm": False, "ornlm": False, "affine_weight": True, "tpl_affin
 
 #: The first cat-surf release that knows every option above.
 MIN_CAT_SURF = "1.2.10"
-
-#: :func:`shooting_qa` flags a deformation of the priors with Jacobian
-#: determinants above this (template volume per template volume): the
-#: level at which CAT's hot-spot filter starts to correct the velocity.
-SHOOTING_DET_MAX = 20.0
 
 #: Posterior of the brain (GM + WM + CSF) at which a voxel joins the mask.
 BRAIN_THRESHOLD = 0.5
@@ -209,7 +206,7 @@ def check_available(template_dir=None) -> None:
         # checkout between releases), so the options are named as well
         lacks = f" and does not know {', '.join(unknown)}" if unknown else ""
         raise RuntimeError(
-            f"--unified-seg needs cat-surf >= {MIN_CAT_SURF}, but "
+            f"The unified segmentation needs cat-surf >= {MIN_CAT_SURF}, but "
             f"{getattr(cat_surf, '__version__', 'an older version')} is installed{lacks}: "
             "pip install --upgrade cat-surf"
         )
@@ -287,7 +284,7 @@ def grid_affine(world, image_mat, image_shape, grid_mat, grid_shape) -> np.ndarr
     Returns:
         The 4x4 matrix that maps the ``grid_sample`` coordinates of the
         working grid to those of the image (``align_corners=True``), which
-        is what ``Preprocess.run_affine_register`` returns as ``affine``.
+        is what ``torch.nn.functional.affine_grid`` takes.
     """
     return (
         np.linalg.inv(_voxels_from_grid(image_shape))
@@ -350,16 +347,33 @@ def _checked_world(world) -> np.ndarray:
     return world
 
 
-def default_working_grid() -> nib.Nifti1Image:
-    """T1Prep's 0.5 mm working grid, on which the segmentation is computed.
+def _working_grid_template(affine_template, warp_template) -> nib.Nifti1Image:
+    """deepmriprep's 0.5 mm affine template, with the geometry of its content.
 
-    The grid of :attr:`t1prep.stages.preprocess.Preprocess.affine_template`:
-    deepmriprep's affine template with the geometry of its content.  No
-    network is loaded for it.
+    ``Template_05mm_bet`` is the 1.5 mm warp template upsampled three times
+    with the corner voxel centres aligned, so its 339x411x339 voxels span the
+    warp template's 168x204x168 mm between those centres, not the 169x205x169 mm
+    its header claims: atlases placed through that header landed up to 1 mm off.
+
+    The returned image shares the file's data; only its affine and header
+    change (voxel size 168/338, 204/410, 168/338 mm).
     """
-    from .stages.preprocess import Preprocess
+    template = nib.as_closest_canonical(affine_template)
+    warp = nib.as_closest_canonical(warp_template)
+    first = warp.affine[:3, 3]
+    last = warp.affine[:3, :3] @ (np.asarray(warp.shape[:3]) - 1.0) + first
+    mat = np.eye(4)
+    mat[:3, :3] = np.diag((last - first) / (np.asarray(template.shape[:3]) - 1.0))
+    mat[:3, 3] = first
+    return nib.Nifti1Image(template.dataobj, mat, template.header)
 
-    return Preprocess(no_gpu=True).affine_template
+
+def default_working_grid() -> nib.Nifti1Image:
+    """The 0.5 mm grid in template space on which T1Prep segments."""
+    return _working_grid_template(
+        *(nib.load(resolve_template_file(name, ".nii.gz"))
+          for name in ("Template_05mm_bet", "Template_4_GS"))
+    )
 
 
 def segment(t1: nib.Nifti1Image, t1_raw: nib.Nifti1Image,
@@ -375,8 +389,7 @@ def segment(t1: nib.Nifti1Image, t1_raw: nib.Nifti1Image,
         t1: The input denoised by T1Prep's SANLM filter: what is segmented.
         t1_raw: The input as it came, on the grid of *t1*: what the affine
             is estimated from.
-        working_grid: The 0.5 mm working grid; default: :func:`default_working_grid`
-            (``Preprocess.affine_template``).
+        working_grid: The 0.5 mm working grid; default: :func:`default_working_grid`.
         verbose: Print the stages and parameters of the fit.
         on_step: Called with ``"segmentation"`` between the two passes
             (progress reporting).
@@ -535,25 +548,6 @@ def to_working_grid(mask: np.ndarray, seg: dict) -> np.ndarray:
     )[0, 0].numpy() >= 0.5
 
 
-def native_brain(t1: nib.Nifti1Image, mask: np.ndarray):
-    """The skull-stripped image and its mask, as the skull-stripping stage returns them.
-
-    Args:
-        t1: The denoised input.
-        mask: Its brain mask in RAS order.
-
-    Returns:
-        ``(brain, mask)`` in the storage order, affine and header of *t1*;
-        the mask as uint8.
-    """
-    data = nib.as_closest_canonical(t1).get_fdata(dtype=np.float32)
-    data[~mask] = 0.0
-    brain = reoriented_nifti(data, t1.affine, t1.header)
-    mask_img = reoriented_nifti(mask.astype(np.uint8), t1.affine, t1.header)
-    mask_img.header.set_data_dtype(np.uint8)
-    return brain, mask_img
-
-
 def working_grid_maps(seg: dict, mask_large: np.ndarray):
     """Hand the segmentation on in the form of deepmriprep's stages.
 
@@ -576,93 +570,3 @@ def working_grid_maps(seg: dict, mask_large: np.ndarray):
         reoriented_nifti(brain, grid_img.affine, header_fp32),
         reoriented_nifti(label, grid_img.affine, grid_img.header),
     )
-
-
-def shooting_qa(params: dict) -> list:
-    """Why the deformation of the priors is not to be trusted, if it is not.
-
-    The segmentation deforms its priors by geodesic shooting, and where the
-    intensities of the scan do not tell two classes of the templates apart
-    the deformation can run away: the brain of the templates then expands
-    over the head, and what it leaves behind becomes bone or soft tissue.
-    cat-surf's step control (``step_control``) prevents that; before it the
-    only guard was CAT's hot-spot filter, which does not stop it.  Signs of
-    a run away, from cat-surf's summary of the shooting:
-
-    - Jacobian determinants above :data:`SHOOTING_DET_MAX`,
-    - folded voxels (a determinant of 0 or below),
-    - corrections by the hot-spot filter, which steps in above the same
-      level.
-
-    Args:
-        params: cat-surf's summary of the segmentation (second pass).
-
-    Returns:
-        The reasons, empty if there is none (also when cat-surf reports no
-        shooting).
-    """
-    shooting = params.get("shooting") or {}
-    det_max = shooting.get("det_max")
-    det_min = shooting.get("det_min")
-    hotspot = shooting.get("hotspot_corrections")
-    reasons = []
-    if det_max is not None and det_max > SHOOTING_DET_MAX:
-        reasons.append(f"Jacobian determinants up to {det_max:.3g}")
-    if det_min is not None and det_min <= 0:
-        reasons.append(f"folded voxels (smallest Jacobian determinant {det_min:.3g})")
-    if hotspot:
-        reasons.append(f"{hotspot} corrections by the hot-spot filter")
-    return reasons
-
-
-def report_entry(params: dict, affine_params: dict = None, world=None) -> dict:
-    """What the run report records of the unified segmentation.
-
-    Args:
-        params: cat-surf's summary of the segmentation (second pass).
-        affine_params: Its summary of the affine registration (first pass).
-        world: The affine from scan to template millimetres.  The volumes of
-            the classes are cat-surf's, measured on the working grid in
-            template space; they are scaled to the scan with it.  Bone, soft
-            tissue and air are counted inside the box of the working grid
-            only.
-
-    Returns:
-        The entry: method, templates, resolution, denoising, ``settings``
-        (:data:`UNIFIED_SETTINGS`), ``skullstripped`` (whether the scan was
-        segmented as a brain alone) with ``head_coverage`` (the share of the
-        templates' bone and soft tissue in which the scan holds data, from
-        the first pass), the mutual information of the affine registration,
-        the log-likelihood, the estimated noise, the volumes of the classes
-        in the scan, the shooting iterations, cat-surf's summary of the
-        shooting (``shooting``: iterations, Jacobian determinants, hot-spot
-        corrections and the steps the step control halved and undid; keys an
-        older cat-surf does not report are None), the reasons of
-        :func:`shooting_qa` (``shooting_qa``) and the run time.
-    """
-    shooting = params.get("shooting", {})
-    affine_params = affine_params or {}
-    scale = 1.0
-    if world is not None:
-        scale = 1.0 / abs(float(np.linalg.det(np.asarray(world, dtype=np.float64)[:3, :3])))
-    volumes = [round(v * scale, 2) for v in params.get("volume_ml", [])]
-    return {
-        "method": "unified",
-        "templates": UNIFIED_TEMPLATES[0].replace("_0_", "_<k>_"),
-        "resolution_mm": 0.5,
-        "denoising": "SANLM at the resolution of the scan, before resampling",
-        "settings": dict(UNIFIED_SETTINGS),
-        "skullstripped": params.get("skullstripped"),
-        "head_coverage": affine_params.get("head_coverage"),
-        "affine_mutual_information": affine_params.get("affine_mutual_information"),
-        "log_likelihood": params.get("ll"),
-        "noise_estimated": affine_params.get("noise_estimated"),
-        "volume_native_ml": dict(zip(params.get("classes", []), volumes)),
-        "shooting_iterations": shooting.get("iterations"),
-        "shooting": {key: shooting.get(key) for key in (
-            "iterations", "det_min", "det_max", "hotspot_corrections",
-            "step_halvings", "steps_reverted")},
-        "shooting_qa": shooting_qa(params),
-        "time_s": (params.get("time_s", {}).get("total") or 0.0)
-        + (affine_params.get("time_s", {}).get("total") or 0.0),
-    }

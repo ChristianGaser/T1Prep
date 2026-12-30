@@ -245,44 +245,18 @@ def report():
 # ---------------------------------------------------------------------------
 # T1Prep's own pipeline on a real T1
 # ---------------------------------------------------------------------------
-#: Stages of ``t1prep.segment.run_segment`` to time, by owner.  Module-level
-#: functions are looked up as globals when they are called, so patching the
-#: module is enough; the model methods are patched on the classes because the
-#: instances are only built inside the run.
+#: Functions of ``t1prep.segment`` to time.  They are looked up as globals when
+#: they are called, so patching the module is enough.  libCAT's steps within
+#: ``cat_surf.vol_segment`` are timed by itself (``--verbose --debug``).
 T1PREP_STAGES = (
-    (
-        "segment",
-        (
-            "preprocess_input",
-            "skull_strip",
-            "affine_register",
-            "unified_segmentation",
-            "remove_dura",
-            "apply_LAS",
-            "vessel_atlas",
-            "remove_vessels",
-            "run_amap_segmentation",
-            "tissue_maps",
-            "handle_lesions",
-            "save_results",
-            "_save_native_outputs",
-            "_to_template_space",
-            "_save_deformations",
-            "_save_warped_maps",
-            "_save_atlas_rois",
-            "_save_hemispheres",
-            "_save_fmriprep_extras",
-            "_write_volume_report",
-        ),
-    ),
-    (
-        "Preprocess",
-        (
-            "run_segment_brain",
-            "run_warp_register",
-            "run_atlas_register",
-        ),
-    ),
+    "load_scan",
+    "save_results",
+    "_save_native_outputs",
+    "_measures",
+    "_save_template_maps",
+    "_save_atlas_rois",
+    "_save_deformations",
+    "_save_fmriprep_extras",
 )
 
 
@@ -300,10 +274,9 @@ def run_t1prep(args, extra):
         global MPS_READER
         MPS_READER = torch.mps.driver_allocated_memory
 
-    for owner_name, names in T1PREP_STAGES:
-        owner = segment if owner_name == "segment" else getattr(segment, owner_name)
-        for name in names:
-            wrap(owner, name, name)
+    wrap(segment.cat_surf, "vol_segment", "vol_segment")
+    for name in T1PREP_STAGES:
+        wrap(segment, name, name)
     wrap(segment, "run_segment", "run_segment")
 
     out_dir = args.out_dir or tempfile.mkdtemp(prefix="mem_probe_")

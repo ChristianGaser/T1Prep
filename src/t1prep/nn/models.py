@@ -48,8 +48,8 @@ __all__ = [
 #: The networks T1Prep runs and the shape ``(N, C, D, H, W)`` of their input:
 #: deepbet's two skull-stripping models and deepmriprep's coarse and 18 patch
 #: segmentation models.  deepmriprep's nogm and warp networks are not among
-#: them: T1Prep removes non-cortical GM by rule (``t1prep.nogm``) and registers
-#: by geodesic shooting (``t1prep._shoot``).
+#: them: libCAT removes non-cortical GM by rule and registers by geodesic
+#: shooting.
 INPUT_SHAPES: dict = {
     "brain_extraction_bbox_model": (1, 1, 128, 128, 128),
     "brain_extraction_model": (1, 1, 256, 256, 256),

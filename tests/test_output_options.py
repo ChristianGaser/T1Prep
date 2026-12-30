@@ -58,21 +58,21 @@ def test_extension_follows_gz():
 @pytest.mark.parametrize(
     "atlas, expected",
     [
-        ("", None),
-        ("Neuromorphometrics", ("Neuromorphometrics_volumes",)),
+        ("", ()),
+        ("Neuromorphometrics", ("Neuromorphometrics",)),
         (
             "Neuromorphometrics,LPBA40",
-            ("Neuromorphometrics_volumes", "LPBA40_volumes"),
+            ("Neuromorphometrics", "LPBA40"),
         ),
         # The quoted list form T1Prep_defaults.txt uses.
         (
             "'neuromorphometrics', 'cobra'",
-            ("neuromorphometrics_volumes", "cobra_volumes"),
+            ("neuromorphometrics", "cobra"),
         ),
     ],
 )
 def test_atlas_list(atlas, expected):
-    assert OutputOptions.from_args(_args(atlas=atlas)).atlas_list == expected
+    assert OutputOptions.from_args(_args(atlas=atlas)).atlases == expected
 
 
 @pytest.mark.parametrize(
@@ -82,11 +82,12 @@ def test_atlas_list(atlas, expected):
         {"mwp": True},
         {"wp": True},
         {"save_fmriprep": True},
+        {"save_h5": True},
         {"atlas": "Neuromorphometrics"},
     ],
 )
-def test_outputs_that_need_the_warp(overrides):
-    assert OutputOptions.from_args(_args(**overrides)).needs_warp
+def test_outputs_that_come_with_the_deformation(overrides):
+    assert OutputOptions.from_args(_args(**overrides)).save_deformation
 
 
 @pytest.mark.parametrize(
@@ -94,18 +95,4 @@ def test_outputs_that_need_the_warp(overrides):
     [{}, {"p": True}, {"rp": True}, {"csf": True}, {"lesions": True}, {"bids": True}],
 )
 def test_outputs_that_do_not(overrides):
-    assert not OutputOptions.from_args(_args(**overrides)).needs_warp
-
-
-def test_amap_and_debug_default_to_off_when_absent():
-    # ``_args`` mirrors older callers whose namespace has neither flag.
-    opts = OutputOptions.from_args(_args())
-    assert not opts.use_amap and not opts.debug
-
-
-@pytest.mark.parametrize("flag", ["amap", "debug"])
-def test_amap_and_debug_are_taken_from_the_arguments(flag):
-    # The report volume follows --amap, and the discrepancy map (pd) is
-    # written only under --debug.
-    opts = OutputOptions.from_args(_args(**{flag: True}))
-    assert getattr(opts, {"amap": "use_amap", "debug": "debug"}[flag])
+    assert not OutputOptions.from_args(_args(**overrides)).save_deformation

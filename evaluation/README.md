@@ -231,7 +231,7 @@ normalisation can be dropped into the same comparison.
 |---|---|
 | `eval_mindboggle.py` | the protocol: project labels, score LOO and pairwise Dice |
 | `eval_phantom.py` | T1Prep against the simulated phantom: run, score, pin, check; `wmh` over a set of simulations |
-| `fit_wmh_calibration.py` | refits the WMH probability of `t1prep._lesions` on simulations (`dump`, `fit`) |
+| `fit_wmh_calibration.py` | refits the WMH probability of CAT-Surface's `CAT_Lesions()` on simulations (`dump`, `fit`) |
 | `make_affine_baseline.py` | Mindboggle's affine labels on the evaluation grid |
 | `run_ants_batch.sh` + `ants_fmriprep.sh` | `antsRegistration` with fMRIPrep's exact JSON; work folder, Mindboggle folder and ANTs are given as `SP`, `MB` and `ANTSPATH` in the environment |
 | `run_ants_antspy.py` | ANTsPy arms: `--work DIR --mindboggle DIR <config>` (note: ANTsPy's default `SyN` uses `reg_iterations=(40,20,0)` — no iterations at the finest level) |

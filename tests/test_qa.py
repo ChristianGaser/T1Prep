@@ -221,11 +221,9 @@ class TestRatingScale(unittest.TestCase):
         self.assertGreater(qa._iqr([1.0, 6.0], power=8), 5.0)
         self.assertAlmostEqual(qa._iqr([2.0, 2.0], power=8), 2.0)
 
-    def test_grades_and_scores(self):
+    def test_grades(self):
         self.assertEqual(qa.mark_to_grade(1.0), "A+")
         self.assertEqual(qa.mark_to_grade(5.9), "D")
-        self.assertEqual(qa.mark_to_rps(1.0), 95.0)
-        self.assertEqual(qa.mark_to_rps(10.5), 0.0)
 
 
 if __name__ == "__main__":

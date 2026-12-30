@@ -1,12 +1,14 @@
-"""The unified segmentation (``--unified-seg``) and how it is handed on.
+"""The unified segmentation: the module for other tools, and ``--unified-seg``.
 
-``t1prep.unified_seg`` replaces deepbet, the affine registration and
-deepmriprep's networks by ``cat_surf.vol_unified_seg``.  The fit itself is
-CAT-Surface's and tested there; these tests hold what T1Prep adds: the
-affine in deepmriprep's convention, the brain mask, the storage order, and
-how the option travels from the command lines to ``segment.py``.
+``t1prep.unified_seg`` runs ``cat_surf.vol_unified_seg`` on T1Prep's working
+grid.  The fit itself is CAT-Surface's and tested there; these tests hold what
+the module adds: the affine in the convention of ``grid_sample``, the brain
+mask, the storage order.  And how the option travels from the command lines to
+``segment.py`` and into the report.
 """
 
+import contextlib
+import io
 import json
 import re
 import sys
@@ -31,7 +33,7 @@ from t1prep import report  # noqa: E402
 from t1prep import t1prep as orchestrator  # noqa: E402
 from t1prep.launch import options as opt  # noqa: E402
 from t1prep.templates import MNI_FOLDER, folder  # noqa: E402
-from t1prep.utils import centre_extent_volume, get_filenames  # noqa: E402
+from t1prep.utils import get_filenames  # noqa: E402
 
 
 def _oblique_case():
@@ -76,16 +78,6 @@ class TestGridAffine(unittest.TestCase):
         mat = np.diag([0.5, 0.5, 0.5, 1.0])
         affine = useg.grid_affine(np.eye(4), mat, (20, 30, 40), mat, (20, 30, 40))
         np.testing.assert_allclose(affine, np.eye(4), atol=1e-12)
-
-    def test_its_volume_factor_is_that_of_the_world_mapping(self):
-        # segment.py's wj_affine: det(affine) times the ratio of the boxes
-        # between the corner voxel centres -- native volume per template volume
-        image, image_mat, grid_shape, grid_mat, world = _oblique_case()
-        affine = useg.grid_affine(world, image_mat, image.shape, grid_mat, grid_shape)
-        wj = (np.linalg.det(affine)
-              * centre_extent_volume(nib.Nifti1Image(image, image_mat))
-              / centre_extent_volume(nib.Nifti1Image(np.zeros(grid_shape), grid_mat)))
-        self.assertAlmostEqual(wj, 1.0 / np.linalg.det(world), places=10)
 
 
 class TestBrainMask(unittest.TestCase):
@@ -252,19 +244,6 @@ class TestTwoPasses(unittest.TestCase):
             with self.assertRaises(ValueError):
                 useg.segment(_las_image(np.ones((4, 5, 7), np.float32)), _las_image(data),
                              nib.Nifti1Image(np.zeros((3, 3, 3), np.float32), np.eye(4)))
-
-    def test_the_mask_lands_on_the_input_s_voxels(self):
-        data = np.random.default_rng(1).random((6, 7, 8)).astype(np.float32) + 1
-        mask = np.zeros(data.shape, bool)
-        mask[0:2, 3:5, 4:6] = True                       # RAS order
-        t1 = _las_image(data)
-        brain, mask_img = useg.native_brain(t1, mask)
-        self.assertEqual(mask_img.get_data_dtype(), np.uint8)
-        np.testing.assert_array_equal(mask_img.affine, t1.affine)
-        stored = np.asanyarray(mask_img.dataobj).astype(bool)
-        np.testing.assert_array_equal(stored, mask[::-1])
-        np.testing.assert_array_equal(
-            np.asanyarray(brain.dataobj), np.where(mask, data, 0)[::-1])
 
 
 class TestMasksBetweenTheGrids(unittest.TestCase):
@@ -537,82 +516,47 @@ class TestCommandLines(unittest.TestCase):
         self.assertTrue(args.unified_seg and args.amap)
 
 
-class TestShootingQA(unittest.TestCase):
-    # cat-surf's summaries of two runs of T1Prep's setting on NKI scans
+class TestReport(unittest.TestCase):
+    # libCAT's summaries of two runs of T1Prep's setting on NKI scans
     HEALTHY = {"iterations": 62, "det_min": 0.111, "det_max": 3.76,
                "hotspot_corrections": 0, "step_halvings": 11, "steps_reverted": 2}
     RUNAWAY = {"iterations": 54, "det_min": -148.7, "det_max": 1637.8,
-               "hotspot_corrections": 7}
+               "hotspot_corrections": 7, "step_halvings": 0, "steps_reverted": 0}
 
-    def test_a_healthy_deformation_is_not_flagged(self):
-        self.assertEqual(useg.shooting_qa({"shooting": self.HEALTHY}), [])
+    def _report(self, segmentation):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as text:
+            path = Path(tmp, get_filenames(False, "sub01", "", "", "", "")["Report_file"])
+            report.write_t1prep_report(tmp, "sub01", False, str(Path(tmp, "sub01.nii")), {}, {},
+                                       segmentation=segmentation)
+            return json.loads(path.read_text()), text.getvalue()
 
     def test_a_deformation_that_ran_away_is_flagged(self):
-        reasons = useg.shooting_qa({"shooting": self.RUNAWAY})
-        self.assertEqual(len(reasons), 3)
-        self.assertIn("1.64e+03", reasons[0])
-        self.assertIn("folded", reasons[1])
-        self.assertIn("7 corrections", reasons[2])
-
-    def test_each_sign_alone_flags(self):
-        for key, value in (("det_max", useg.SHOOTING_DET_MAX + 1), ("det_min", 0.0),
+        self.assertEqual(report.shooting_signs(self.HEALTHY), [])
+        signs = report.shooting_signs(self.RUNAWAY)
+        self.assertEqual(len(signs), 3)
+        self.assertIn("1.64e+03", signs[0])
+        for key, value in (("det_max", report.SHOOTING_DET_MAX + 1), ("det_min", 0.0),
                            ("hotspot_corrections", 1)):
-            self.assertEqual(len(useg.shooting_qa({"shooting": {**self.HEALTHY, key: value}})),
-                             1, key)
+            self.assertEqual(len(report.shooting_signs({**self.HEALTHY, key: value})), 1, key)
 
-    def test_no_summary_no_flag(self):
-        self.assertEqual(useg.shooting_qa({}), [])
-        self.assertEqual(useg.shooting_qa({"shooting": {"iterations": 22}}), [])
-
-    def test_the_report_carries_the_flag(self):
-        import tempfile
-
+    def test_the_report_says_so_and_names_the_segmentation(self):
         for shooting, flag in ((self.HEALTHY, 0), (self.RUNAWAY, 1)):
-            entry = useg.report_entry({"shooting": shooting})
-            self.assertEqual(entry["shooting"]["det_max"], shooting["det_max"])
-            self.assertEqual(entry["shooting"].get("steps_reverted"), shooting.get("steps_reverted"))
-            with tempfile.TemporaryDirectory() as tmp:
-                names = get_filenames(False, "sub01", "", "", "", "")
-                Path(tmp, names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
-                report.write_t1prep_report(tmp, "sub01", False, str(Path(tmp, "sub01.nii")),
-                                           segmentation=entry)
-                qa = json.loads(Path(tmp, names["Report_file"]).read_text())["qualitymeasures"]
-            self.assertEqual(qa["unified_shooting"]["value"], flag)
-            if flag:
-                self.assertIn("folded", qa["unified_shooting"]["desc"])
+            written, printed = self._report({"networks": {"done": 0}, "image": "x",
+                                             "unified_seg": {"shooting": shooting}})
+            quality = written["qualitymeasures"]["unified_shooting"]
+            self.assertEqual(quality["value"], flag)
+            self.assertEqual("folded" in quality["desc"], bool(flag))
+            self.assertEqual("may have run away" in printed, bool(flag))
+            software = written["software"]
+            self.assertEqual(software["segmentation"]["method"], "unified")
+            self.assertEqual(software["segmentation"]["unified_seg"]["shooting"], shooting)
+            self.assertIsNone(software["models"])        # no network ran
 
     def test_networks_leave_no_flag(self):
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            names = get_filenames(False, "sub01", "", "", "", "")
-            Path(tmp, names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
-            report.write_t1prep_report(tmp, "sub01", False, str(Path(tmp, "sub01.nii")))
-            qa = json.loads(Path(tmp, names["Report_file"]).read_text()).get("qualitymeasures", {})
-        self.assertNotIn("unified_shooting", qa)
-
-
-class TestReport(unittest.TestCase):
-    def test_the_report_names_the_segmentation(self):
-        import tempfile
-
-        params = {"classes": ["GM", "WM", "CSF", "bone", "soft tissue", "air"],
-                  "volume_ml": [600, 500, 300, 800, 2500, 5000],
-                  "affine_mutual_information": 1.4, "ll": -4.7,
-                  "noise_estimated": 0.02, "shooting": {"iterations": 22},
-                  "time_s": {"total": 38.0}}
-        world = np.diag([1.25, 1.0, 1.0, 1.0])        # template = 1.25 x native
-        entry = useg.report_entry(params, world=world)
-        with tempfile.TemporaryDirectory() as tmp:
-            names = get_filenames(False, "sub01", "", "", "", "")
-            Path(tmp, names["Report_file"]).write_text(json.dumps({"vol_tiv": {"value": 1500}}))
-            report.write_t1prep_report(tmp, "sub01", False, str(Path(tmp, "sub01.nii")),
-                                       segmentation=entry)
-            software = json.loads(Path(tmp, names["Report_file"]).read_text())["software"]
-        self.assertEqual(software["segmentation"]["method"], "unified")
-        self.assertEqual(software["segmentation"]["settings"], useg.UNIFIED_SETTINGS)
-        self.assertAlmostEqual(software["segmentation"]["volume_native_ml"]["GM"], 480.0)
-        self.assertIsNone(software["models"])        # no network ran
+        for segmentation in (None, {"networks": {"done": 1}, "unified_seg": {}}):
+            written, _ = self._report(segmentation)
+            self.assertNotIn("unified_shooting", written["qualitymeasures"])
+            self.assertEqual(written["software"]["segmentation"]["method"], "deepmriprep")
 
 
 class TestLauncher(unittest.TestCase):
