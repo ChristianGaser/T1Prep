@@ -45,7 +45,7 @@ such as `t1prep.segment`, are run with `python -m` instead):
 ```bash
 # Run a script with automatic environment activation
 ./scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py --help
-./scripts/run_with_env.sh scripts/qa_calibrate.py /path/to/BWP/report
+./scripts/run_with_env.sh scripts/qa_calibrate.py --label p0.nii.gz /path/to/BWP/*.nii.gz
 ```
 
 ### 3. **Manual Environment Activation**
@@ -138,7 +138,7 @@ none).
 
 ```bash
 # Using generic runner for a script file
-./scripts/run_with_env.sh scripts/qa_calibrate.py /path/to/BWP/report
+./scripts/run_with_env.sh scripts/qa_calibrate.py --label p0.nii.gz /path/to/BWP/*.nii.gz
 ```
 
 ## 🛠️ Troubleshooting

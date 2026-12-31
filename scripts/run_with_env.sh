@@ -13,7 +13,7 @@ ENV_DIR="$PROJECT_DIR/env"
 if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
     echo "Usage: $0 <script_path> [arguments...]"
     echo "Example: $0 src/t1prep/gui/cat_surf_view.py --help"
-    echo "         $0 scripts/qa_calibrate.py /path/to/BWP/report"
+    echo "         $0 scripts/qa_calibrate.py --label p0.nii.gz /path/to/BWP/*.nii.gz"
     exit 0
 fi
 

@@ -490,16 +490,8 @@ def score_volumes(work: Path, t1_path: Path, gt_path: Path) -> tuple[dict, dict]
     # QA measures noise after block-averaging to ~2.3 mm, as CAT12 does, so
     # its NCR is only comparable with the noise at that resolution (white
     # noise falls with the square root of the block size).
-    try:
-        sys.path.insert(0, str(REPO / "src"))
-        from t1prep.qa import _reduce_factor
-
-        step = _reduce_factor(np.array(zooms), 2.3, shape=raw.shape)
-        det["true_ncr_qa_res"] = round(
-            sigma / float(np.sqrt(np.prod(step))) / (wm_med - gm_med), 4
-        )
-    except ImportError:
-        pass
+    step = np.maximum(np.floor(2.3 / np.array(zooms)), 1)
+    det["true_ncr_qa_res"] = round(sigma / float(np.sqrt(np.prod(step))) / (wm_med - gm_med), 4)
     det["raw_wm_cv"] = round(float(raw[wm].std() / raw[wm].mean()), 4)
     det["raw_wm_lowfreq_cv"] = round(lowfreq_cv(raw, wm, zooms), 4)
     m_path = _one(f"{mri}/m[A-Z]*.nii*") or _one(f"{mri}/*desc-corr*.nii*")

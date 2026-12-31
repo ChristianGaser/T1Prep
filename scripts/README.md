@@ -168,7 +168,7 @@ Runs a Python script file with the project virtual environment (`env/`) activate
 
 ```bash
 # Run a script of the checkout
-./scripts/run_with_env.sh scripts/qa_calibrate.py /path/to/BWP/report
+./scripts/run_with_env.sh scripts/qa_calibrate.py --label p0.nii.gz /path/to/BWP/*.nii.gz
 
 # Run the viewers from a source checkout
 ./scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py --help
@@ -359,20 +359,17 @@ compared against (ANTs, CAT12, the affine baseline) and the results. See
 
 ### `qa_calibrate.py`
 
-Derives the rating bounds of the image quality measures (`_RATING_BOUNDS` in `src/t1prep/qa.py`) from a processed BrainWeb Phantom (BWP) set. This is the Python counterpart of CAT12's `calc_limits_QA.m`: a robust line is fitted through each measure as a function of the simulated degradation level and evaluated at level 1 (mark 1, "best") and level 6 (mark 6, "worst").
+Checks the marks of the image quality measures on the BrainWeb Phantom (BWP): the same brain with simulated noise (`pn`) and intensity inhomogeneity (`rf`). The measures and the limits of their marks are CAT-Surface's (`Lib/CAT_ImageQA.c`), which has them from CAT26. As CAT12's `calc_limits_QA.m` does, a robust line is fitted through each measure over the simulated level; at level 1 the mark should be 1, at level 6 it should be 6.
 
 ```bash
-# Process the BWP volumes first, then calibrate from their report JSONs
-T1Prep --out-dir /data/BWP /data/BWP/BWPC_HC_T1_pn*_rf*.nii.gz
-python scripts/qa_calibrate.py /data/BWP/report
+# the images themselves, some seconds each: one label map does for all of them
+python scripts/qa_calibrate.py --label /data/BWP/p0.nii.gz /data/BWP/BWPC_HC_T1_pn*_rf*.nii.gz
 
-# Only a single measure
-python scripts/qa_calibrate.py /data/BWP/report --measure NCR
+# or the reports of a processed set
+python scripts/qa_calibrate.py /data/BWP/report/*.json
 ```
 
-**Input:** report JSON files whose names contain the BWP noise and inhomogeneity levels (e.g. `log_BWPC_HC_T1_pn3_rf040pA_vx100x100x100.json`). `pn1..pn9` and `rf020..rf100` are mapped linearly onto a 1–5 degradation scale.
-
-**Output:** per measure the fitted line, its `R²`, the leakage of the *other* degradation factor (how much inhomogeneity contaminates the noise measure and vice versa), and a ready-to-paste `_RATING_BOUNDS` entry.
+The levels come from the file names (e.g. `BWPC_HC_T1_pn3_rf040pA_vx100x100x100`): `pn1..pn9` and `rf020..rf100` are levels 1 to 5.
 
 ### `mem_probe.py`
 

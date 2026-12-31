@@ -25,10 +25,9 @@ T1Prep/
 │       │                           # download into the user cache at first use
 │       ├── _download.py            # Cache folder, lock, download with progress (shared
 │       │                           # with nn/models.py)
-│       ├── _atlas.py               # Template lookup, region tables of the atlases
+│       ├── _atlas.py               # Lookup of templates and atlases
 │       ├── _device.py              # Device selection, interpolate()
 │       ├── _conv_chunk.py          # Memory-bounded 3-D convolution (CPU inference)
-│       ├── qa.py                   # Image quality measures and ratings
 │       ├── report.py               # JSON report writer
 │       ├── bids_derivatives.py     # Sidecars and dataset description for --fmriprep
 │       ├── fslr.py                 # Registration of the surfaces to fsLR (--fmriprep)
@@ -88,7 +87,7 @@ T1Prep/
 │   ├── install.sh                  # Bash bootstrapper: download release + set up venv
 │   #                                 (alternative to `pip install T1Prep` from PyPI)
 │   ├── dice.sh                     # Dice similarity metric wrapper
-│   ├── qa_calibrate.py             # Derive QA rating bounds from BrainWeb Phantom runs
+│   ├── qa_calibrate.py             # Check the QA marks on the BrainWeb Phantom
 │   ├── mem_probe.py                # Per-stage time and memory probe of the volume pipeline (dev)
 │   ├── check_release_assets.py     # Release preflight: the downloads of an install are on GitHub (make release)
 │   ├── make_onnx_release.py        # Release files with the networks as ONNX files, for CAT-Surface and CAT
@@ -346,8 +345,9 @@ skull-strip, segmentation, bias correction, dura, blood vessels, LAS, AMAP,
 lesions, geodesic shooting and the hemispheres. **A stage is changed in
 CAT-Surface, not here.** What T1Prep adds is in `_segmentation.py` (templates,
 settings of `--fmriprep`, the forms of the result) and `segment.py` (outputs,
-region volumes, quality measures, report). Neither imports deepmriprep nor
-deepbet. Keep the framework (`nn/`) free of pipeline knowledge.
+report). The quality of the image and the volumes of atlas regions are libCAT's,
+too. Neither imports deepmriprep nor deepbet. Keep the framework (`nn/`) free of
+pipeline knowledge.
 
 - **New backend**: subclass `nn.backends.Backend` in a new module of
   `nn/backends/` (implement `load` and `run`, and the operations of `Operations`) and add
@@ -382,8 +382,7 @@ deepbet. Keep the framework (`nn/`) free of pipeline knowledge.
 - **What libCAT has, T1Prep calls**: before writing a volume operation in Python,
   look for it in `cat_surf` (`vol_*`). Python keeps what libCAT does not do:
   longitudinal realignment (`realign_longitudinal.py`, a joint model of all time
-  points; `CAT_VolRealign` is for head motion in fMRI series) and the quality
-  measures.
+  points; `CAT_VolRealign` is for head motion in fMRI series).
 
 ## Ignore Rules
 - Coding agents should treat any files or folders matched by `.gitignore` as out of scope (do not search, edit, or base decisions on them) unless the user explicitly asks to work with those ignored paths.

@@ -123,11 +123,15 @@ class TestForms(unittest.TestCase):
         """Half of the ball, on an atlas with other voxels than the templates."""
         affine = np.array([[2.0, 0, 0, -31], [0, 2.0, 0, -31], [0, 0, 2.0, -31], [0, 0, 0, 1]])
         labels = np.where(_positions(affine, (32, 32, 32))[..., 0] < 4.0, 7, 2).astype(np.uint8)
-        table = self.seg.region_volumes(nib.Nifti1Image(labels, affine), [2, 5, 7])
-        self.assertAlmostEqual(table[:, 0].sum(), self.ml, delta=0.01 * self.ml)
-        self.assertAlmostEqual(table[0, 0], table[2, 0], delta=0.15 * self.ml)
-        self.assertEqual(table[1].tolist(), [0, 0, 0, 0])
-        self.assertGreater(table[0, 3], table[0, 0])
+        with tempfile.TemporaryDirectory() as folder:
+            nib.save(nib.Nifti1Image(labels, affine), f"{folder}/halves.nii.gz")
+            Path(folder, "halves.csv").write_text("ROIid;ROIname\n7;left\n2;right\n5;nowhere\n")
+            regions = self.seg.region_volumes(f"{folder}/halves.nii.gz")
+        self.assertEqual([region["ROIname"] for region in regions], ["left", "right"])
+        grey = [region["gmv_cm3"] for region in regions]
+        self.assertAlmostEqual(sum(grey), self.ml, delta=0.01 * self.ml)
+        self.assertAlmostEqual(grey[0], grey[1], delta=0.15 * self.ml)
+        self.assertGreater(regions[0]["region_cm3"], grey[0])
 
     def test_the_nearest_label_is_not_interpolated(self):
         labels = self.seg.nearest_label()
@@ -260,6 +264,9 @@ class TestPipeline(unittest.TestCase):
         "networks": {"done": 0},
         "lesions": {"ml": 5.0},
         "partition": {"euler": [2, -6]},
+        "quality": {**{name: {"value": 0.0412, "mark": 2.67} for name in
+                       ("NCR", "ICR", "contrastr", "res_RMS", "res_ECR", "FEC")},
+                    **{name: {"value": 2.41, "grade": "B-"} for name in ("IQR", "SIQR")}},
         "unified_seg": {"shooting": {"det_min": 0.1, "det_max": 3.0, "hotspot_corrections": 0}},
     }
 
@@ -313,6 +320,10 @@ class TestPipeline(unittest.TestCase):
             "vol_TIV": 1400.0, "vol_abs_CGW": [300.0, 600.0, 500.0],
             "vol_rel_CGW": [0.21429, 0.42857, 0.35714], "vol_WMH": 5.0, "vol_rel_WMH": 0.01})
         self.assertEqual(report["qualitymeasures"]["EC_abs"]["value"], 8)
+        self.assertEqual(report["qualitymeasures"]["IQR"]["grade"], "B-")
+        self.assertEqual({name for name, entry in report["qualitymeasures"].items()
+                          if entry.get("mark") == 2.67 and entry["desc"]},
+                         {"NCR", "ICR", "contrastr", "res_RMS", "res_ECR", "FEC"})
         self.assertEqual(report["qualitymeasures"]["unified_shooting"]["value"], 0)
         self.assertTrue(np.isfinite(self.libcat.call_args.args[0]).all())
 

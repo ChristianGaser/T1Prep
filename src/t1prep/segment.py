@@ -43,13 +43,12 @@ import numpy as np
 import torch
 
 from . import _segmentation as segmentation
-from ._atlas import resolve_atlas, roi_table
+from ._atlas import resolve_atlas
 from ._telemetry import init_crash_reporting
 from .bids_derivatives import write_dataset_description, write_sidecar
 from .nn.backends import get_backend
 from .nn.models import prepare_model_files
 from .nn.networks import Networks
-from .qa import estimate_qa
 from .report import write_t1prep_report
 from .templates import MNI_FOLDER, prepare_template_files
 from .transforms import save_affine_itk_txt, save_deformation_h5, save_deformation_spm
@@ -394,6 +393,19 @@ def _save_native_outputs(opts: OutputOptions, names: _OutputNames, seg) -> None:
         save(seg.image(seg.wmh), "WMH_volume")
 
 
+#: What the report says about the measures of libCAT's ``CAT_ImageQA()``.
+QUALITY = {
+    "NCR": "Noise-to-Contrast Ratio (lower is better)",
+    "ICR": "Inhomogeneity-to-Contrast Ratio (lower is better)",
+    "contrastr": "Tissue contrast ratio (closer to 0.33 is better)",
+    "res_RMS": "RMS voxel dimension in mm (lower is better)",
+    "res_ECR": "Effective Contrast Resolution (lower is better)",
+    "FEC": "Fast Euler Characteristic of the white matter (lower is better)",
+    "IQR": "Image Quality Rating: NCR+res_RMS (1=excellent, 6=poor)",
+    "SIQR": "Structural Image Quality Rating: NCR+res_RMS+res_ECR+FEC (1=excellent, 6=poor)",
+}
+
+
 def _measures(opts: OutputOptions, seg) -> tuple:
     """Tissue volumes and image quality, as the report has them.
 
@@ -418,14 +430,7 @@ def _measures(opts: OutputOptions, seg) -> tuple:
                         "WMH volume relative to WM (incl. WMH)"),
     }
 
-    # The quality measures describe the acquisition, so they read the scan as
-    # it came, not denoised or bias-corrected: as CAT12 does
-    zooms = np.array(seg.t1.header.get_zooms()[:3], dtype=np.float64)
-    label, scan = (
-        nib.as_closest_canonical(image).get_fdata(dtype=np.float32)
-        for image in (seg.image(seg.label), seg.t1)
-    )
-    quality = estimate_qa(label, scan, zooms, zooms)["qualitymeasures"]
+    quality = {name: {**seg.info["quality"][name], "desc": QUALITY[name]} for name in QUALITY}
     if seg.lh is not None:
         # At the GM/WM boundary, before the correction of the topology
         euler = seg.info["partition"]["euler"]
@@ -450,15 +455,13 @@ def _measures(opts: OutputOptions, seg) -> tuple:
 
 def _save_atlas_rois(opts: OutputOptions, names: _OutputNames, seg) -> None:
     """Write the regional tissue volumes of all requested atlases to one JSON file."""
-    tables = {}
-    for name in opts.atlases:
-        path, csv_path = resolve_atlas(name)
-        atlas = nib.load(path)
-        rois = roi_table(csv_path, np.unique(np.asanyarray(atlas.dataobj)).astype(np.int64))
-        volumes = seg.region_volumes(atlas, rois["ROIid"])
-        for k, column in enumerate(("gmv_cm3", "wmv_cm3", "csfv_cm3", "region_cm3")):
-            rois[column] = [smart_round(v) for v in volumes[:, k]]
-        tables[name] = rois.to_dict(orient="records")
+    tables = {
+        name: [
+            {key: smart_round(v) if key.endswith("_cm3") else v for key, v in region.items()}
+            for region in seg.region_volumes(resolve_atlas(name))
+        ]
+        for name in opts.atlases
+    }
     with open(f"{opts.label_dir}/{names.native['Atlas_ROI']}", "w") as f:
         json.dump(tables, f, indent=2)
 

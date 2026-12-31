@@ -453,8 +453,27 @@ is built only for an input inside an 'anat' folder, with or without '--bids'.
 
 ## Quality measures
 
-The JSON report in `report/` carries a `qualitymeasures` block. Alongside the
-Euler numbers (`euler_lh`, `euler_rh`, `EC_abs`) it reports glued sulci, the
+The JSON report in `report/` carries a `qualitymeasures` block. The quality of the image
+is measured by CAT-Surface (`CAT_ImageQA()`) in the image as it came, with its label map,
+as CAT12/CAT26 does (`cat_vol_qa201901x`), and rated with its marks: 1 is excellent, 6
+very poor, and less than 1 better than the best image of the scale.
+
+| Measure | Meaning |
+|---------|---------|
+| `NCR` | Noise over the contrast of the tissues. |
+| `ICR` | Variation of the bias field over the contrast. |
+| `contrastr` | Smallest step between two tissues as a share of the brightest one; best at 1/3. |
+| `res_RMS` | Voxel size in mm. |
+| `res_ECR` | Effective resolution: how blurred the border of white matter is, 0 if sharp. |
+| `FEC` | Euler characteristic of the white matter in the image, for its size: motion and noise add handles. |
+| `IQR` | Image quality rating: `NCR` and `res_RMS`, the worse one prevails; with a grade from A+ to F. |
+| `SIQR` | Structural image quality rating: also `res_ECR` and `FEC`. |
+
+Up to 0.10.1 T1Prep measured in Python, with a noise 20 to 40 % higher than that of CAT26,
+without `FEC` and with limits and grades of its own: do not mix ratings of both in a
+study.
+
+Alongside the Euler numbers (`euler_lh`, `euler_rh`, `EC_abs`) it reports glued sulci, the
 shape of the thickness distribution and the reference of the sulcal barrier.
 The surface step takes them from CAT-Surface (`cat_surf.glued_sulci`,
 `cat_surf.thickness_shape`) and writes them per hemisphere, and `T1Prep` as well

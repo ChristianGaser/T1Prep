@@ -327,26 +327,10 @@ class Segmentation:
             mm[gap] = own[gap] + (mm - own)[nearest]
         return mm, affine
 
-    def region_volumes(self, atlas: nib.Nifti1Image, ids) -> np.ndarray:
-        """Volumes in ml of GM, WM, CSF and of the whole of each region of a label atlas.
-
-        Args:
-            atlas: The atlas in template space.
-            ids: Labels of the regions; one the atlas lacks gets zeros.
-
-        Returns:
-            One row per id.
-        """
-        labels = cat_surf.vol_partition_atlas_to_image(
-            np.asanyarray(atlas.dataobj), self._iy, np.linalg.inv(atlas.affine) @ self._template
-        )
-        n = max(int(labels.max()), int(np.max(ids))) + 1
-        table = np.zeros((n, 4))
-        for z in range(labels.shape[2]):
-            here = labels[..., z].ravel()
-            for k in range(3):
-                table[:, k] += np.bincount(here, self.grid_prob[..., z, k].ravel(), n)
-            table[:, 3] += np.bincount(here, minlength=n)
-        table[:, :3] /= 255
+    def region_volumes(self, atlas: str) -> list:
+        """The regions of the label atlas in the file *atlas*, as
+        ``cat_surf.vol_region_volumes`` lists them: names and volumes in ml."""
         voxel = abs(np.linalg.det(self.t1.affine[:3, :3]) / np.linalg.det(self.to_grid[:3, :3]))
-        return table[np.asarray(ids)] * voxel / 1000
+        return cat_surf.vol_region_volumes(
+            atlas, self.grid_prob, self._iy, self._template, voxel / 1000
+        )
