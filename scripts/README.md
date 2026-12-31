@@ -168,7 +168,7 @@ Runs a Python script file with the project virtual environment (`env/`) activate
 
 ```bash
 # Run a script of the checkout
-./scripts/run_with_env.sh scripts/qa_calibrate.py --label p0.nii.gz /path/to/BWP/*.nii.gz
+./scripts/run_with_env.sh scripts/qa_calibrate.py /path/to/BWP/*.nii.gz /path/to/BWP/mri/p0*.nii
 
 # Run the viewers from a source checkout
 ./scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py --help
@@ -359,17 +359,20 @@ compared against (ANTs, CAT12, the affine baseline) and the results. See
 
 ### `qa_calibrate.py`
 
-Checks the marks of the image quality measures on the BrainWeb Phantom (BWP): the same brain with simulated noise (`pn`) and intensity inhomogeneity (`rf`). The measures and the limits of their marks are CAT-Surface's (`Lib/CAT_ImageQA.c`), which has them from CAT26. As CAT12's `calc_limits_QA.m` does, a robust line is fitted through each measure over the simulated level; at level 1 the mark should be 1, at level 6 it should be 6.
+Checks the marks of the image quality measures on the BrainWeb Phantom (BWP): the same brain with simulated noise (`pn`) and intensity inhomogeneity (`rf`). The measures and the limits of their marks are CAT-Surface's (`Lib/CAT_ImageQA.c`), which has them from CAT26. The script prints the mean mark at every level beside the one CAT26 aims at (`catQC/cat_tst_qa_bwpmaintest.m`): `pn` 1 to 9 are marks 1 to 5, `rf` 20 to 100 marks 1 to 3.
 
 ```bash
-# the images themselves, some seconds each: one label map does for all of them
-python scripts/qa_calibrate.py --label /data/BWP/p0.nii.gz /data/BWP/BWPC_HC_T1_pn*_rf*.nii.gz
+# images and their label maps, some seconds each: p0<name>.nii belongs to <name>.nii.gz
+python scripts/qa_calibrate.py /data/BWP/BWPC_HC_T1_pn*_rf*.nii.gz /data/BWP/mri/p0*.nii
+
+# the same label map for all images
+python scripts/qa_calibrate.py --label truth.nii.gz /data/BWP/BWPC_HC_T1_pn*_rf*.nii.gz
 
 # or the reports of a processed set
 python scripts/qa_calibrate.py /data/BWP/report/*.json
 ```
 
-The levels come from the file names (e.g. `BWPC_HC_T1_pn3_rf040pA_vx100x100x100`): `pn1..pn9` and `rf020..rf100` are levels 1 to 5.
+The levels come from the file names (e.g. `BWPC_HC_T1_pn3_rf040pA_vx100x100x100`). CAT26 set the limits on images of 1 mm and with coarser voxels together. Coarser voxels hold less noise, so images of 1 mm alone get worse marks for noise than the levels say.
 
 ### `mem_probe.py`
 

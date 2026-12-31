@@ -64,7 +64,7 @@ pytest
 CAT_VolDiff [--rel] [--glob] tp1.nii.gz tp2.nii.gz
 
 # Check the marks of the quality measures on the BrainWeb Phantom
-python scripts/qa_calibrate.py --label p0.nii.gz /path/to/BWP/*.nii.gz
+python scripts/qa_calibrate.py /path/to/BWP/*.nii.gz /path/to/BWP/mri/p0*.nii
 
 # Networks (src/t1prep/nn): backend per run, export (re)trained weights as safetensors
 T1Prep --nn-backend tinygrad ...          # default torch (nn_backend in the defaults file, T1PREP_NN_BACKEND); tinygrad, onnx (CPU only): pip install 'T1Prep[tinygrad]' or 'T1Prep[onnx]'
