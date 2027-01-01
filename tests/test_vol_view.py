@@ -1,3 +1,5 @@
+import contextlib
+import io
 import math
 import os
 import sys
@@ -37,9 +39,7 @@ class TestVtkCompatibility(unittest.TestCase):
     """Names VTK has moved between modules must not break startup.
 
     VTK 9.7 moved the cursor constants out of vtkRenderingCore into
-    vtkCommonCore, which made ``import cat_vol_view`` raise -- and, through the
-    viewer's script-mode import fallback, surfaced as a misleading
-    "No module named 'viewer_common'".
+    vtkCommonCore, which made ``import cat_vol_view`` raise.
     """
 
     def test_the_crosshair_cursor_resolves_on_any_vtk(self):
@@ -2082,7 +2082,7 @@ class TestAppLaunch(unittest.TestCase):
     """Starting from the macOS app bundle rather than a shell."""
 
     def test_app_flag(self):
-        from t1prep.gui.cat_vol_view import APP_BUNDLE_ENV, running_as_app
+        from t1prep.gui.viewer_common import APP_BUNDLE_ENV, running_as_app
         previous = os.environ.pop(APP_BUNDLE_ENV, None)
         try:
             self.assertFalse(running_as_app())
@@ -2099,7 +2099,7 @@ class TestAppLaunch(unittest.TestCase):
             from PySide6 import QtCore, QtGui, QtWidgets
         except Exception as exc:  # pragma: no cover - needs Qt
             self.skipTest(f"Qt unavailable: {exc}")
-        from t1prep.gui.cat_vol_view import files_opened_by_finder
+        from t1prep.gui.viewer_common import files_opened_by_finder
 
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         # The router accepts only documents that exist: macOS also reports
@@ -2115,7 +2115,7 @@ class TestAppLaunch(unittest.TestCase):
             from PySide6 import QtWidgets
         except Exception as exc:  # pragma: no cover - needs Qt
             self.skipTest(f"Qt unavailable: {exc}")
-        from t1prep.gui.cat_vol_view import files_opened_by_finder
+        from t1prep.gui.viewer_common import files_opened_by_finder
 
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         self.assertEqual(files_opened_by_finder(app, timeout_ms=100), [])
@@ -2131,7 +2131,7 @@ class TestAppLaunch(unittest.TestCase):
             from PySide6 import QtCore, QtGui, QtWidgets
         except Exception as exc:  # pragma: no cover - needs Qt
             self.skipTest(f"Qt unavailable: {exc}")
-        from t1prep.gui.cat_vol_view import finder_open_files
+        from t1prep.gui.viewer_common import finder_open_files
 
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         router = finder_open_files(app)
@@ -2151,7 +2151,7 @@ class TestAppLaunch(unittest.TestCase):
             from PySide6 import QtCore, QtGui, QtWidgets
         except Exception as exc:  # pragma: no cover - needs Qt
             self.skipTest(f"Qt unavailable: {exc}")
-        from t1prep.gui.cat_vol_view import finder_open_files
+        from t1prep.gui.viewer_common import finder_open_files
 
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         router = finder_open_files(app)
@@ -2176,14 +2176,15 @@ class TestAppLaunch(unittest.TestCase):
         except Exception as exc:  # pragma: no cover - needs Qt
             self.skipTest(f"Qt unavailable: {exc}")
         from t1prep.gui import cat_vol_view
+        from t1prep.gui.viewer_common import APP_BUNDLE_ENV
 
         first = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         self.assertIs(cat_vol_view.qt_application(), first)
 
         seen = {}
         original_ask, original_argv = cat_vol_view.ask_for_files, sys.argv
-        previous = os.environ.get(cat_vol_view.APP_BUNDLE_ENV)
-        os.environ[cat_vol_view.APP_BUNDLE_ENV] = "1"
+        previous = os.environ.get(APP_BUNDLE_ENV)
+        os.environ[APP_BUNDLE_ENV] = "1"
         try:
             def _ask(app, caption, patterns):
                 seen['app'] = app
@@ -2193,9 +2194,9 @@ class TestAppLaunch(unittest.TestCase):
             self.assertEqual(cat_vol_view.main(), 0)   # cancelled dialog, no crash
         finally:
             cat_vol_view.ask_for_files, sys.argv = original_ask, original_argv
-            os.environ.pop(cat_vol_view.APP_BUNDLE_ENV, None)
+            os.environ.pop(APP_BUNDLE_ENV, None)
             if previous is not None:
-                os.environ[cat_vol_view.APP_BUNDLE_ENV] = previous
+                os.environ[APP_BUNDLE_ENV] = previous
         self.assertIs(seen.get('app'), first)
         self.assertIs(QtWidgets.QApplication.instance(), first)
 
@@ -2355,12 +2356,19 @@ class TestLinkedSettings(unittest.TestCase):
             peers = windows
             _for_each_window = VolumeViewerWindow._for_each_window
 
+            @staticmethod
+            def windowTitle():
+                return "T1.nii"
+
             @property
             def viewer(self):
                 raise RuntimeError("closed")
 
         windows.insert(1, _Broken())
-        VolumeViewerWindow.set_zoom(windows[0], 20.0)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            VolumeViewerWindow.set_zoom(windows[0], 20.0)
+        self.assertIn("T1.nii: closed", said.getvalue())
         self.assertEqual(windows[-1].viewer.calls, [("set_field_of_view", (20.0,))])
 
 
@@ -2368,20 +2376,20 @@ class TestTitlePath(unittest.TestCase):
     """The title bar names the directory, since file names repeat."""
 
     def test_short_paths_are_kept(self):
-        from t1prep.gui.cat_vol_view import shorten_path
+        from t1prep.gui.viewer_common import shorten_path
         self.assertEqual(shorten_path("/data/sub-01/mri"), "/data/sub-01/mri")
         self.assertEqual(shorten_path("relative/sub-02/mri"), "relative/sub-02/mri")
 
     def test_long_paths_keep_their_end(self):
         """The end identifies the volume, and macOS would cut it off itself."""
-        from t1prep.gui.cat_vol_view import shorten_path
+        from t1prep.gui.viewer_common import shorten_path
         short = shorten_path("/var/folders/4x/40sqmh7x5gn1vspcrntxy9dh0000gn/T/"
                              "tmpu6fawg0h/sub-01/mri")
         self.assertEqual(short, "…/tmpu6fawg0h/sub-01/mri")
 
     def test_stays_short_enough_for_a_title_bar(self):
         """Whatever is shown is the end of the real path, and it fits."""
-        from t1prep.gui.cat_vol_view import shorten_path
+        from t1prep.gui.viewer_common import shorten_path
         for path in ("/very/deep/study/derivatives/T1Prep/sub-01/anat/extra",
                      "/" + "a" * 80 + "/" + "b" * 80 + "/cc",
                      "/data/" + "x" * 200):
@@ -2390,7 +2398,7 @@ class TestTitlePath(unittest.TestCase):
             self.assertTrue(path.endswith(short.lstrip("…")), path)
 
     def test_a_single_component_is_left_alone(self):
-        from t1prep.gui.cat_vol_view import shorten_path
+        from t1prep.gui.viewer_common import shorten_path
         self.assertEqual(shorten_path("/data"), "/data")
 
 
@@ -2435,10 +2443,18 @@ class TestSharedViewerHelpers(unittest.TestCase):
         finally:
             viewer_common.set_verbose(was)
 
-    def test_the_title_shortener_lives_in_the_shared_module(self):
-        from t1prep.gui.viewer_common import shorten_path
-        from t1prep.gui.cat_vol_view import shorten_path as imported
-        self.assertIs(imported, shorten_path)
+    def test_a_picture_that_cannot_be_written(self):
+        """VTK only prints the reason, and the viewers said "Saved"."""
+        from vtkmodules.vtkCommonDataModel import vtkImageData
+        from t1prep.gui.viewer_common import write_image
+        image = vtkImageData()
+        image.SetDimensions(2, 2, 1)
+        image.AllocateScalars(3, 3)             # unsigned char, RGB
+        with tempfile.TemporaryDirectory() as tmp:
+            write_image(image, os.path.join(tmp, "a.png"))
+            self.assertTrue(os.path.getsize(os.path.join(tmp, "a.png")))
+            with self.assertRaises(OSError):
+                write_image(image, os.path.join(tmp, "missing", "a.png"))
 
 
 class TestFinderOpenEvents(unittest.TestCase):
@@ -2777,6 +2793,35 @@ def _fd2_output(action) -> str:
         return sink.read().decode(errors="replace")
 
 
+class TestMincFiles(unittest.TestCase):
+    """The reader was looked for in the wrong VTK module, so none was found."""
+
+    def test_a_minc_file_lies_where_its_header_says(self):
+        from scipy.io import netcdf_file
+        from t1prep.gui.cat_vol_view import _read_image, _voxel_to_world_matrix
+        values = np.arange(4 * 5 * 6, dtype=">i2").reshape(4, 5, 6)     # z, y, x
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "T1.mnc")
+            with netcdf_file(path, "w") as minc:        # MINC 1 is a netCDF file
+                axes = (("zspace", -10.0, 2.0), ("yspace", -20.0, 1.5), ("xspace", -30.0, 1.0))
+                for (name, start, step), size in zip(axes, values.shape):
+                    minc.createDimension(name, size)
+                    axis = minc.createVariable(name, "i", ())
+                    axis.start, axis.step = start, step
+                image = minc.createVariable("image", "h", [name for name, *_ in axes])
+                image[:] = values
+                image.signtype = b"signed__"
+                image.valid_range = np.array([0.0, 119.0])
+                for name, value in (("image-max", 119.0), ("image-min", 0.0)):
+                    minc.createVariable(name, "d", ()).data = np.array(value, ">f8")
+            reader, image = _read_image(path)
+            matrix, _ = _voxel_to_world_matrix(reader, image)
+        self.assertEqual(image.GetDimensions(), (6, 5, 4))
+        self.assertEqual(image.GetScalarComponentAsDouble(1, 2, 3, 0), 103.0)
+        np.testing.assert_allclose(matrix, [[1, 0, 0, -30], [0, 1.5, 0, -20],
+                                            [0, 0, 2, -10], [0, 0, 0, 1]])
+
+
 class TestUnreadableFiles(unittest.TestCase):
     """A file that is not there or not an image gets a sentence that names it
     and says why -- not VTK's error dump followed by a traceback."""
@@ -2938,6 +2983,13 @@ class TestUnreadableOnTheCommandLine(unittest.TestCase):
         self.assertEqual(status, 1)
         for name in ("no_overlay.nii", "no_contour.nii", "no_atlas.nii"):
             self.assertIn(name, err)
+
+    def test_a_screenshot_that_cannot_be_written(self):
+        for extra in ((), ("--montage",)):
+            status, err = self._main(self.good, *extra, "--screenshot",
+                                     str(self.tmp / "missing" / "a.png"))
+            self.assertEqual(status, 1)
+            self.assertIn("cannot write", err)
 
     def test_a_damaged_volume_in_batch_mode(self):
         damaged = self.tmp / "damaged.nii"

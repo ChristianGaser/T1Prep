@@ -12,7 +12,7 @@ fontsize=12
 colormap=JET
 inverse=false
 # Number of discrete color bands; 0 disables discretization
-# Checkbox in UI toggles between 0 and 2
+# The checkbox in the control panel switches between 0 and 16
 discrete=0
 
 # Opacity
@@ -33,4 +33,3 @@ size=1500, 800
 fix_scaling=false
 white=false
 log=false
-debug=false

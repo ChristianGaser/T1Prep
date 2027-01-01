@@ -29,6 +29,17 @@ would leave files that ``pip uninstall`` could not remove.
 
 from __future__ import annotations
 
+# Run as a file from a checkout: start over as the module, whose imports are
+# relative, with the folder that holds the package on the path
+if __name__ == "__main__" and __spec__ is None:
+    import runpy
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    runpy.run_module("t1prep.gui.make_apps", run_name="__main__", alter_sys=True)
+    sys.exit()
+
 import os
 import platform
 import plistlib
@@ -38,15 +49,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-# Command-line behaviour shared by every T1Prep tool: --help gives the full
-# description, --version the release, and only "--" options are advertised.
-try:
-    from ..cli_help import ArgumentParser
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from cli_help import ArgumentParser
+from ..cli_help import ArgumentParser
 
 #: Bundle identifier prefix; also used for the types the apps declare
 BUNDLE_PREFIX = "de.uni-jena.t1prep"

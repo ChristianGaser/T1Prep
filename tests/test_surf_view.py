@@ -1,3 +1,5 @@
+import contextlib
+import io
 import math
 import os
 import sys
@@ -403,10 +405,21 @@ class TestDefaultsFile(unittest.TestCase):
         self.assertEqual(opts.size, DEFAULT_WINDOW_SIZE)
         self.assertEqual(self._opts("--preset", "1", "--discrete", "0").discrete, 0)
 
-    def test_a_value_that_cannot_be_read_is_left_out(self):
-        opts = self._opts(file="opacity=much\nfontsize=20\n")
+    def test_a_value_that_cannot_be_read_is_named_and_left_out(self):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            opts = self._opts(file="opacity=much\nfontsize=20\ncolormap=FIER\n")
         self.assertEqual(opts.opacity, 0.8)
         self.assertEqual(opts.fontsize, 20)
+        self.assertEqual(opts.colormap, self._opts().colormap)
+        for entry in ("opacity=much", "colormap=FIER"):
+            self.assertIn(entry, said.getvalue())
+
+    def test_a_file_that_is_not_there(self):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+            self._opts("--defaults", "/nonexistent/defaults.txt")
+        self.assertIn("/nonexistent/defaults.txt", said.getvalue())
 
     def test_the_colorbar_is_on_and_can_be_switched_off(self):
         self.assertTrue(self._opts().colorbar)
@@ -898,31 +911,28 @@ class TestBatchWithoutItsOverlay(unittest.TestCase):
     """--output with an overlay that cannot be read: no picture and status 1."""
 
     def test_a_failed_load_is_remembered(self):
-        import contextlib
-        import io
 
         def fail(_path):
             raise RuntimeError("no values in it")
 
-        view = SimpleNamespace(opts=SimpleNamespace(), overlay_failed=False,
+        view = SimpleNamespace(opts=SimpleNamespace(output="a.png"), failed=False,
+                               _warn=lambda *args: Viewer._warn(view, *args),
                                is_mapped=lambda _path: False,
                                _capture_camera_state=lambda: None,
                                _read_overlay_scalars=fail)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             Viewer._load_overlay_body(view, "lh.thickness.sub")
-        self.assertTrue(view.overlay_failed)
+        self.assertTrue(view.failed)
         self.assertIn("no values in it", err.getvalue())
 
     def test_the_call_ends_with_an_error(self):
-        import contextlib
-        import io
         from unittest import mock
         from t1prep.gui import cat_surf_view
 
         for failed, status, written in ((True, 1, []), (False, 0, ["a.png"])):
             saved, ended = [], []
-            view = SimpleNamespace(opts=SimpleNamespace(output="a.png"), overlay_failed=failed,
+            view = SimpleNamespace(opts=SimpleNamespace(output="a.png"), failed=failed,
                                    _render=lambda: None, save_png=saved.append)
             app = SimpleNamespace(instance=lambda: SimpleNamespace(exit=ended.append))
             with mock.patch.object(cat_surf_view.QtWidgets, "QApplication", app), \
@@ -1413,7 +1423,6 @@ class TestRangeFollowsThreshold(unittest.TestCase):
 
     class _Stub:
         _rescale_overlay_to_clip = Viewer._rescale_overlay_to_clip
-        actor_ov_l = actor_ov_r = None
 
         class _Opts:
             fix_scaling = False
@@ -1424,19 +1433,14 @@ class TestRangeFollowsThreshold(unittest.TestCase):
             self._user_set_range = user_set
             self._auto = auto
             self.overlay_range = [0.0, 6.0]
-            self.applied = 0
 
         def _auto_overlay_range(self):
             return self._auto
-
-        def _apply_clip_to_overlay_luts(self):
-            self.applied += 1
 
     def test_the_range_follows(self):
         stub = self._Stub((3.0, 6.0))
         stub._rescale_overlay_to_clip()
         self.assertEqual(stub.overlay_range, [3.0, 6.0])
-        self.assertEqual(stub.applied, 1)      # the clipped colours are redone
 
     def test_a_range_given_by_hand_is_kept(self):
         stub = self._Stub((3.0, 6.0), user_set=True)

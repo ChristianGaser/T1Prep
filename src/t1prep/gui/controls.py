@@ -13,12 +13,9 @@ from typing import Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt, Signal
 
-ORIENT_H = Qt.Orientation.Horizontal
+from .colormaps import COLORMAP_NAMES
 
-try:
-    from .colormaps import COLORMAP_NAMES
-except ImportError:  # direct invocation as a script
-    from colormaps import COLORMAP_NAMES
+ORIENT_H = Qt.Orientation.Horizontal
 
 
 #: Thresholds offered for -log10(p) overlays, as in cat_surf_results: the label

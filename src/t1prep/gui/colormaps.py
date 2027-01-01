@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from typing import List, Optional, Tuple
 
-from vtkmodules.vtkCommonCore import vtkLookupTable
+from vtkmodules.vtkCommonCore import vtkLookupTable, vtkVariant
 
 #: -log10(0.05) = 1.30103, the usual p<0.05 threshold of CAT12 results
 LOG10_P005 = -math.log10(0.05)
@@ -84,6 +84,22 @@ def logp_colorbar_ticks(
 
     # Zero has no p-value; keep only ticks that fall inside the shown range
     return [v for v in ticks if v != 0.0 and vmin <= v <= vmax]
+
+
+def show_p_values(bar, lut: vtkLookupTable, ticks: List[float]) -> None:
+    """Label the colorbar *bar* with p-values at the *ticks* of its table *lut*.
+
+    The ticks are attached to the table, so VTK places them at their value and
+    not at evenly spaced steps.  Without ticks the bar gets its numbers back.
+    """
+    lut.ResetAnnotations()
+    # Dense bars need the short exponential form to stay readable
+    compact = len(ticks) > 5
+    for value in ticks:
+        lut.SetAnnotation(vtkVariant(float(value)), format_p_value_label(value, compact))
+    bar.SetDrawAnnotations(bool(ticks))
+    bar.SetDrawTickLabels(not ticks)
+    bar.SetFixedAnnotationLeaderLineColor(bool(ticks))
 
 
 #: Colormap ids, in the order the viewers offer them

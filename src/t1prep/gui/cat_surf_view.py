@@ -59,7 +59,7 @@ Features:
     g screenshot, h for the list, plus the standard VTK keys the viewer does
     not claim (w/s wireframe/shaded).
 
-Requires: vtk (>=9), PySide6; nibabel (for GIFTI fallback + FreeSurfer textures if VTK lacks vtkGIFTIReader).
+Requires: vtk (>=9), PySide6 and nibabel, which reads the GIFTI and FreeSurfer files.
 
 Usage
 -----
@@ -72,12 +72,24 @@ From a source checkout:
     scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py <mesh_or_overlay> [options]
 """
 from __future__ import annotations
+
+# Run as a file from a checkout: start over as the module, whose imports are
+# relative, with the folder that holds the package on the path
+if __name__ == "__main__" and __spec__ is None:
+    import runpy
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    runpy.run_module("t1prep.gui.cat_surf_view", run_name="__main__", alter_sys=True)
+    sys.exit()
+
 import argparse
-import functools
 import math
 import os
 import sys
 import re
+import nibabel as nib
 import numpy as np
 from scipy import sparse
 from scipy.sparse import csgraph  # noqa: F401  (needed for sparse.csgraph)
@@ -118,7 +130,7 @@ if _headless:
 # --- Qt setup (PySide6 only) ---
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut, QPainter, QColor, QPen, QBrush, QSurfaceFormat
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut, QPainter, QColor, QPen, QBrush
 
 # Qt compatibility shims
 ORIENT_H = Qt.Orientation.Horizontal
@@ -126,15 +138,13 @@ DOCK_RIGHT = Qt.DockWidgetArea.RightDockWidgetArea
 DOCK_LEFT = Qt.DockWidgetArea.LeftDockWidgetArea
 
 
-# --- Import naming utilities ---
-# (No local utils needed in this module)
-
 # --- VTK imports (module-accurate for common wheels) ---
 from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
-from vtkmodules.vtkCommonCore import vtkLookupTable, vtkDoubleArray, vtkPoints, vtkVariant
+from vtkmodules.vtkCommonCore import vtkLookupTable, vtkDoubleArray, vtkPoints
 from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray, vtkImageData
 from vtkmodules.vtkFiltersGeneral import vtkCurvatures
 from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
+from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
 from vtkmodules.vtkRenderingCore import (
     vtkActor,
     vtkCamera,
@@ -146,78 +156,30 @@ from vtkmodules.vtkRenderingCore import (
     vtkWindowToImageFilter,  # on many wheels this class lives here
 )
 from vtkmodules.vtkRenderingAnnotation import vtkScalarBarActor
-# Optional GIFTI reader (not on all wheels)
-try:
-    from vtkmodules.vtkIOGeometry import vtkGIFTIReader
-    HAVE_VTK_GIFTI = True
-except Exception:
-    vtkGIFTIReader = None
-    HAVE_VTK_GIFTI = False
-
-# Saving screenshots
-from vtkmodules.vtkIOImage import vtkPNGWriter
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 from vtkmodules.vtkFiltersSources import vtkSphereSource
 from vtkmodules.vtkCommonMath import vtkMatrix4x4
 from vtkmodules.vtkCommonTransforms import vtkTransform
 from vtkmodules.vtkFiltersGeneral import vtkTransformPolyDataFilter
 
-# Command-line behaviour shared by every T1Prep tool: no argument prints the
-# synopsis, --help the full description, and only "--" options are advertised.
-try:
-    from .. import templates
-    from .._names import name_file
-    from ..cli_help import ArgumentParser, RawTextHelpFormatter, add_hidden_aliases
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    # the folder that holds the package: inside it, t1prep.py would answer to
-    # "import t1prep"
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))))
-    from t1prep import templates
-    from t1prep._names import name_file
-    from t1prep.cli_help import ArgumentParser, RawTextHelpFormatter, add_hidden_aliases
-
-# The volume window is shared with the standalone CAT_VolView tool.  It also
-# selects the QVTKRWIBase used below, so it is imported before the widget.
-try:
-    from .viewer_common import (
-        ZOOM_EVENTS, ask_and_save_png, claim_event, dropped_files,
-        droppable_url, note, show_shortcuts, stay_in_the_background,
-    )
-    from .cat_vol_view import (
-        VolumeViewerWindow, ask_for_files, finder_open_files,
-        install_qt_message_filter, qt_application, report_surface_colors,
-        running_as_app,
-    )
-except ImportError:  # direct invocation as a script (no package context)
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from viewer_common import (
-        ZOOM_EVENTS, ask_and_save_png, claim_event, dropped_files,
-        droppable_url, note, show_shortcuts, stay_in_the_background,
-    )
-    from cat_vol_view import (
-        VolumeViewerWindow, ask_for_files, finder_open_files,
-        install_qt_message_filter, qt_application, report_surface_colors,
-        running_as_app,
-    )
-
-# The control panel is shared with the volume viewer
-try:
-    from .make_apps import ensure_apps_exist
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from make_apps import ensure_apps_exist
-
-try:
-    from .controls import ControlPanel, LOGP_THRESHOLDS
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from controls import ControlPanel, LOGP_THRESHOLDS
+from .. import templates
+from .._names import BIDS_COLUMN, NameTable, name_file
+from ..cli_help import ArgumentParser, RawTextHelpFormatter, add_hidden_aliases
+# Shared with the volume viewer.  cat_vol_view also selects the QVTKRWIBase
+# used below, so it is imported before the widget.
+from .cat_vol_view import VolumeViewerWindow, report_surface_colors
+from .colormaps import (
+    C1, C2, C3, JET, BIPOLAR, FIRE, COLORMAP_NAMES, COLORMAP_ORDER,
+    LOG10_P005, build_overlay_lut, clipped_lut_indices, format_p_value_label,
+    logp_colorbar_ticks, show_p_values,
+)
+from .controls import ControlPanel, LOGP_THRESHOLDS
+from .make_apps import ensure_apps_exist
+from .viewer_common import (
+    ZOOM_EVENTS, ask_and_save_png, ask_for_files, claim_event, dropped_files,
+    droppable_url, finder_open_files, install_qt_message_filter, is_logp_overlay,
+    note, qt_application, running_as_app, same_file, show_shortcuts, stay_in_the_background, write_image,
+)
 
 # Qt interactor & backends
 import vtkmodules.qt as vtk_qt
@@ -228,22 +190,6 @@ import vtkmodules.vtkRenderingFreeType  # noqa: F401  text rendering for labels/
 
 # --- Defaults ---
 DEFAULT_WINDOW_SIZE = (1800, 800)
-
-# Colormaps live in a shared module (the volume viewer needs them too)
-try:
-    from .colormaps import (
-        C1, C2, C3, JET, HOT, FIRE, BIPOLAR, GRAY,
-        LOG10_P005, apply_discrete, build_overlay_lut, clipped_lut_indices,
-        format_p_value_label, get_lookup_table, invert_lut, logp_colorbar_ticks,
-    )
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from colormaps import (
-        C1, C2, C3, JET, HOT, FIRE, BIPOLAR, GRAY,
-        LOG10_P005, apply_discrete, build_overlay_lut, clipped_lut_indices,
-        format_p_value_label, get_lookup_table, invert_lut, logp_colorbar_ticks,
-    )
 
 # ---- Naming helpers ----
 # Surface types that CAT12/FreeSurfer put in the second dot-token of a mesh
@@ -344,36 +290,11 @@ def detect_naming_scheme(filename: str) -> bool:
     # Default to FreeSurfer if no clear pattern found
     return False
 
-#: The producer's BIDS pattern for the display surface (column 2 of
-#: ``Names.tsv``, code ``Mid_surface``).  Read from the table when it can be
-#: found so the viewer follows the pipeline; this literal is the same pattern
-#: and only stands in when the packaged data is missing.
-_BIDS_MID_SURFACE_DEFAULT = "{bname}_hemi-{side}{space}{desc}_midthickness.surf.gii"
-
 #: BIDS overlay file: ``<bname>_hemi-<L|R>[_key-value ...]_<suffix>.shape|label.gii``.
 _BIDS_OVERLAY_RE = re.compile(
     r"^(?P<bname>.+?)_hemi-(?P<side>[LR])(?P<rest>.*)\.(?:shape|label)\.gii$",
     flags=re.IGNORECASE,
 )
-
-
-@functools.lru_cache(maxsize=None)
-def _bids_mid_surface_pattern() -> str:
-    """Column 2 of ``Names.tsv`` for ``Mid_surface``.
-
-    Parsed directly rather than through :class:`t1prep.utils.NameTable`
-    because importing ``t1prep.utils`` pulls in torch and deepmriprep, which
-    the viewer must not pay for at start-up.
-    """
-    try:
-        with open(name_file, encoding="utf-8") as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) >= 3 and parts[0] == "Mid_surface":
-                    return parts[2]
-    except Exception:
-        pass
-    return _BIDS_MID_SURFACE_DEFAULT
 
 
 def _bids_overlay_to_mesh(overlay_path: Path) -> Optional[Path]:
@@ -389,19 +310,15 @@ def _bids_overlay_to_mesh(overlay_path: Path) -> Optional[Path]:
     m = _BIDS_OVERLAY_RE.match(overlay_path.name)
     if not m:
         return None
-    bname = m.group("bname")
-    if bname.endswith("_T1w"):  # the producer strips it; mirror that
-        bname = bname[:-4]
-    side = m.group("side").upper()
     rest = m.group("rest") or ""
     space = next(iter(re.findall(r"(_space-[^_.]+)", rest)), "")
     desc = next(iter(re.findall(r"(_desc-[^_.]+)", rest)), "")
-    pattern = _bids_mid_surface_pattern()
+    names = NameTable(name_file)
 
     def _build(sp: str, de: str) -> Path:
-        name = (pattern.replace("{bname}", bname).replace("{side}", side)
-                .replace("{space}", sp).replace("{desc}", de).replace("..", "."))
-        return overlay_path.parent / name
+        return overlay_path.parent / names.substitute(
+            "Mid_surface", BIDS_COLUMN, bname=m.group("bname"),
+            hemi=m.group("side").upper(), space=sp, desc=de)
 
     native = _build("", "")
     for candidate in (_build(space, desc), _build(space, ""), _build("", desc), native):
@@ -431,6 +348,19 @@ def _freesurfer_mesh_fallback(mesh_path: Path) -> Path:
             if cand.exists():
                 return cand
     return mesh_path
+
+
+def _central_surface_name(name: str) -> Optional[str]:
+    """``lh.thickness.sub.gii`` or ``lh.thickness.sub`` -> ``lh.central.sub.gii``.
+
+    None for a name that is not of this kind, and for that of a surface.
+    """
+    if name.lower().endswith('.gii'):
+        name = name[:-4]
+    hemi, *tokens = [token for token in name.split('.') if token] or ['']
+    if hemi.lower() not in ('lh', 'rh') or not tokens or tokens[0] in MESH_TYPE_TOKENS:
+        return None
+    return '.'.join([hemi.lower(), 'central', *tokens[1:], 'gii'])
 
 
 def convert_filename_to_mesh(overlay_filename: str) -> str:
@@ -487,29 +417,6 @@ def convert_filename_to_mesh(overlay_filename: str) -> str:
         if lh_template.exists():
             return str(lh_template)
 
-    # Prefer explicit non-BIDS mapping for lh/rh thickness (and pbt) overlays
-    # Examples:
-    #   lh.thickness.name     -> lh.central.name.gii
-    #   rh.thickness.name.gii -> rh.central.name.gii
-    #   lh.thickness          -> lh.central.gii
-    def _fs_thickness_to_mesh(nm: str) -> Optional[str]:
-        base = nm
-        if base.lower().endswith('.gii'):
-            base = Path(base).stem
-        m = re.match(r'^(lh|rh)\.(thickness|pbt)(?:\.(.+))?$', base, flags=re.IGNORECASE)
-        if not m:
-            return None
-        hemi = m.group(1).lower()
-        suffix = m.group(3)
-        if suffix:
-            return f"{hemi}.central.{suffix}.gii"
-        return f"{hemi}.central.gii"
-
-    if not detect_naming_scheme(overlay_filename):
-        mesh_name = _fs_thickness_to_mesh(overlay_path.name)
-        if mesh_name is not None:
-            return str(_freesurfer_mesh_fallback(overlay_path.parent / mesh_name))
-
     # BIDS overlays: derive the midthickness surface from the producer's own
     # naming pattern.  (An earlier hand-rolled pattern here used Path.stem,
     # which leaves ``thickness.shape`` in the base name, and a
@@ -518,44 +425,9 @@ def convert_filename_to_mesh(overlay_filename: str) -> str:
     if detect_naming_scheme(overlay_filename):
         mesh_candidate = _bids_overlay_to_mesh(overlay_path)
 
-    # FreeSurfer naming: convert overlay to central surface
-    # Accept both with and without a subject token:
-    #  - lh.thickness.name   -> lh.central.name.gii
-    #  - lh.thickness        -> lh.central.gii
-    def _fs_overlay_to_mesh(nm: str) -> Optional[str]:
-        # Handle overlays that already include a .gii extension.
-        # Example: lh.thickness.subj.gii -> lh.central.subj.gii
-        try:
-            if nm.lower().endswith('.gii'):
-                nm = Path(nm).stem
-        except Exception:
-            pass
-        hemi = None
-        remaining = None
-        if nm.startswith('lh.'):
-            hemi = 'lh'; remaining = nm[3:]
-        elif nm.startswith('rh.'):
-            hemi = 'rh'; remaining = nm[3:]
-        else:
-            parts_f = nm.split('.')
-            if len(parts_f) >= 2 and parts_f[0] in ('lh', 'rh'):
-                hemi = parts_f[0]
-                remaining = '.'.join(parts_f[1:])
-            else:
-                return None
-        tokens = [t for t in remaining.split('.') if t]
-        if not tokens:
-            return None
-        mesh_types = {'central','pial','white','inflated','sphere','patch','mc','sqrtsulc'}
-        if tokens[0] in mesh_types:
-            return None
-        base = '.'.join(tokens[1:]) if len(tokens) > 1 else ''
-        if base:
-            return f"{hemi}.central.{base}.gii"
-        return f"{hemi}.central.gii"
-
+    # CAT12 and FreeSurfer names: the central surface, or what stands in for it
     if mesh_candidate is None:
-        mesh_name = _fs_overlay_to_mesh(overlay_path.name)
+        mesh_name = _central_surface_name(overlay_path.name)
         if mesh_name is not None:
             mesh_candidate = _freesurfer_mesh_fallback(overlay_path.parent / mesh_name)
 
@@ -579,16 +451,10 @@ def is_overlay_file(filename: str) -> bool:
     if _is_freesurfer_geometry(filename):
         return False
 
+    # lh.kind.subject, or lh.kind without a subject
     parts = filename_lower.split('.')
-    mesh_types = MESH_TYPE_TOKENS
-    # Case A: lh.kind.subject (>=3 parts)
-    if len(parts) >= 3 and parts[0] in ('lh', 'rh'):
-        if parts[1] not in mesh_types:
-            return True
-    # Case B: lh.kind (exactly 2 parts, no subject)
-    if len(parts) == 2 and parts[0] in ('lh', 'rh'):
-        if parts[1] not in mesh_types:
-            return True
+    if len(parts) >= 2 and parts[0] in ('lh', 'rh') and parts[1] not in MESH_TYPE_TOKENS:
+        return True
 
     # SPM surface analysis overlays
     if is_spm_surface_overlay(filename):
@@ -776,10 +642,6 @@ def read_annotation(path: str) -> Tuple["np.ndarray", List[str]]:
         RuntimeError: when the file cannot be read.
     """
     try:
-        import nibabel as nib
-    except ImportError:
-        raise RuntimeError("reading .annot files needs nibabel")
-    try:
         labels, _ctab, names = nib.freesurfer.io.read_annot(str(path))
     except Exception as exc:
         raise RuntimeError(f"cannot read {os.path.basename(str(path))}: {exc}")
@@ -797,7 +659,6 @@ def read_annotation_colours(path: str) -> "np.ndarray":
     indexes it directly.
     """
     try:
-        import nibabel as nib
         _labels, ctab, _names = nib.freesurfer.io.read_annot(str(path))
     except Exception as exc:
         raise RuntimeError(f"cannot read {os.path.basename(str(path))}: {exc}")
@@ -912,17 +773,6 @@ def find_surface_clusters(poly, values, threshold: float,
     return clusters
 
 
-def is_logp_overlay(filename: Optional[str]) -> bool:
-    """Return True when the overlay holds -log10(p) values.
-
-    Same heuristic as ``cat_surf_results``: the file name contains 'log'
-    (e.g. ``logP_age_pFWE0.05_k0.gii``).
-    """
-    if not filename:
-        return False
-    return 'log' in Path(filename).name.lower()
-
-
 def _is_gifti_mesh_by_name(filename: str) -> bool:
     """Return True when the filename alone indicates a surface mesh file.
 
@@ -950,11 +800,8 @@ def _is_gifti_mesh_by_name(filename: str) -> bool:
         return False
     stem = name[:-4]  # strip .gii
     parts = stem.split('.')
-    mesh_types = {'central', 'pial', 'white', 'inflated', 'sphere', 'patch', 'mc', 'sqrtsulc'}
     # FreeSurfer / CAT12: lh.<mesh_type>[.<subject>]
-    if len(parts) >= 2 and parts[0] in ('lh', 'rh') and parts[1] in mesh_types:
-        return True
-    return False
+    return len(parts) >= 2 and parts[0] in ('lh', 'rh') and parts[1] in MESH_TYPE_TOKENS
 
 
 # Vertices per hemisphere of the shipped resampling templates.  Overlays that
@@ -1065,8 +912,7 @@ def _split_scalars(arr: vtkDoubleArray, n_left: int, n_right: int) -> Tuple[vtkD
 def _gifti_point_count(filename: str) -> int:
     """Return the number of vertices of a GIFTI surface (0 when unreadable)."""
     try:
-        poly = read_gifti_mesh(filename)
-        return int(poly.GetNumberOfPoints()) if poly is not None else 0
+        return int(read_gifti_mesh(filename).GetNumberOfPoints())
     except Exception:
         return 0
 
@@ -1107,10 +953,7 @@ def _is_scalars_only_gifti(filename: str) -> bool:
     common case: the name follows no convention, and the ``SPM.mat`` that
     would otherwise mark the directory is not always kept next to them.
     """
-    try:
-        if not str(filename).lower().endswith('.gii') or not Path(filename).exists():
-            return False
-    except Exception:
+    if not str(filename).lower().endswith('.gii') or not Path(filename).exists():
         return False
     return _gifti_point_count(str(filename)) <= 0 and _gifti_scalar_count(str(filename)) > 0
 
@@ -1222,8 +1065,6 @@ def _parse_mesh_combined_overlay(filename: str) -> Optional[Tuple[str, str]]:
         name = name[:-4]
     parts = name.split('.')
 
-    mesh_types = MESH_TYPE_TOKENS
-
     # Find the 'mesh' token
     mesh_idx = None
     for i, p in enumerate(parts):
@@ -1237,7 +1078,7 @@ def _parse_mesh_combined_overlay(filename: str) -> Optional[Tuple[str, str]]:
     if mesh_idx + 1 >= len(parts):
         return None
     overlay_type = parts[mesh_idx + 1].lower()
-    if overlay_type in mesh_types:
+    if overlay_type in MESH_TYPE_TOKENS:
         return None  # e.g. mesh.central.* is a mesh, not an overlay
 
     # Remaining tokens form the suffix
@@ -1252,63 +1093,23 @@ def split_combined_mesh(
 ) -> Tuple[vtkPolyData, vtkPolyData]:
     """Split a combined LH+RH mesh into separate left and right polydata.
 
-    Vertices 0..n_left-1 are assigned to LH, the rest to RH.
-    Faces are partitioned based on whether all their vertex indices belong
-    to the left or right range.
+    The first *n_left* vertices are the left hemisphere, the rest the right.
+    Each half keeps the triangles that lie in it as a whole.
 
     Args:
-        poly: Combined polydata with interleaved LH+RH vertices.
-        n_left: Number of vertices belonging to the left hemisphere.
+        poly: The surface, the vertices of both hemispheres one after the other.
+        n_left: Number of vertices of the left hemisphere.
 
     Returns:
         (poly_l, poly_r): Separate vtkPolyData objects.
     """
-    pts_all = poly.GetPoints()
-    n_total = pts_all.GetNumberOfPoints()
-    n_right = n_total - n_left
+    points, faces = surface_arrays(poly)
 
-    # --- Extract vertex coordinates ---
-    coords = np.empty((n_total, 3), dtype=float)
-    for i in range(n_total):
-        coords[i] = pts_all.GetPoint(i)
+    def half(start: int, end: int) -> vtkPolyData:
+        inside = np.all((faces >= start) & (faces < end), axis=1)
+        return _polydata_from_arrays(points[start:end], faces[inside] - start, single=True)
 
-    # --- Extract face indices ---
-    polys = poly.GetPolys()
-    polys.InitTraversal()
-    from vtkmodules.vtkCommonCore import vtkIdList
-    id_list = vtkIdList()
-    faces_list = []
-    while polys.GetNextCell(id_list):
-        if id_list.GetNumberOfIds() == 3:
-            faces_list.append((
-                id_list.GetId(0),
-                id_list.GetId(1),
-                id_list.GetId(2),
-            ))
-    faces = np.array(faces_list, dtype=np.int64)
-
-    def _build_poly(v_start: int, v_count: int) -> vtkPolyData:
-        v_end = v_start + v_count
-        c = coords[v_start:v_end]
-        # Faces that belong entirely to this vertex range
-        mask = np.all((faces >= v_start) & (faces < v_end), axis=1)
-        f = faces[mask] - v_start  # reindex to 0-based
-        pts_v = vtkPoints()
-        pts_v.SetNumberOfPoints(v_count)
-        for i in range(v_count):
-            pts_v.SetPoint(i, float(c[i, 0]), float(c[i, 1]), float(c[i, 2]))
-        cells_v = vtkCellArray()
-        for tri in f:
-            cells_v.InsertNextCell(3)
-            cells_v.InsertCellPoint(int(tri[0]))
-            cells_v.InsertCellPoint(int(tri[1]))
-            cells_v.InsertCellPoint(int(tri[2]))
-        pd = vtkPolyData()
-        pd.SetPoints(pts_v)
-        pd.SetPolys(cells_v)
-        return pd
-
-    return _build_poly(0, n_left), _build_poly(n_left, n_right)
+    return half(0, n_left), half(n_left, len(points))
 
 
 def is_combined_hemisphere_mesh(filename: str) -> bool:
@@ -1350,7 +1151,7 @@ def split_hemispheres(poly: vtkPolyData, filename: str) -> Optional[Tuple[vtkPol
         return None
     try:
         poly_l, poly_r = split_combined_mesh(poly, half)
-    except Exception:
+    except ValueError:      # not made of triangles
         return None
     kept = poly_l.GetNumberOfPolys() + poly_r.GetNumberOfPolys()
     if poly_r.GetNumberOfPolys() == 0 or kept != poly.GetNumberOfPolys():
@@ -1374,19 +1175,10 @@ def read_mesh_pair(mesh_path: str) -> Tuple[vtkPolyData, Optional[vtkPolyData]]:
     if other is not None and other.exists():
         try:
             return order_by_hemisphere(mesh_path, poly, read_gifti_mesh(str(other)))
-        except Exception:
-            return poly, None
+        except Exception as exc:
+            print(f"Shown without the other hemisphere, {other} cannot be read: {exc}",
+                  file=sys.stderr)
     return poly, None
-
-
-def _same_file(first, second) -> bool:
-    """Whether two paths name the same file; False when either is missing."""
-    if not first or not second:
-        return False
-    try:
-        return os.path.realpath(str(first)) == os.path.realpath(str(second))
-    except OSError:
-        return str(first) == str(second)
 
 
 def sibling_file(path, token: str) -> Optional[Path]:
@@ -1431,12 +1223,7 @@ def surface_arrays(poly: vtkPolyData) -> Tuple["np.ndarray", "np.ndarray"]:
         ValueError: when the surface holds anything but triangles.
     """
     points = vtk_to_numpy(poly.GetPoints().GetData()).astype(np.float64)
-    cells = poly.GetPolys()
-    offsets = vtk_to_numpy(cells.GetOffsetsArray())
-    if offsets.size < 2 or np.any(np.diff(offsets) != 3):
-        raise ValueError("the surface is not made of triangles")
-    faces = vtk_to_numpy(cells.GetConnectivityArray()).astype(np.int64)
-    return points, faces.reshape(-1, 3)
+    return points, _triangles(poly)
 
 
 def load_volume_for_mapping(path: str) -> Tuple["np.ndarray", "np.ndarray"]:
@@ -1446,7 +1233,6 @@ def load_volume_for_mapping(path: str) -> Tuple["np.ndarray", "np.ndarray"]:
     file again each.  The header scaling is applied, so the values are the
     intensities the volume window shows.
     """
-    import nibabel as nib
     image = nib.load(str(path))
     data = image.get_fdata(dtype=np.float32)
     if data.ndim < 3:
@@ -1528,7 +1314,6 @@ def _nib_load_gifti(filename: str):
     Detect that case and retry against a patched copy of the XML that
     points ``ExternalFileName`` at ``<gii-basename>.dat`` instead.
     """
-    import nibabel as nib
     try:
         return nib.load(filename)
     except Exception as e:
@@ -1585,8 +1370,7 @@ def read_freesurfer_mesh(filename: str) -> vtkPolyData:
     as CAT12's reader leaves them; the ``cras`` offset to scanner space is
     not applied.
     """
-    from nibabel.freesurfer.io import read_geometry
-    coords, faces = read_geometry(filename)
+    coords, faces = nib.freesurfer.io.read_geometry(filename)
     return _polydata_from_arrays(coords, faces)
 
 
@@ -1661,8 +1445,6 @@ def smooth_on_mesh(values, poly: vtkPolyData, iterations: int) -> "np.ndarray":
 def read_gifti_mesh(filename: str) -> vtkPolyData:
     """Read a surface mesh from a GIFTI or FreeSurfer surface file.
 
-    Uses VTK's reader when the build has one and falls back to nibabel, which
-    also covers the files VTK refuses (SPM's external-binary GIFTI).
     FreeSurfer binary surfaces (``lh.pial``, …) are recognised by their magic
     number and read with nibabel.
 
@@ -1671,17 +1453,7 @@ def read_gifti_mesh(filename: str) -> vtkPolyData:
     """
     if _is_freesurfer_geometry(filename):
         return read_freesurfer_mesh(filename)
-    if HAVE_VTK_GIFTI:
-        r = vtkGIFTIReader(); r.SetFileName(filename); r.Update()
-        out = r.GetOutput()
-        if out is None or out.GetNumberOfPoints() == 0:
-            raise RuntimeError(f"Failed to read mesh from {filename}")
-        return out
-    # Fallback: nibabel
-    try:
-        g = _nib_load_gifti(filename)
-    except Exception as e:  # pragma: no cover
-        raise RuntimeError("This VTK build lacks vtkGIFTIReader. Install nibabel for fallback.") from e
+    g = _nib_load_gifti(filename)
     coords = None; faces = None
     for d in g.darrays:
         code = int(getattr(d, 'intent', getattr(d, 'intent_code', -1)) or -1)
@@ -1708,29 +1480,15 @@ def read_gifti_mesh(filename: str) -> vtkPolyData:
 def is_gifti_mesh_file(filename: str) -> bool:
     """Return True if the file holds a surface mesh: a .gii with
     POINTSET/TRIANGLE arrays or a FreeSurfer binary surface."""
-    try:
-        if _is_freesurfer_geometry(str(filename)):
-            return True
-        if not str(filename).lower().endswith('.gii'):
-            return False
-        poly = read_gifti_mesh(str(filename))
-        if poly is None:
-            return False
-        try:
-            npts = int(poly.GetNumberOfPoints())
-        except Exception:
-            npts = 0
-        try:
-            ncells = int(poly.GetNumberOfPolys())
-        except Exception:
-            try:
-                polys = poly.GetPolys()
-                ncells = int(polys.GetNumberOfCells()) if polys is not None else 0
-            except Exception:
-                ncells = 0
-        return (npts > 0) and (ncells > 0)
-    except Exception:
+    if _is_freesurfer_geometry(str(filename)):
+        return True
+    if not str(filename).lower().endswith('.gii'):
         return False
+    try:
+        poly = read_gifti_mesh(str(filename))
+    except Exception:       # values, or nothing that can be read
+        return False
+    return poly.GetNumberOfPoints() > 0 and poly.GetNumberOfPolys() > 0
 
 
 def discover_spm_overlays(directory: str) -> List[str]:
@@ -1766,38 +1524,19 @@ def discover_spm_overlays(directory: str) -> List[str]:
     return found
 
 
-def _read_spm_overlay(filename: str) -> vtkDoubleArray:
-    """Read scalar data from an SPM surface analysis overlay (.gii/.dat pair).
+def _gifti_values(filename: str) -> vtkDoubleArray:
+    """The first array of a ``.gii`` that holds one value per vertex.
 
-    SPM stores surface analysis results as GIFTI files with
-    ExternalFileBinary encoding, where the actual numeric data lives in
-    a companion ``.dat`` file.  nibabel handles this transparently.
-
-    This function is used instead of the generic VTK GIFTI reader path
-    because ``vtkGIFTIReader`` may not support ExternalFileBinary
-    encoding.
-
-    Args:
-        filename: Path to the ``.gii`` file.
-
-    Returns:
-        vtkDoubleArray with one scalar value per surface vertex.
+    Read with nibabel, which also follows the reference of SPM's results to
+    their ``.dat`` file.
     """
-    g = _nib_load_gifti(filename)
-    data_arr = None
-    for d in g.darrays:
+    for d in _nib_load_gifti(filename).darrays:
         code = int(getattr(d, 'intent', getattr(d, 'intent_code', -1)) or -1)
         if code in (1008, 1009):  # POINTSET / TRIANGLE – skip geometry
             continue
-        if d.data.ndim == 1:
-            data_arr = d.data.astype(float)
-            break
-        if d.data.ndim == 2 and 1 in d.data.shape:
-            data_arr = d.data.reshape(-1).astype(float)
-            break
-    if data_arr is None:
-        raise RuntimeError(f"No scalar data found in SPM overlay {filename}")
-    return _double_array(np.nan_to_num(data_arr, nan=0.0))
+        if d.data.ndim == 1 or (d.data.ndim == 2 and 1 in d.data.shape):
+            return _double_array(np.nan_to_num(d.data.reshape(-1).astype(float), nan=0.0))
+    raise RuntimeError(f"No scalar data array found in {filename}")
 
 
 def _is_freesurfer_morph(filename: str) -> bool:
@@ -1828,73 +1567,29 @@ def read_scalars(filename: str) -> vtkDoubleArray:
         raise RuntimeError(f"{Path(filename).name} is an annotation: it holds regions, "
                            "not values, and is shown as an atlas")
 
-    # --- SPM surface analysis overlays (.gii with .dat companion) ---
-    # Always use nibabel for these; vtkGIFTIReader may not support
-    # the ExternalFileBinary encoding used by SPM.
-    if ext == ".gii" and is_spm_surface_overlay(filename):
-        return _read_spm_overlay(filename)
-
-    # --- Case 1: GIFTI overlays ---
     if ext == ".gii":
-        if HAVE_VTK_GIFTI:
-            r = vtkGIFTIReader(); r.SetFileName(filename); r.Update()
-            img = r.GetOutput(); arr = None
-            if img and img.GetPointData() and img.GetPointData().GetScalars():
-                arr = img.GetPointData().GetScalars()
-            elif img and img.GetPointData() and img.GetPointData().GetNumberOfArrays() > 0:
-                arr = img.GetPointData().GetArray(0)
-            if arr:
-                return _double_array(np.nan_to_num(vtk_to_numpy(arr).astype(float), nan=0.0))
-        # fallback with nibabel
-        try:
-            g = _nib_load_gifti(filename)
-        except Exception as e:
-            raise RuntimeError("vtkGIFTIReader unavailable and nibabel failed to load .gii") from e
-        data_arr = None
-        for d in g.darrays:
-            code = int(getattr(d, 'intent', getattr(d, 'intent_code', -1)) or -1)
-            if code in (1008, 1009):
-                continue
-            if d.data.ndim == 1:
-                data_arr = d.data.astype(float); break
-            if d.data.ndim == 2 and 1 in d.data.shape:
-                data_arr = d.data.reshape(-1).astype(float); break
-        if data_arr is None:
-            raise RuntimeError(f"No scalar data array found in {filename}")
-        return _double_array(np.nan_to_num(data_arr, nan=0.0))
+        return _gifti_values(filename)
 
-    # --- Case 2: FreeSurfer texture data (thickness/curv/sulc, with or without extension) ---
+    # FreeSurfer morph data (thickness/curv/sulc, with or without extension).
     # Only when the file really carries the curv magic: nibabel happily
     # misreads other content as the legacy format and returns garbage counts.
     if _is_freesurfer_morph(filename):
         try:
-            from nibabel.freesurfer.io import read_morph_data
-            return _double_array(
-                np.nan_to_num(read_morph_data(filename).astype(float), nan=0.0))
+            values = nib.freesurfer.io.read_morph_data(filename)
+            return _double_array(np.nan_to_num(values.astype(float), nan=0.0))
         except Exception as exc:
             note(f"{Path(filename).name} does not read as FreeSurfer morph "
                  f"data ({exc}); trying the remaining formats")
 
-    # --- Case 3: Plain text file (one value per line) ---
+    # Plain text, one value per line; other lines, such as a header, are left
+    # out, and so is what their characters are in another encoding
     data: List[float] = []
-    try:
-        with open(filename, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line: continue
-                try:
-                    data.append(float(line.split()[0]))
-                except Exception:
-                    continue
-    except UnicodeDecodeError:
-        with open(filename, "r", encoding="latin-1", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line: continue
-                try:
-                    data.append(float(line.split()[0]))
-                except Exception:
-                    continue
+    with open(filename, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                data.append(float(line.split()[0]))
+            except (IndexError, ValueError):
+                continue
     if not data:
         raise RuntimeError(f"Unsupported overlay format for {filename}. Use GIFTI, FreeSurfer morph, or text.")
     return _double_array(np.nan_to_num(np.array(data, dtype=float), nan=0.0))
@@ -1957,8 +1652,6 @@ def get_mean(arr: vtkDoubleArray) -> float: return float(np.nanmean(vtk_to_numpy
 def get_median(arr: vtkDoubleArray) -> float: return float(np.nanmedian(vtk_to_numpy(arr)))
 def get_std(arr: vtkDoubleArray) -> float: return float(np.nanstd(vtk_to_numpy(arr)))
 
-# ---- Interactor style ----
-from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
 #: Keys the viewer acts on itself; VTK must not also act on them.  Kept at
 #: module level so the interactor observer and the help dialog agree.
 VIEWER_KEYS = frozenset({
@@ -1966,17 +1659,6 @@ VIEWER_KEYS = frozenset({
     'g', 'G', 'h', 'H', 'm', 'M', 'Left', 'Right',
     'plus', 'equal', 'minus', 'KP_Add', 'KP_Subtract',
 })
-
-
-class CustomInteractorStyle(vtkInteractorStyleTrackballCamera):
-    """Trackball style with the viewer's own keys taken out.
-
-    The keys are not taken out here: overriding ``OnKeyPress`` and friends in
-    Python has no effect, because the interactor dispatches events to the C++
-    implementation.  :class:`Viewer` therefore observes ``KeyPressEvent`` at a
-    higher priority and aborts the ones it handles (see VIEWER_KEYS).
-    """
-
 
 
 # ---- Options & CLI ----
@@ -2048,34 +1730,20 @@ def _parse_floats_csv(s: str, n_expected: int = None) -> Tuple[float, ...]:
     return vals
 
 def _cm_from_name(name: str) -> int:
-    name_u = str(name).strip().upper()
-    mapping = {
-        'JET': JET, 'HOT': HOT, 'FIRE': FIRE, 'BIPOLAR': BIPOLAR, 'GRAY': GRAY,
-        'C1': C1, 'C2': C2, 'C3': C3
-    }
-    if name_u in mapping:
-        return mapping[name_u]
-    # allow numeric index
-    try:
-        v = int(name_u)
-        return v if v in mapping.values() else JET
-    except Exception:
-        return JET
+    name = str(name).strip().upper()
+    if name not in COLORMAP_NAMES:
+        raise ValueError(f"expected one of {', '.join(COLORMAP_NAMES)}")
+    return COLORMAP_ORDER[COLORMAP_NAMES.index(name)]
 
 def _load_defaults_file(path: str) -> dict:
+    """The ``key=value`` lines of a defaults file."""
     cfg = {}
-    try:
-        with open(path, 'r') as f:
-            for line in f:
-                s = line.strip()
-                if not s or s.startswith('#'):
-                    continue
-                if '=' not in s:
-                    continue
-                key, val = s.split('=', 1)
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if '=' in line and not line.startswith('#'):
+                key, val = line.split('=', 1)
                 cfg[key.strip()] = val.strip().strip('"\'')
-    except Exception:
-        return {}
     return cfg
 
 #: What a defaults file can set: the option, and how its value is read
@@ -2098,14 +1766,14 @@ _DEFAULTS_KEYS = {
 }
 
 def _options_from_cfg(cfg: dict) -> dict:
-    """The option values of a defaults file; one that cannot be read is left out."""
+    """The option values of a defaults file; one that cannot be read is named and left out."""
     values = {}
     for key, read in _DEFAULTS_KEYS.items():
         if key in cfg:
             try:
                 values[key] = read(cfg[key])
             except ValueError as exc:
-                note(f"defaults file: {key}={cfg[key]} is not used ({exc})")
+                print(f"defaults file: {key}={cfg[key]} is not used: {exc}", file=sys.stderr)
     return values
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -2257,8 +1925,11 @@ def parse_args(argv: List[str]) -> Options:
 
     # A defaults file and a preset change what the parser falls back on, so
     # anything given on the command line wins, whatever its value is
-    cfg = _load_defaults_file(a.defaults or str(
-        Path(__file__).resolve().parents[1] / 'data' / 'cat_surf_view_defaults.txt'))
+    try:
+        cfg = _load_defaults_file(a.defaults or str(
+            Path(__file__).resolve().parents[1] / 'data' / 'cat_surf_view_defaults.txt'))
+    except OSError as exc:
+        p.error(f"cannot read the defaults file: {exc}")
     p.set_defaults(**_options_from_cfg(cfg))
     if a.preset:
         preset = PRESETS.get(int(a.preset))
@@ -2283,99 +1954,44 @@ def parse_args(argv: List[str]) -> Options:
     if d < 0 or d > 256:
         p.error("Parameter --discrete should be 0..256")
 
-    # Derive mesh/overlay list from positional inputs (optional)
-    pos_inputs: List[str] = list(a.inputs)
-    overlays_from_pos: List[str] = []
-    meshes_from_pos: List[str] = []
-    mesh_left_resolved: str = ''
-    overlay_single_from_pos: Optional[str] = None
-    if len(pos_inputs) == 1:
-        # Single input can be either a mesh or an overlay. Prefer real mesh content when .gii.
-        single = pos_inputs[0]
-        # Combined 'mesh.' overlays contain both geometry AND scalars;
-        # treat them as overlays so the scalar data is loaded.
-        if _parse_mesh_combined_overlay(single) is not None:
-            try:
-                mesh_left_resolved = convert_filename_to_mesh(single)
-            except Exception:
-                mesh_left_resolved = single
-            overlay_single_from_pos = single
-        elif _is_gifti_mesh_by_name(single) or is_gifti_mesh_file(single):
-            mesh_left_resolved = single
-            overlay_single_from_pos = None
-        elif is_overlay_file(single):
-            try:
-                mesh_left_resolved = convert_filename_to_mesh(single)
-            except Exception:
-                mesh_left_resolved = single
-            # If it's an overlay, record it unless other overlay flags are used
-            overlay_single_from_pos = single
+    def is_mesh(path: str) -> bool:
+        """By the name, which is faster than reading every file, or else by the
+        contents: FreeSurfer's lh.pial has no extension to go by."""
+        return _is_gifti_mesh_by_name(path) or is_gifti_mesh_file(path)
+
+    # What the files given without an option are
+    meshes: List[str] = []
+    overlays: List[str] = a.overlays or []
+    overlay: Optional[str] = a.overlay
+    mesh_left = ''
+    if len(a.inputs) == 1:
+        single = a.inputs[0]
+        # A combined 'mesh.' overlay holds a surface as well, but is given for
+        # its values
+        if _parse_mesh_combined_overlay(single) is not None or (
+                not is_mesh(single) and is_overlay_file(single)):
+            overlay = single
+            mesh_left = convert_filename_to_mesh(single)
         else:
-            mesh_left_resolved = single
-            overlay_single_from_pos = None
-    elif len(pos_inputs) > 1:
-        # Split inputs: collect any .gii that are real meshes, and treat other inputs as overlays
-        mesh_candidates: List[str] = []
-        non_mesh_inputs: List[str] = []
-        for pth in pos_inputs:
-            # Use fast name-based heuristic first to avoid reading every file.
-            # Fall back to content inspection only when the name is ambiguous;
-            # that also catches FreeSurfer surfaces (lh.pial), which have no
-            # extension to go by.
-            if _is_gifti_mesh_by_name(pth) or is_gifti_mesh_file(pth):
-                mesh_candidates.append(pth)
-            else:
-                non_mesh_inputs.append(pth)
-        if mesh_candidates:
-            # pick first mesh candidate as mesh; do not force the others as overlays
-            mesh_left_resolved = mesh_candidates[0]
-            meshes_from_pos = list(mesh_candidates)
-            # Be permissive: treat any remaining positional args as overlays, even if
-            # naming heuristics fail, so that multiple overlays are never dropped.
-            overlays_from_pos = list(non_mesh_inputs)
-        else:
-            overlays_from_pos = pos_inputs
-            try:
-                mesh_left_resolved = convert_filename_to_mesh(overlays_from_pos[0])
-            except Exception:
-                mesh_left_resolved = overlays_from_pos[0]
-    else:
-        # no positional inputs; mesh will be chosen later via GUI
-        mesh_left_resolved = ''
+            mesh_left = single
+    elif a.inputs:
+        meshes = [path for path in a.inputs if is_mesh(path)]
+        # Everything else is an overlay, whatever its name, so that none is dropped
+        overlays = [path for path in a.inputs if path not in meshes] or overlays
+        mesh_left = meshes[0] if meshes else ''
+    if overlays:
+        overlay = None
+    first = overlays[0] if overlays else overlay
+    if first and not mesh_left:
+        mesh_left = convert_filename_to_mesh(first)
 
-    # Priority for overlays: positional list > --overlays > --overlay
-    overlay_list_final: List[str] = overlays_from_pos or (a.overlays or [])
-    # Prefer an explicit list; else use single overlay from positional if detected; else --overlay flag
-    overlay_single_final: Optional[str] = None
-    if not overlay_list_final:
-        overlay_single_final = (locals().get('overlay_single_from_pos')
-                                if 'overlay_single_from_pos' in locals() and locals()['overlay_single_from_pos']
-                                else a.overlay)
-
-    # If mesh could not be resolved from positional inputs, attempt to derive it
-    # from the first overlay supplied via -overlays or -overlay.
-    if (not mesh_left_resolved) and overlay_list_final:
-        try:
-            mesh_left_resolved = convert_filename_to_mesh(overlay_list_final[0])
-        except Exception:
-            mesh_left_resolved = overlay_list_final[0]
-    elif (not mesh_left_resolved) and overlay_single_final:
-        try:
-            mesh_left_resolved = convert_filename_to_mesh(overlay_single_final)
-        except Exception:
-            mesh_left_resolved = overlay_single_final
-
-    # Map legacy -stats flag into title_mode if specified
-    title_mode_arg = getattr(a, 'title_mode', 'shape')
-    if getattr(a, 'stats', False):
-        title_mode_arg = 'stats'
     return Options(
-        mesh_left=mesh_left_resolved,
-        meshes=meshes_from_pos,
-        overlay=overlay_single_final,
-        overlays=overlay_list_final,
+        mesh_left=mesh_left,
+        meshes=meshes,
+        overlay=overlay,
+        overlays=overlays,
         overlay_bkg=a.overlay_bkg,
-        volume=getattr(a, 'volume', None),
+        volume=a.volume,
         range=tuple(a.range),
         range_bkg=tuple(a.range_bkg),
         clip=tuple(a.clip),
@@ -2384,19 +2000,19 @@ def parse_args(argv: List[str]) -> Options:
         output=a.output,
         fontsize=a.fontsize,
         opacity=a.opacity,
-    stats=bool(a.stats),
-    title_mode=title_mode_arg,
-        inverse=bool(a.inverse),
-        colorbar=bool(a.colorbar),
+        stats=a.stats,
+        title_mode='stats' if a.stats else a.title_mode,
+        inverse=a.inverse,
+        colorbar=a.colorbar,
         discrete=d,
-        log=bool(a.log),
-        white=bool(a.white),
-        panel=bool(a.panel),
+        log=a.log,
+        white=a.white,
+        panel=a.panel,
         colormap=cm,
-        fix_scaling=bool(a.fix_scaling),
-        free_zoom=bool(getattr(a, 'free_zoom', False)),
+        fix_scaling=a.fix_scaling,
+        free_zoom=a.free_zoom,
         sampling=a.sampling,
-        views=int(getattr(a, 'views', 6)),
+        views=a.views,
     )
 
 # ---- Control Panel ----
@@ -2440,11 +2056,14 @@ class Viewer(QtWidgets.QMainWindow):
         #: under the overlay name they are listed with; see map_volume
         self._mapped: dict = {}
         self.mapped_volume: Optional[str] = None
-        #: Whether the overlay asked for last could not be loaded
-        self.overlay_failed = False
+        #: Whether something the user asked for could not be shown; see _warn
+        self.failed = False
         self._y_shift_l: float = 0.0
         self._y_shift_r: float = 0.0
         self._hist_win = None  # histogram window reference
+        self._volume_windows: List[VolumeViewerWindow] = []
+        self.scalar_bar: Optional[vtkScalarBarActor] = None
+        self._scalar_bar_added = False
         # Mesh navigation state (when multiple input meshes and no overlay)
         self.mesh_list: List[str] = list(self.opts.meshes or [])
         self.current_mesh_index: int = 0
@@ -2457,37 +2076,22 @@ class Viewer(QtWidgets.QMainWindow):
         self.frame.setLayout(self.vl); self.setCentralWidget(self.frame)
         self.vtk_widget = QVTKRenderWindowInteractor(self.frame); self.vl.addWidget(self.vtk_widget)
         # Ensure Qt uses a native window for the GL surface on macOS
-        try:
-            self.vtk_widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        except Exception:
-            try:
-                self.vtk_widget.setAttribute(Qt.WA_NativeWindow, True)
-            except Exception:
-                pass
+        self.vtk_widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         # Ensure the VTK widget can accept keyboard focus
-        try:
-            self.vtk_widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        except Exception:
-            self.vtk_widget.setFocusPolicy(Qt.StrongFocus)
+        self.vtk_widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.ren = vtkRenderer(); self.ren.SetBackground(1,1,1) if self.opts.white else self.ren.SetBackground(0,0,0)
         self._setup_lighting()
-        self.rw: vtkRenderWindow = self.vtk_widget.GetRenderWindow();
-        try:
-            self.rw.SetMultiSamples(0)
-            self.rw.SetAlphaBitPlanes(0)
-        except Exception:
-            pass
+        self.rw: vtkRenderWindow = self.vtk_widget.GetRenderWindow()
+        self.rw.SetMultiSamples(0)
+        self.rw.SetAlphaBitPlanes(0)
         # Use two layers: main 3D in layer 0, UI (colorbar) in layer 1 to keep camera bounds stable
         self.rw.SetNumberOfLayers(2)
         self.ren.SetLayer(0)
         self.rw.AddRenderer(self.ren)
         self.ren_ui = vtkRenderer(); self.ren_ui.SetLayer(1); self.ren_ui.SetInteractive(0)
         # Match UI renderer background to transparent overlay-like look
-        try:
-            self.ren_ui.SetBackgroundAlpha(0.0)
-        except Exception:
-            pass
+        self.ren_ui.SetBackgroundAlpha(0.0)
         self.rw.AddRenderer(self.ren_ui)
 
         # interactor style
@@ -2495,16 +2099,9 @@ class Viewer(QtWidgets.QMainWindow):
     def _build_interaction(self):
         """Interactor, the keys and zoom the viewer claims, picking."""
         self.iren: vtkRenderWindowInteractor = self.rw.GetInteractor()
-        style = CustomInteractorStyle()
-        self.iren.SetInteractorStyle(style)
-        # The viewer handles its own keys here.  Overriding the style's
-        # OnKeyPress would not do: the interactor dispatches to the C++
-        # implementation, which knows nothing about a Python subclass — so the
-        # event has to be taken away from the style by aborting it, otherwise
-        # VTK acts on it as well (its 'r' resets the camera, which used to
-        # throw away the rotation the viewer had just applied).
+        self.iren.SetInteractorStyle(vtkInteractorStyleTrackballCamera())
         # The viewer's own keys are taken away from the style, or VTK acts on
-        # them as well — its 'r' resets the camera, undoing the rotation the
+        # them as well: its 'r' resets the camera, undoing the rotation the
         # viewer just applied.  Most of those act on OnChar, not on the press.
         self._key_callbacks: List = []
         ours = lambda: self._pressed_key() in VIEWER_KEYS
@@ -2540,11 +2137,7 @@ class Viewer(QtWidgets.QMainWindow):
         self.actor_border_r: Optional[vtkActor] = None
 
         def _on_left_click(_obj, _evt):
-            try:
-                x, y = self.iren.GetEventPosition()
-            except Exception:
-                return
-            mm = self._surface_click_to_mm(x, y)
+            mm = self._surface_click_to_mm(*self.iren.GetEventPosition())
             if mm is not None:
                 self._set_surface_cursor(mm)
                 self._broadcast_world_pick(mm)
@@ -2559,17 +2152,7 @@ class Viewer(QtWidgets.QMainWindow):
         if self.opts.mesh_left:
             # Check if the input is an overlay file or mesh file
             input_path = Path(self.opts.mesh_left)
-            # If path does not exist in current CWD, try ORIGINAL_CWD from wrapper
             if not input_path.exists():
-                try:
-                    orig = os.environ.get('ORIGINAL_CWD')
-                    if orig:
-                        cand = Path(orig) / Path(self.opts.mesh_left)
-                        if cand.exists():
-                            input_path = cand
-                except Exception:
-                    pass
-            if not input_path.exists(): 
                 raise FileNotFoundError(f"File not found: {input_path}")
             # Determine if input is an overlay file; but let .gii meshes pass through.
             # Combined 'mesh.' files contain geometry AND scalars — treat as overlay.
@@ -2581,16 +2164,6 @@ class Viewer(QtWidgets.QMainWindow):
                 # Input is an overlay file, find the corresponding mesh
                 mesh_path = convert_filename_to_mesh(str(input_path))
                 mesh_path_obj = Path(mesh_path)
-                # If derived path is relative and not found, try ORIGINAL_CWD
-                if not mesh_path_obj.exists():
-                    try:
-                        orig = os.environ.get('ORIGINAL_CWD')
-                        if orig:
-                            cand = Path(orig) / mesh_path
-                            if cand.exists():
-                                mesh_path_obj = cand
-                    except Exception:
-                        pass
                 if not mesh_path_obj.exists():
                     raise FileNotFoundError(f"Corresponding mesh file not found: {mesh_path}")
                 left_mesh_path = mesh_path_obj
@@ -2606,24 +2179,10 @@ class Viewer(QtWidgets.QMainWindow):
             self._y_shift_l = self._shift_y_to(self.poly_l) or 0.0
             if self.poly_r is not None:
                 self._y_shift_r = self._shift_y_to(self.poly_r) or 0.0
-            # Initialize mesh navigation list/index so Left/Right can switch meshes when no overlay
-            try:
-                if not self.mesh_list:
-                    self.mesh_list = [str(left_mesh_path)]
-                else:
-                    left_str = str(left_mesh_path)
-                    if left_str not in self.mesh_list:
-                        self.mesh_list.insert(0, left_str)
-                self.current_mesh_index = max(0, self.mesh_list.index(str(left_mesh_path)))
-            except Exception:
-                self.mesh_list = [str(left_mesh_path)]
-                self.current_mesh_index = 0
-
-        # Background curvature
-        self.curv_l = vtkCurvatures(); self.curv_l.SetInputData(self.poly_l); self.curv_l.SetCurvatureTypeToMean(); self.curv_l.Update()
-        self.curv_r = None
-        if self.poly_r is not None:
-            self.curv_r = vtkCurvatures(); self.curv_r.SetInputData(self.poly_r); self.curv_r.SetCurvatureTypeToMean(); self.curv_r.Update()
+            # Mesh navigation: Left/Right switch meshes when there is no overlay
+            if str(left_mesh_path) not in self.mesh_list:
+                self.mesh_list.insert(0, str(left_mesh_path))
+            self.current_mesh_index = self.mesh_list.index(str(left_mesh_path))
 
         # Optional background scalars
         self.bkg_scalar_l = None; self.bkg_scalar_r = None
@@ -2640,14 +2199,25 @@ class Viewer(QtWidgets.QMainWindow):
                     self.poly_r.GetNumberOfPoints(),
                 )
 
-        self.curv_l_out = self.curv_l.GetOutput();  
-        if self.bkg_scalar_l is not None: self.curv_l_out.GetPointData().SetScalars(self.bkg_scalar_l)
-        self.curv_r_out = None
-        if self.curv_r is not None:
-            self.curv_r_out = self.curv_r.GetOutput();
-            if self.bkg_scalar_r is not None: self.curv_r_out.GetPointData().SetScalars(self.bkg_scalar_r)
+        self._compute_curvature()
 
-        # Overlay range (must be known before any LUT/clip computation)
+    def _compute_curvature(self):
+        """Mean curvature of both surfaces, with the background scalars over it."""
+        self.curv_l, self.curv_l_out = self._curvature(self.poly_l, self.bkg_scalar_l)
+        self.curv_r = self.curv_r_out = None
+        if self.poly_r is not None:
+            self.curv_r, self.curv_r_out = self._curvature(self.poly_r, self.bkg_scalar_r)
+
+    @staticmethod
+    def _curvature(poly, scalars=None) -> tuple:
+        """The curvature filter of *poly* and its output, which shows *scalars* if given."""
+        filt = vtkCurvatures()
+        filt.SetInputData(poly)
+        filt.SetCurvatureTypeToMean()
+        filt.Update()
+        if scalars is not None:
+            filt.GetOutput().GetPointData().SetScalars(scalars)
+        return filt, filt.GetOutput()
 
     def _prepare_colours(self):
         """Value ranges and the lookup tables built from them."""
@@ -2660,16 +2230,7 @@ class Viewer(QtWidgets.QMainWindow):
 
         # Actors and LUTs
         self._actors: List[vtkActor] = []
-        self.lut_overlay_l = get_lookup_table(self.opts.colormap, self.opts.opacity)
-        self.lut_overlay_r = get_lookup_table(self.opts.colormap, self.opts.opacity)
-        # If inverse is requested, flip the LUTs (do not modify data/ranges)
-        if self.opts.inverse:
-            self._invert_lut(self.lut_overlay_l)
-            self._invert_lut(self.lut_overlay_r)
-        # Apply discrete bands to overlay LUTs if requested
-        self._apply_discrete_to_overlay_lut(self.lut_overlay_l)
-        self._apply_discrete_to_overlay_lut(self.lut_overlay_r)
-        # Clip transparency is applied further below, once the overlay range is final
+        self._rebuild_overlay_lut()
         # The underlay is shading, not data: a band of greys rather than the
         # full black-to-white ramp, so sulci and gyri read as a relief and the
         # overlay colours stay the brightest thing on the surface
@@ -2720,14 +2281,6 @@ class Viewer(QtWidgets.QMainWindow):
             # After initial load, enforce again since scalars are present now
             self._enforce_fix_scaling_policy()
 
-        # Overlay range (auto if unset)
-        if not (self.overlay_range[1] > self.overlay_range[0]) and (self.scal_l is not None):
-            r = [0.0,0.0]; self.poly_l.GetScalarRange(r); self.overlay_range = r
-
-        # Apply clip transparency to overlay LUTs (values inside clip become transparent).
-        # Done here so the clip window is mapped against the final overlay range.
-        self._apply_clip_to_overlay_luts()
-
         # Mappers/actors for whichever hemispheres carry data
         self._ensure_hemisphere_actors()
 
@@ -2735,8 +2288,6 @@ class Viewer(QtWidgets.QMainWindow):
         self._build_montage()
 
         # Colorbar: create once and attach/detach based on option
-        self.scalar_bar = None
-        self._scalar_bar_added = False
         self._ensure_colorbar()
         has_overlay_initial = (self.scal_l is not None or self.scal_r is not None)
         self._colorbar_intent = bool(self.opts.colorbar)
@@ -2747,7 +2298,6 @@ class Viewer(QtWidgets.QMainWindow):
             self._detach_colorbar()
         # Defer initial render/camera setup until the Qt event loop is running
         self._cam_state = None
-        self._base_cam_state = None
 
         # Right-side control panel (dock)
 
@@ -2823,14 +2373,14 @@ class Viewer(QtWidgets.QMainWindow):
             self.actor_bkg_l = _new_actor(self.curv_l_out, self.lut_bkg, self.range_bkg, AMBIENT_UNDERLAY)
             created = True
         if self.actor_ov_l is None and self.scal_l is not None and self.poly_l is not None:
-            self.actor_ov_l = _new_actor(self.poly_l, self.lut_overlay_l, self.overlay_range, AMBIENT_OVERLAY)
+            self.actor_ov_l = _new_actor(self.poly_l, self.lut_overlay, self.overlay_range, AMBIENT_OVERLAY)
             created = True
         if (self.actor_bkg_r is None and self.poly_r is not None
                 and getattr(self, 'curv_r_out', None) is not None):
             self.actor_bkg_r = _new_actor(self.curv_r_out, self.lut_bkg, self.range_bkg, AMBIENT_UNDERLAY)
             created = True
         if self.actor_ov_r is None and self.scal_r is not None and self.poly_r is not None:
-            self.actor_ov_r = _new_actor(self.poly_r, self.lut_overlay_r, self.overlay_range, AMBIENT_OVERLAY)
+            self.actor_ov_r = _new_actor(self.poly_r, self.lut_overlay, self.overlay_range, AMBIENT_OVERLAY)
             created = True
         return created
 
@@ -2950,10 +2500,7 @@ class Viewer(QtWidgets.QMainWindow):
         for attr in ('_montage_bkg', '_montage_ov', '_montage_border'):
             for actor in (getattr(self, attr, None) or []):
                 if actor is not None:
-                    try:
-                        self.ren.RemoveActor(actor)
-                    except Exception:
-                        pass
+                    self.ren.RemoveActor(actor)
         # Keep track of clones per view index for selective operations (e.g., key 'b')
         self._montage_bkg: List[Optional[vtkActor]] = [None] * views
         self._montage_ov: List[Optional[vtkActor]] = [None] * views
@@ -3070,19 +2617,7 @@ class Viewer(QtWidgets.QMainWindow):
         self._y_shift_l = self._shift_y_to(self.poly_l) or 0.0
         self._y_shift_r = (self._shift_y_to(self.poly_r) or 0.0) if self.poly_r is not None else 0.0
 
-        # Curvature / background scalars
-        self.curv_l = vtkCurvatures(); self.curv_l.SetInputData(self.poly_l)
-        self.curv_l.SetCurvatureTypeToMean(); self.curv_l.Update()
-        self.curv_l_out = self.curv_l.GetOutput()
-        if self.bkg_scalar_l is not None:
-            self.curv_l_out.GetPointData().SetScalars(self.bkg_scalar_l)
-        self.curv_r = None; self.curv_r_out = None
-        if self.poly_r is not None:
-            self.curv_r = vtkCurvatures(); self.curv_r.SetInputData(self.poly_r)
-            self.curv_r.SetCurvatureTypeToMean(); self.curv_r.Update()
-            self.curv_r_out = self.curv_r.GetOutput()
-            if self.bkg_scalar_r is not None:
-                self.curv_r_out.GetPointData().SetScalars(self.bkg_scalar_r)
+        self._compute_curvature()
 
         # The overlay values belong to the vertices, not to the surface they
         # were loaded on: a switch from central to inflated keeps them, as
@@ -3255,7 +2790,7 @@ class Viewer(QtWidgets.QMainWindow):
         each of them again, and the second one used to replace the first —
         under the intensities mapped for the first, which then fit nothing.
         """
-        return any(_same_file(path, shown) for shown in (
+        return any(same_file(path, shown) for shown in (
             self.opts.mesh_left, self.atlas_path, self.opts.overlay,
             *(self.overlay_list or []), *(self.mesh_list or [])))
 
@@ -3365,38 +2900,31 @@ class Viewer(QtWidgets.QMainWindow):
         return f"{name} ({self.current_mesh_index + 1}/{len(meshes)})"
 
     def _post_init_render(self):
-        try:
-            self.vtk_widget.Initialize()
-            self.vtk_widget.setFocus()
-        except Exception:
-            pass
-        try:
-            self._fit_camera()
-            self._base_cam_state = dict(self._cam_state) if self._cam_state else None
-            if not self.opts.overlay:
-                if self._startup_atlas and self.atlas_path:
-                    # the annotation given on the command line is what is shown
-                    self.setWindowTitle(self.opts.title or _title_from_path(self.atlas_path))
-                else:
-                    self.setWindowTitle(self._mesh_title(self.opts.mesh_left or ""))
-            self._render()
-        except Exception:
-            pass
+        self.vtk_widget.Initialize()
+        self.vtk_widget.setFocus()
+        self._fit_camera()
+        if not self.opts.overlay:
+            if self._startup_atlas and self.atlas_path:
+                # the annotation given on the command line is what is shown
+                self.setWindowTitle(self.opts.title or _title_from_path(self.atlas_path))
+            else:
+                self.setWindowTitle(self._mesh_title(self.opts.mesh_left or ""))
+        self._render()
         # Batch mode: -output writes the rendered view and terminates, so the
         # viewer can be scripted over many files without user interaction.
-        if getattr(self.opts, 'output', None):
+        if self.opts.output:
             QTimer.singleShot(0, self._save_and_quit)
 
     def _save_and_quit(self):
         """Write the screenshot requested via -output and close the application.
 
-        Without the overlay it was asked for there is no picture, as with
-        CAT_VolView, and the exit status is 1.
+        When something it was asked for cannot be shown there is no picture, as
+        with CAT_VolView, and the exit status is 1.
         """
         status = 0
         try:
-            if self.overlay_failed:
-                raise RuntimeError("the overlay could not be loaded")
+            if self.failed:
+                raise RuntimeError("not everything asked for could be shown")
             self._render()
             self.save_png(self.opts.output)
         except Exception as e:
@@ -3510,22 +3038,13 @@ class Viewer(QtWidgets.QMainWindow):
         self.ctrl.bkg_max.setValue(float(self.range_bkg[1]))
         self.ctrl.opacity.setValue(int(self.opts.opacity * 100))
         # Populate overlay selector with current overlays and selection
-        try:
-            self.ctrl.overlay_combo.clear()
-            # If multiple overlays are provided, list them all for direct selection
-            if self.overlay_list:
-                for p in self.overlay_list:
-                    self.ctrl.overlay_combo.addItem(p)
-                self.ctrl.overlay_combo.setCurrentIndex(0)
-                self._update_overlay_info()
-            else:
-                # Fall back to a single path if present
-                single = self.opts.overlay or ""
-                if single:
-                    self.ctrl.overlay_combo.addItem(single)
-                self.ctrl.overlay_combo.setEditText(single)
-        except Exception:
-            pass
+        self.ctrl.overlay_combo.clear()
+        self.ctrl.overlay_combo.addItems(self.overlay_list)
+        if self.overlay_list:
+            self.ctrl.overlay_combo.setCurrentIndex(0)
+            self._update_overlay_info()
+        else:
+            self.ctrl.overlay_combo.setEditText("")
         # Initialize control states (ensure clean ASCII spaces for indentation)
         self.ctrl.cb_colorbar.setChecked(self.opts.colorbar)
         self.ctrl.set_threshold_visible(self._uses_logp_scale())
@@ -3534,16 +3053,9 @@ class Viewer(QtWidgets.QMainWindow):
         self.ctrl.cb_inverse.setChecked(self.opts.inverse)
         self.ctrl.cb_fix_scaling.setChecked(self.opts.fix_scaling)
         # Histogram toggle initial state (off)
-        try:
-            self.ctrl.cb_histogram.setChecked(False)
-        except Exception:
-            pass
+        self.ctrl.cb_histogram.setChecked(False)
         # Initialize colormap selector based on self.opts.colormap
-        cm_index_map = {JET: 0, HOT: 1, FIRE: 2, BIPOLAR: 3, GRAY: 4, C1: 5, C2: 6, C3: 7}
-        try:
-            self.ctrl.colormap.setCurrentIndex(cm_index_map.get(self.opts.colormap, 0))
-        except Exception:
-            pass
+        self.ctrl.colormap.setCurrentIndex(COLORMAP_ORDER.index(self.opts.colormap))
         # Initialize discrete checkbox from self.opts (consider non-zero as on)
         if hasattr(self.ctrl, 'cb_discrete'):
             disc = int(getattr(self.opts, 'discrete', 0) or 0)
@@ -3568,69 +3080,24 @@ class Viewer(QtWidgets.QMainWindow):
         """The overlay combo and the button beside it."""
         self.ctrl.overlay_btn.clicked.connect(self._pick_overlay)
         # Open NIfTI volume in orthogonal view window
-        try:
-            self.ctrl.volume_btn.clicked.connect(self._open_volume_dialog)
-        except Exception:
-            pass
+        self.ctrl.volume_btn.clicked.connect(self._open_volume_dialog)
         # Auto-load overlay when selection changes
-        try:
-            self.ctrl.overlay_combo.currentIndexChanged.connect(self._on_overlay_combo_changed)
-        except Exception:
-            pass
+        self.ctrl.overlay_combo.currentIndexChanged.connect(self._on_overlay_combo_changed)
         # Auto-load overlay when edit text changes (Enter or focus leave)
-        try:
-            self.ctrl.overlay_combo.lineEdit().editingFinished.connect(self._on_overlay_combo_edited)
-        except Exception:
-            pass
+        self.ctrl.overlay_combo.lineEdit().editingFinished.connect(self._on_overlay_combo_edited)
         # Colormap selection handler
 
     def _wire_appearance(self):
         """Colormap, discrete levels, opacity, colorbar, inversion, histogram."""
         def _on_colormap_changed(idx: int):
-            # Map UI index back to enum
-            idx_to_cm = {0: JET, 1: HOT, 2: FIRE, 3: BIPOLAR, 4: GRAY, 5: C1, 6: C2, 7: C3}
-            self.opts.colormap = idx_to_cm.get(int(idx), JET)
-            # Rebuild LUTs respecting inverse and discrete
-            self.lut_overlay_l = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            self.lut_overlay_r = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            if self.opts.inverse:
-                self._invert_lut(self.lut_overlay_l)
-                self._invert_lut(self.lut_overlay_r)
-            self._apply_discrete_to_overlay_lut(self.lut_overlay_l)
-            self._apply_discrete_to_overlay_lut(self.lut_overlay_r)
-            self._apply_clip_to_overlay_luts()
-            if self.actor_ov_l is not None:
-                self.actor_ov_l.GetMapper().SetLookupTable(self.lut_overlay_l)
-            if self.actor_ov_r is not None:
-                self.actor_ov_r.GetMapper().SetLookupTable(self.lut_overlay_r)
-            if self.opts.colorbar:
-                self._ensure_colorbar()
+            self.opts.colormap = COLORMAP_ORDER[idx]
+            self._recolour_overlay()
             self._render()
         self.ctrl.colormap.currentIndexChanged.connect(_on_colormap_changed)
         if hasattr(self.ctrl, 'cb_discrete'):
             def _on_discrete_toggled(checked: bool):
-                # Use 2 levels by default when checked
                 self.opts.discrete = 16 if checked else 0
-                # Rebuild overlay LUTs with new discrete setting
-                self.lut_overlay_l = get_lookup_table(self.opts.colormap, self.opts.opacity)
-                self.lut_overlay_r = get_lookup_table(self.opts.colormap, self.opts.opacity)
-                if self.opts.inverse:
-                    self._invert_lut(self.lut_overlay_l)
-                    self._invert_lut(self.lut_overlay_r)
-                self._apply_discrete_to_overlay_lut(self.lut_overlay_l)
-                self._apply_discrete_to_overlay_lut(self.lut_overlay_r)
-                # Reapply clip transparency so values inside clip window stay transparent
-                self._apply_clip_to_overlay_luts()
-                if self.actor_ov_l is not None:
-                    self.actor_ov_l.GetMapper().SetLookupTable(self.lut_overlay_l)
-                    if self.overlay_range[1] > self.overlay_range[0]:
-                        self.actor_ov_l.GetMapper().SetScalarRange(self.overlay_range)
-                if self.actor_ov_r is not None:
-                    self.actor_ov_r.GetMapper().SetLookupTable(self.lut_overlay_r)
-                    if self.overlay_range[1] > self.overlay_range[0]:
-                        self.actor_ov_r.GetMapper().SetScalarRange(self.overlay_range)
-                if self.opts.colorbar:
-                    self._ensure_colorbar()
+                self._recolour_overlay()
                 self._render()
             self.ctrl.cb_discrete.toggled.connect(_on_discrete_toggled)
 
@@ -3642,13 +3109,7 @@ class Viewer(QtWidgets.QMainWindow):
             r0 = float(self.ctrl.range_min.value()); r1 = float(self.ctrl.range_max.value())
             if r1 > r0:
                 self.overlay_range = [r0, r1]
-                for actor in (self.actor_ov_l, self.actor_ov_r):
-                    if actor:
-                        actor.GetMapper().SetScalarRange(self.overlay_range)
-                if self.scalar_bar is not None:
-                    lut_cb = self.scalar_bar.GetLookupTable()
-                    if lut_cb is not None:
-                        lut_cb.SetTableRange(self.overlay_range)
+                self._recolour_overlay()
                 self._render()
         self.ctrl.range_min.valueChanged.connect(lambda _=None: _on_overlay_range_changed())
         self.ctrl.range_max.valueChanged.connect(lambda _=None: _on_overlay_range_changed())
@@ -3672,21 +3133,7 @@ class Viewer(QtWidgets.QMainWindow):
         # Live: opacity
         def _on_opacity_changed(val: int):
             self.opts.opacity = max(0.0, min(1.0, float(val)/100.0))
-            self.lut_overlay_l = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            self.lut_overlay_r = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            if self.opts.inverse:
-                self._invert_lut(self.lut_overlay_l)
-                self._invert_lut(self.lut_overlay_r)
-            self._apply_discrete_to_overlay_lut(self.lut_overlay_l)
-            self._apply_discrete_to_overlay_lut(self.lut_overlay_r)
-            # Reapply clip transparency after opacity change
-            self._apply_clip_to_overlay_luts()
-            if self.actor_ov_l is not None:
-                self.actor_ov_l.GetMapper().SetLookupTable(self.lut_overlay_l)
-            if self.actor_ov_r is not None:
-                self.actor_ov_r.GetMapper().SetLookupTable(self.lut_overlay_r)
-            if self.opts.colorbar:
-                self._ensure_colorbar()
+            self._recolour_overlay()
             self._render()
         self.ctrl.opacity.valueChanged.connect(_on_opacity_changed)
 
@@ -3695,18 +3142,12 @@ class Viewer(QtWidgets.QMainWindow):
             self.opts.colorbar = bool(checked)
             # Ensure the actor exists and is up to date, then attach/detach
             self._ensure_colorbar()
-            if bool(checked):
+            if checked:
                 self._attach_colorbar()
             else:
                 self._detach_colorbar()
-            # Keep control states in sync with colorbar visibility
-            try:
-                en = bool(checked) and self.ctrl.cb_colorbar.isEnabled()
-                # Title only matters when colorbar is visible
-                self.ctrl.title_mode.setEnabled(en)
-                # Discrete remains enabled independent of colorbar visibility
-            except Exception:
-                pass
+            # The title only matters when the colorbar is visible
+            self.ctrl.title_mode.setEnabled(checked and self.ctrl.cb_colorbar.isEnabled())
             self._render()
         self.ctrl.cb_colorbar.toggled.connect(_on_colorbar_toggled)
 
@@ -3723,7 +3164,7 @@ class Viewer(QtWidgets.QMainWindow):
             if bool(self.opts.inverse) == bool(checked):
                 return
             self.opts.inverse = bool(checked)
-            self._apply_inverse()
+            self._recolour_overlay()
             self._render()
         self.ctrl.cb_inverse.toggled.connect(_on_inverse_toggled)
 
@@ -3739,15 +3180,8 @@ class Viewer(QtWidgets.QMainWindow):
                     r = [0.0, 0.0]
                     self.poly_l.GetScalarRange(r)
                     self.overlay_range = [float(r[0]), float(r[1])] if r[1] > r[0] else self.overlay_range
-            # Apply to actors and UI
-            for actor in (self.actor_ov_l, self.actor_ov_r):
-                if actor and self.overlay_range[1] > self.overlay_range[0]:
-                    actor.GetMapper().SetScalarRange(self.overlay_range)
-            if hasattr(self, 'ctrl') and self.overlay_range[1] > self.overlay_range[0]:
-                self.ctrl.range_min.setValue(float(self.overlay_range[0]))
-                self.ctrl.range_max.setValue(float(self.overlay_range[1]))
-            if self.opts.colorbar:
-                self._ensure_colorbar()
+            self._show_overlay_range()
+            self._recolour_overlay()
             self._render()
         self.ctrl.cb_fix_scaling.toggled.connect(_on_fix_scaling_toggled)
 
@@ -3768,21 +3202,7 @@ class Viewer(QtWidgets.QMainWindow):
             # threshold moves the lower end with it, the way cat_surf_results
             # sets clim right after clip.  A range the user asked for is kept.
             self._rescale_overlay_to_clip()
-            # Re-apply clip by updating LUT alpha (no data mutation)
-            self.lut_overlay_l = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            self.lut_overlay_r = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            if self.opts.inverse:
-                self._invert_lut(self.lut_overlay_l)
-                self._invert_lut(self.lut_overlay_r)
-            self._apply_discrete_to_overlay_lut(self.lut_overlay_l)
-            self._apply_discrete_to_overlay_lut(self.lut_overlay_r)
-            self._apply_clip_to_overlay_luts()
-            if self.actor_ov_l is not None:
-                self.actor_ov_l.GetMapper().SetLookupTable(self.lut_overlay_l)
-            if self.actor_ov_r is not None:
-                self.actor_ov_r.GetMapper().SetLookupTable(self.lut_overlay_r)
-            if self.opts.colorbar:
-                self._ensure_colorbar()
+            self._recolour_overlay()
             # Keep the threshold entry in sync when the clip is edited by hand
             self.ctrl.set_threshold_from_clip(self.opts.clip)
             self._render()
@@ -3794,10 +3214,7 @@ class Viewer(QtWidgets.QMainWindow):
         # Threshold for -log10(p) overlays: hides everything below it, which is
         # the clip window the spin boxes above show
         def _on_threshold_changed(index: int):
-            try:
-                value = LOGP_THRESHOLDS[int(index)][1]
-            except Exception:
-                return
+            value = LOGP_THRESHOLDS[index][1]
             self.ctrl.clip_min.blockSignals(True); self.ctrl.clip_max.blockSignals(True)
             self.ctrl.clip_min.setValue(-value)
             self.ctrl.clip_max.setValue(value)
@@ -3864,25 +3281,14 @@ class Viewer(QtWidgets.QMainWindow):
             action.triggered.connect(lambda _c=False, k=key: self.set_sampling(k))
 
         # Add a single QShortcut on the main window (Ctrl+D -> mapped to Cmd+D on macOS)
-        try:
-            self._dock_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
-            try:
-                self._dock_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
-            except Exception:
-                self._dock_shortcut.setContext(Qt.ApplicationShortcut)
-            self._dock_shortcut.activated.connect(lambda: (
-                self._toggle_controls(not self.dock_controls.isVisible())
-                if hasattr(self, 'dock_controls') and self.dock_controls is not None else None
-            ))
-        except Exception:
-            pass
+        self._dock_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        self._dock_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._dock_shortcut.activated.connect(
+            lambda: self._toggle_controls(not self.dock_controls.isVisible()))
 
         # Auto-open volume if provided via CLI
-        try:
-            if getattr(self.opts, 'volume', None):
-                self._open_volume(self.opts.volume)
-        except Exception as e:
-            print(f"Failed to open volume '{self.opts.volume}': {e}")
+        if self.opts.volume:
+            self._open_volume(self.opts.volume)
 
     # ---------- what is under the cursor ----------
     def _pick_value(self, side: int, vertex: int) -> Optional[float]:
@@ -3892,10 +3298,7 @@ class Viewer(QtWidgets.QMainWindow):
             return None
         if vertex >= scalars.GetNumberOfTuples():
             return None
-        try:
-            return float(scalars.GetTuple1(int(vertex)))
-        except Exception:
-            return None
+        return float(scalars.GetTuple1(int(vertex)))
 
     def set_atlas(self, path: Optional[str], colours: Optional[bool] = None):
         """Name the region under the cursor using the annotation *path*.
@@ -4032,12 +3435,6 @@ class Viewer(QtWidgets.QMainWindow):
     def _build_border_actors(self):
         """One actor per hemisphere holding the atlas boundaries."""
         for attribute in ('actor_border_l', 'actor_border_r'):
-            actor = getattr(self, attribute, None)
-            if actor is not None:
-                try:
-                    self.ren.RemoveActor(actor)
-                except Exception:
-                    pass
             setattr(self, attribute, None)
         if not (self.show_borders and self._atlas):
             return
@@ -4056,11 +3453,8 @@ class Viewer(QtWidgets.QMainWindow):
             # VTK's default for lines (-66000) is far larger and lets the
             # borders inside the sulci show through the gyri in front of them,
             # which fills the view with lines cat_surf_results does not draw.
-            try:
-                mapper.SetResolveCoincidentTopologyToPolygonOffset()
-                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -1.0)
-            except Exception:
-                pass
+            mapper.SetResolveCoincidentTopologyToPolygonOffset()
+            mapper.SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -1.0)
             actor = vtkActor()
             actor.SetMapper(mapper)
             actor.GetProperty().SetColor(0.0, 0.0, 0.0)   # black, as in CAT12
@@ -4157,19 +3551,12 @@ class Viewer(QtWidgets.QMainWindow):
         if getattr(self, '_user_set_range', False) or self.opts.fix_scaling:
             return
         scaled = self._auto_overlay_range()
-        if scaled is None or not (scaled[1] > scaled[0]):
+        if scaled is None or not scaled[1] > scaled[0]:
             return
         self.overlay_range = list(scaled)
-        for actor in (self.actor_ov_l, self.actor_ov_r):
-            if actor is not None:
-                actor.GetMapper().SetScalarRange(self.overlay_range)
-        self._apply_clip_to_overlay_luts()
         if hasattr(self, 'ctrl'):
-            try:
-                self.ctrl.set_overlay_bounds(*self.overlay_range)
-                self._show_overlay_range()
-            except Exception:
-                pass
+            self.ctrl.set_overlay_bounds(*self.overlay_range)
+            self._show_overlay_range()
 
     def _show_overlay_range(self):
         """Put ``overlay_range`` into the spin boxes and sliders of the panel.
@@ -4254,8 +3641,8 @@ class Viewer(QtWidgets.QMainWindow):
                         self.bkg_scalar_l, self.bkg_scalar_r = order_by_hemisphere(
                             str(path), self.bkg_scalar_l, read_scalars(str(other)))
                 except Exception as exc:
-                    QtWidgets.QMessageBox.warning(
-                        self, "Underlay", f"Cannot read {path.name}:\n{exc}")
+                    # Not a failure of the call: the curvature is computed then
+                    self._warn("Underlay", f"Cannot read {path.name}:\n{exc}", failed=False)
                     self.bkg_scalar_l = self.bkg_scalar_r = None
         self._apply_underlay()
 
@@ -4330,7 +3717,8 @@ class Viewer(QtWidgets.QMainWindow):
                 if central not in cached:
                     try:
                         cached[central] = read_mesh_pair(central)
-                    except Exception:
+                    except Exception as exc:
+                        note(f"shaded without the folds, {central} cannot be read: {exc}")
                         cached[central] = (None, None)
                     self._folded_meshes = cached
                 left, right = cached[central]
@@ -4351,13 +3739,8 @@ class Viewer(QtWidgets.QMainWindow):
                 values.append(vtk_to_numpy(
                     own.GetOutput().GetPointData().GetScalars()).astype(float))
                 continue
-            curvature = vtkCurvatures()
-            curvature.SetInputData(poly)
-            curvature.SetCurvatureTypeToMean()
-            curvature.Update()
-            scalars = curvature.GetOutput().GetPointData().GetScalars()
-            values.append(vtk_to_numpy(scalars).astype(float)
-                          if scalars is not None else None)
+            values.append(vtk_to_numpy(
+                Viewer._curvature(poly)[1].GetPointData().GetScalars()).astype(float))
         return values
 
     @staticmethod
@@ -4459,15 +3842,12 @@ class Viewer(QtWidgets.QMainWindow):
                 if actor is not None:
                     actor.GetMapper().SetScalarRange(self.range_bkg)
             if hasattr(self, 'ctrl'):
-                try:
-                    self.ctrl.set_bkg_bounds(self.range_bkg[0], self.range_bkg[1])
-                    for widget, value in ((self.ctrl.bkg_min, self.range_bkg[0]),
-                                          (self.ctrl.bkg_max, self.range_bkg[1])):
-                        widget.blockSignals(True)
-                        widget.setValue(value)
-                        widget.blockSignals(False)
-                except Exception:
-                    pass
+                self.ctrl.set_bkg_bounds(self.range_bkg[0], self.range_bkg[1])
+                for widget, value in ((self.ctrl.bkg_min, self.range_bkg[0]),
+                                      (self.ctrl.bkg_max, self.range_bkg[1])):
+                    widget.blockSignals(True)
+                    widget.setValue(value)
+                    widget.blockSignals(False)
         # The atlas colours follow the shading they are drawn with
         self._apply_atlas_colours()
         # The montage clones carry copies of the actors
@@ -4483,12 +3863,7 @@ class Viewer(QtWidgets.QMainWindow):
         """
         self.lock_zoom = bool(locked)
         if self.lock_zoom:
-            style = self.iren.GetInteractorStyle()
-            if style is not None:
-                try:
-                    style.EndDolly()      # a no-op unless a drag is still running
-                except Exception:
-                    pass
+            self.iren.GetInteractorStyle().EndDolly()   # a no-op unless a drag is still running
 
     def zoom_by(self, factor: float):
         """Zoom the view, which is what the mouse is no longer allowed to do."""
@@ -4549,10 +3924,7 @@ class Viewer(QtWidgets.QMainWindow):
                 self.opts.mesh_left = path
                 self._update_pick_label()
         except Exception as exc:
-            QtWidgets.QMessageBox.warning(
-                self, "Surface",
-                f"Cannot show {os.path.basename(str(path))}:\n{exc}")
-            return
+            self._warn("Surface", f"Cannot show {os.path.basename(str(path))}:\n{exc}")
 
     # ---------- clusters ----------
     def _default_cluster_threshold(self) -> float:
@@ -4624,10 +3996,7 @@ class Viewer(QtWidgets.QMainWindow):
 
     def _pressed_key(self) -> Optional[str]:
         """The key the interactor is reporting, or None."""
-        try:
-            return self.iren.GetKeySym()
-        except Exception:
-            return None
+        return self.iren.GetKeySym()
 
     def _handle_key(self, sym: Optional[str]):
         if not sym:
@@ -4652,32 +4021,8 @@ class Viewer(QtWidgets.QMainWindow):
                 self._next_mesh(); return
             return
         if s in ('q','Q'):
-            # Gracefully close viewer and quit application
-            try:
-                # Stop interactor loop if running
-                if hasattr(self, 'iren') and self.iren is not None:
-                    try:
-                        self.iren.TerminateApp()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            try:
-                self.close()
-            except Exception:
-                pass
-            try:
-                app = QtWidgets.QApplication.instance()
-                if app is not None:
-                    app.quit()
-                else:
-                    raise RuntimeError('No QApplication instance')
-            except Exception:
-                try:
-                    import sys as _sys
-                    _sys.exit(0)
-                except Exception:
-                    pass
+            self.close()
+            QtWidgets.QApplication.instance().quit()
             return
         # Camera/control keys (accept both upper/lower)
         if s in ('u','U'):
@@ -4745,9 +4090,22 @@ class Viewer(QtWidgets.QMainWindow):
         return float(y_shift)
 
     # --- LUT helpers ---
-    def _apply_discrete_to_overlay_lut(self, lut: vtkLookupTable):
-        """Flatten the LUT into opts.discrete bands (no gaps, unlike the colorbar)."""
-        apply_discrete(lut, int(getattr(self.opts, 'discrete', 0) or 0))
+    def _rebuild_overlay_lut(self):
+        """Build the table both hemispheres are coloured with, from the options."""
+        self.lut_overlay = build_overlay_lut(
+            self.opts.colormap, self.opts.opacity, self.overlay_range, self.opts.clip,
+            inverse=self.opts.inverse, discrete=self.opts.discrete)
+
+    def _recolour_overlay(self):
+        """Show the overlay and the colorbar in the colours and the range set now."""
+        self._rebuild_overlay_lut()
+        for actor in (self.actor_ov_l, self.actor_ov_r):
+            if actor is not None:
+                actor.GetMapper().SetLookupTable(self.lut_overlay)
+                if self.overlay_range[1] > self.overlay_range[0]:
+                    actor.GetMapper().SetScalarRange(self.overlay_range)
+        if self.opts.colorbar:
+            self._ensure_colorbar()
 
     def _colorbar_lut(self) -> vtkLookupTable:
         """The table the colorbar shows: that of the overlay, with the clipped
@@ -4779,103 +4137,35 @@ class Viewer(QtWidgets.QMainWindow):
             for i in range(start - gap, start):
                 lut.SetTableValue(i, *color)
 
-    def _invert_lut(self, lut: vtkLookupTable):
-        """Reverse the order of colors in a LUT in-place."""
-        try:
-            invert_lut(lut)
-        except Exception:
-            pass
-
-    def _rebuild_overlay_luts(self):
-        """Rebuild both overlay LUTs from colormap/opacity, honoring inverse and discrete.
-
-        Any clip transparency previously baked into the LUT alpha is dropped;
-        call :meth:`_apply_clip_to_overlay_luts` afterwards to re-apply it.
-        """
-        self.lut_overlay_l = build_overlay_lut(
-            self.opts.colormap, self.opts.opacity,
-            inverse=self.opts.inverse, discrete=self.opts.discrete)
-        self.lut_overlay_r = build_overlay_lut(
-            self.opts.colormap, self.opts.opacity,
-            inverse=self.opts.inverse, discrete=self.opts.discrete)
-
-    @staticmethod
-    def _clipped_lut_indices(n: int, smin: float, smax: float, c0: float, c1: float) -> List[int]:
-        """LUT indices covered by the clip window (see colormaps module)."""
-        return clipped_lut_indices(n, smin, smax, c0, c1)
-
-    def _apply_clip_to_overlay_luts(self):
-        """Make values inside the clip range transparent and gray in colorbar.
-
-        - For overlay LUTs: set alpha=0 for indices mapping to scalars in (clip_min, clip_max).
-        - For colorbar LUT: reuse same logic; the gray band is applied in _ensure_colorbar.
-        """
-        c0, c1 = self.opts.clip
-        if not (c1 > c0):
-            return
-        # Determine scalar range used for mapping
-        if self.overlay_range[1] > self.overlay_range[0]:
-            smin, smax = float(self.overlay_range[0]), float(self.overlay_range[1])
-        else:
-            # fallback to data range from poly_l if available
-            r = [0.0, 0.0]
-            try:
-                self.poly_l.GetScalarRange(r)
-            except Exception:
-                return
-            if not (r[1] > r[0]):
-                return
-            smin, smax = float(r[0]), float(r[1])
-        def apply(lut: vtkLookupTable):
-            n = int(lut.GetNumberOfTableValues())
-            for i in self._clipped_lut_indices(n, smin, smax, c0, c1):
-                r, g, b, a = lut.GetTableValue(i)
-                # Transparent in overlay
-                lut.SetTableValue(i, r, g, b, 0.0)
-        if self.lut_overlay_l is not None:
-            apply(self.lut_overlay_l)
-        if self.lut_overlay_r is not None:
-            apply(self.lut_overlay_r)
-
     # --- Camera state helpers to preserve view across overlay/mesh changes ---
     def _capture_camera_state(self):
         cam = self.ren.GetActiveCamera()
-        try:
-            self._cam_state = {
-                'position': cam.GetPosition(),
-                'focal_point': cam.GetFocalPoint(),
-                'view_up': cam.GetViewUp(),
-                'clipping_range': cam.GetClippingRange(),
-                'window_center': cam.GetWindowCenter(),
-                'view_angle': cam.GetViewAngle(),
-                'parallel_projection': bool(cam.GetParallelProjection()),
-                'parallel_scale': cam.GetParallelScale(),
-            }
-        except Exception:
-            self._cam_state = None
+        self._cam_state = {
+            'position': cam.GetPosition(),
+            'focal_point': cam.GetFocalPoint(),
+            'view_up': cam.GetViewUp(),
+            'window_center': cam.GetWindowCenter(),
+            'view_angle': cam.GetViewAngle(),
+            'parallel_projection': bool(cam.GetParallelProjection()),
+            'parallel_scale': cam.GetParallelScale(),
+        }
 
     def _apply_camera_state(self):
         if not getattr(self, '_cam_state', None):
             return
         cam = self.ren.GetActiveCamera()
         st = self._cam_state
-        try:
-            cam.SetPosition(*st['position'])
-            cam.SetFocalPoint(*st['focal_point'])
-            cam.SetViewUp(*st['view_up'])
-            # Keep the same window center to avoid subtle panning shifts
-            if 'window_center' in st and isinstance(st['window_center'], (tuple, list)):
-                cam.SetWindowCenter(float(st['window_center'][0]), float(st['window_center'][1]))
-            # Preserve projection mode and scale/view angle
-            if st['parallel_projection']:
-                cam.SetParallelProjection(True)
-                cam.SetParallelScale(st['parallel_scale'])
-            else:
-                cam.SetParallelProjection(False)
-                cam.SetViewAngle(st['view_angle'])
-            # Let VTK manage clipping range for the new scene bounds to reduce jitter
-        except Exception:
-            pass
+        cam.SetPosition(*st['position'])
+        cam.SetFocalPoint(*st['focal_point'])
+        cam.SetViewUp(*st['view_up'])
+        # Keep the same window center to avoid subtle panning shifts
+        cam.SetWindowCenter(*st['window_center'])
+        # Preserve projection mode and scale/view angle
+        cam.SetParallelProjection(st['parallel_projection'])
+        if st['parallel_projection']:
+            cam.SetParallelScale(st['parallel_scale'])
+        else:
+            cam.SetViewAngle(st['view_angle'])
         # Ensure proper rendering (avoid ResetCameraClippingRange to prevent subtle shifts)
         self._render()
 
@@ -4932,21 +4222,19 @@ class Viewer(QtWidgets.QMainWindow):
     def _on_overlay_combo_changed(self, _idx: int):
         path = self.ctrl.overlay_combo.currentText().strip()
         if path:
-            # Keep overlay navigation index consistent with combo selection
-            try:
-                if self.overlay_list and path in self.overlay_list:
-                    self.current_overlay_index = self.overlay_list.index(path)
-            except Exception:
-                pass
-            self._set_overlay_from_path(path)
+            self._show_from_combo(path)
 
     def _on_overlay_combo_edited(self):
-        path = self.ctrl.overlay_combo.currentText().strip()
-        try:
-            if self.overlay_list and path in self.overlay_list:
-                self.current_overlay_index = self.overlay_list.index(path)
-        except Exception:
-            pass
+        edit = self.ctrl.overlay_combo.lineEdit()
+        # Also called when the focus leaves it and nothing was typed
+        if edit.isModified():
+            edit.setModified(False)
+            self._show_from_combo(edit.text().strip())
+
+    def _show_from_combo(self, path: str):
+        """Show the overlay the combo names, and let ←/→ go on from there."""
+        if path in self.overlay_list:
+            self.current_overlay_index = self.overlay_list.index(path)
         self._set_overlay_from_path(path)
 
     def _set_overlay_from_path(self, new_overlay: str):
@@ -4963,23 +4251,14 @@ class Viewer(QtWidgets.QMainWindow):
             # Ensure fix scaling policy reflects current overlays
             self._enforce_fix_scaling_policy()
             # Update title to current overlay
-            try:
-                self.setWindowTitle(_title_from_path(new_overlay))
-            except Exception:
-                pass
+            self.setWindowTitle(_title_from_path(new_overlay))
             return
         if not new_overlay and self.opts.overlay:
             # Clear overlay and disable controls
             self.opts.overlay = None
             self.scal_l = None
             self.scal_r = None
-            # Close histogram if open
-            try:
-                if getattr(self, '_hist_win', None) is not None:
-                    self._hist_win.close()
-                    self._hist_win = None
-            except Exception:
-                pass
+            self._toggle_histogram(False)
             # Remove overlay actors
             for actor in (self.actor_ov_l, self.actor_ov_r):
                 if actor:
@@ -4994,10 +4273,7 @@ class Viewer(QtWidgets.QMainWindow):
             # Enforce fix scaling policy for zero overlays
             self._enforce_fix_scaling_policy()
             # Revert window title to mesh name when overlay cleared
-            try:
-                self.setWindowTitle(self.opts.title or _title_from_path(self.opts.mesh_left))
-            except Exception:
-                pass
+            self.setWindowTitle(self.opts.title or _title_from_path(self.opts.mesh_left))
             self._render()
 
     def _step_overlay(self, step: int):
@@ -5031,35 +4307,17 @@ class Viewer(QtWidgets.QMainWindow):
         self._step_overlay(-1)
 
     def _update_overlay_info(self):
-        """Update the overlay path display and window title."""
-        if self.overlay_list:
-            current_overlay = self.overlay_list[self.current_overlay_index]
-            try:
-                if self.ctrl.overlay_combo.findText(current_overlay) < 0:
-                    self.ctrl.overlay_combo.addItem(current_overlay)
-                self.ctrl.overlay_combo.setCurrentText(current_overlay)
-            except Exception:
-                pass
-            # Update window title to show current overlay
-            overlay_name = _title_from_path(current_overlay)
-            if len(self.overlay_list) > 1:
-                self.setWindowTitle(f"{overlay_name} ({self.current_overlay_index + 1}/{len(self.overlay_list)})")
-            else:
-                # If only one overlay chosen, do not show index numbers
-                self.setWindowTitle(overlay_name)
-            # Also enforce fix scaling policy based on overlay count
-            self._enforce_fix_scaling_policy()
-        else:
-            # Single overlay or none — keep combo text and update title if present
-            path = self.opts.overlay or ""
-            if path:
-                try:
-                    if self.ctrl.overlay_combo.findText(path) < 0:
-                        self.ctrl.overlay_combo.addItem(path)
-                    self.ctrl.overlay_combo.setCurrentText(path)
-                except Exception:
-                    pass
-                self.setWindowTitle(_title_from_path(path))
+        """Show in the combo and in the title which overlay of the list is on."""
+        current_overlay = self.overlay_list[self.current_overlay_index]
+        if self.ctrl.overlay_combo.findText(current_overlay) < 0:
+            self.ctrl.overlay_combo.addItem(current_overlay)
+        self.ctrl.overlay_combo.setCurrentText(current_overlay)
+        # A single overlay is not numbered
+        number = (f" ({self.current_overlay_index + 1}/{len(self.overlay_list)})"
+                  if len(self.overlay_list) > 1 else "")
+        self.setWindowTitle(_title_from_path(current_overlay) + number)
+        # Also enforce fix scaling policy based on overlay count
+        self._enforce_fix_scaling_policy()
 
     # --- Mesh navigation (when no overlay) ---
     def _switch_mesh(self, new_mesh_path: str):
@@ -5075,11 +4333,8 @@ class Viewer(QtWidgets.QMainWindow):
         if not p.exists():
             return
         # Update index to the matching entry if present
-        try:
-            if hasattr(self, 'mesh_list') and self.mesh_list:
-                self.current_mesh_index = self.mesh_list.index(str(p))
-        except Exception:
-            pass
+        if str(p) in self.mesh_list:
+            self.current_mesh_index = self.mesh_list.index(str(p))
         # Capture camera before changing geometry
         self._capture_camera_state()
         # Load left mesh plus its opposite hemisphere (sibling file or, for
@@ -5089,17 +4344,10 @@ class Viewer(QtWidgets.QMainWindow):
         # screen only sees the finished result of all of them.
         with self._batch_render():
             self._set_meshes(poly_l, poly_r)
-            # Update stored mesh_left
-            try:
-                self.opts.mesh_left = str(p)
-            except Exception:
-                pass
+            self.opts.mesh_left = str(p)
             # Update window title to mesh name if no overlay is active
             if not self.opts.overlay:
-                try:
-                    self.setWindowTitle(self._mesh_title(new_mesh_path))
-                except Exception:
-                    pass
+                self.setWindowTitle(self._mesh_title(new_mesh_path))
             # The shading belongs to the surface now shown: its curvature has
             # to be recomputed and put back through the grey mapping
             if getattr(self, 'actor_bkg_l', None) is not None:
@@ -5152,8 +4400,7 @@ class Viewer(QtWidgets.QMainWindow):
 
         Strategy:
           0) SPM analysis overlays use the template LH mesh.
-          0b) Combined-hemisphere 'mesh.' overlays: use convert_filename_to_mesh.
-          1) Use convert_filename_to_mesh heuristic.
+          1) Use convert_filename_to_mesh.
           2) Search overlay directory for likely meshes (central/midthickness) with matching hemi tokens.
         """
         ov_path = Path(overlay_path)
@@ -5165,16 +4412,6 @@ class Viewer(QtWidgets.QMainWindow):
             if lh_template.exists():
                 return lh_template
 
-        # Combined-hemisphere 'mesh.' overlays
-        if _parse_mesh_combined_overlay(str(ov_path)) is not None:
-            try:
-                cand_str = convert_filename_to_mesh(str(ov_path))
-                cand = Path(cand_str)
-                if cand.exists() and is_gifti_mesh_file(str(cand)):
-                    return cand
-            except Exception:
-                pass
-
         ov_dir = ov_path.parent
         ov_name = ov_path.name.lower()
         hemi = None
@@ -5183,42 +4420,12 @@ class Viewer(QtWidgets.QMainWindow):
         elif 'rh.' in ov_name or '_hemi-r_' in ov_name or 'right' in ov_name:
             hemi = 'rh'
 
-        def _is_mesh(path: Path) -> bool:
-            try:
-                return path.exists() and is_gifti_mesh_file(str(path))
-            except Exception:
-                return False
-
         # Step 1: convert_filename_to_mesh
-        try:
-            cand = Path(convert_filename_to_mesh(str(ov_path)))
-        except Exception:
-            cand = None
         # The path already sits next to the overlay; joining a relative one
         # onto ov_dir again would repeat the folder (sub/surf/sub/surf/lh.pial)
-        if cand and _is_mesh(cand):
+        cand = Path(convert_filename_to_mesh(str(ov_path)))
+        if is_gifti_mesh_file(str(cand)):
             return cand
-
-        # Step 1b: explicit non-BIDS dot-token replacement for lh/rh thickness/pbt
-        try:
-            if hemi and not detect_naming_scheme(ov_path.name):
-                parts = ov_path.name.split('.')
-                parts_lower = [p.lower() for p in parts]
-                replaced = False
-                for i, p in enumerate(parts_lower):
-                    if p in ('thickness', 'pbt'):
-                        parts[i] = 'central'
-                        replaced = True
-                        break
-                if replaced:
-                    direct = '.'.join(parts)
-                    if not direct.lower().endswith('.gii'):
-                        direct = f"{direct}.gii"
-                    cand2 = ov_dir / direct
-                    if _is_mesh(cand2):
-                        return cand2
-        except Exception:
-            pass
 
         # Step 2: glob for meshes near the overlay
         patterns = []
@@ -5261,7 +4468,7 @@ class Viewer(QtWidgets.QMainWindow):
             return (common, is_central + is_mid, -len(name_tokens))
 
         best = max(candidates, key=score)
-        return best if _is_mesh(best) else None
+        return best if is_gifti_mesh_file(str(best)) else None
 
     def _mesh_fits_scalars(self, n_scal: int) -> bool:
         """True when the loaded mesh(es) have exactly *n_scal* vertices in total."""
@@ -5288,9 +4495,9 @@ class Viewer(QtWidgets.QMainWindow):
             return False
         try:
             poly = read_gifti_mesh(str(ov_path))
-        except Exception:
+        except Exception:       # values alone
             return False
-        if poly is None or poly.GetNumberOfPoints() != n_scal:
+        if poly.GetNumberOfPoints() != n_scal:
             return False
         # Split when the file holds both hemispheres back to back
         pair = split_hemispheres(poly, str(ov_path))
@@ -5344,10 +4551,7 @@ class Viewer(QtWidgets.QMainWindow):
 
     @staticmethod
     def _overlay_cache_key(ov_path: Path) -> str:
-        try:
-            return str(ov_path.expanduser().resolve())
-        except Exception:
-            return str(ov_path)
+        return os.path.realpath(ov_path)
 
     def _remember_mesh_for_overlay(self, ov_path: Path, mesh: str):
         """Record which mesh belongs to an overlay ('' = geometry is in the file)."""
@@ -5383,26 +4587,8 @@ class Viewer(QtWidgets.QMainWindow):
             self._overlay_mesh_cache[overlay_key] = os.path.abspath(new_mesh_path)
 
         # If the target mesh is the file already shown, do nothing
-        if getattr(self.opts, 'mesh_left', None):
-            try:
-                if new_mesh_path.resolve() == Path(self.opts.mesh_left).resolve():
-                    return
-            except Exception:
-                pass
-        self._switch_mesh(str(new_mesh_path))
-
-    def _apply_inverse(self):
-        """Flip colormap without changing data or scalar ranges."""
-        # Rebuild LUTs to ensure consistent base, then invert
-        self._rebuild_overlay_luts()
-        # Rebuilding drops the clip alpha, so re-apply the current clip window
-        self._apply_clip_to_overlay_luts()
-        if self.actor_ov_l is not None:
-            self.actor_ov_l.GetMapper().SetLookupTable(self.lut_overlay_l)
-        if self.actor_ov_r is not None:
-            self.actor_ov_r.GetMapper().SetLookupTable(self.lut_overlay_r)
-        if self.opts.colorbar:
-            self._ensure_colorbar()
+        if not same_file(new_mesh_path, self.opts.mesh_left):
+            self._switch_mesh(str(new_mesh_path))
 
     def _uses_logp_scale(self) -> bool:
         """True when the current overlay should be labelled with p-values."""
@@ -5412,152 +4598,61 @@ class Viewer(QtWidgets.QMainWindow):
             and is_logp_overlay(self.opts.overlay))
 
     def _apply_logp_labels(self, sb: vtkScalarBarActor, lut_cb: vtkLookupTable):
-        """Label the colorbar with p-values for -log10(p) overlays.
-
-        The ticks are attached as LUT annotations, so VTK places them at their
-        value position instead of at evenly spaced steps.  For every other
-        overlay the plain numeric tick labels are restored.
-        """
+        """Label the colorbar with p-values for -log10(p) overlays, else with numbers."""
         ticks = []
         if self._uses_logp_scale():
             ticks = logp_colorbar_ticks(
                 self.overlay_range[0], self.overlay_range[1], self.opts.clip
             )
-        try:
-            lut_cb.ResetAnnotations()
-            if not ticks:
-                sb.SetDrawAnnotations(False)
-                sb.SetDrawTickLabels(True)
-                return
-            # Dense bars need the short exponential form to stay readable
-            compact = len(ticks) > 5
-            for value in ticks:
-                lut_cb.SetAnnotation(
-                    vtkVariant(float(value)), format_p_value_label(value, compact)
-                )
-            sb.SetDrawAnnotations(True)
-            sb.SetDrawTickLabels(False)
-            sb.SetFixedAnnotationLeaderLineColor(True)
-            tp = sb.GetLabelTextProperty()
-            atp = sb.GetAnnotationTextProperty()
-            atp.SetFontSize(tp.GetFontSize())
-            atp.SetColor(tp.GetColor())
-            atp.SetItalic(False)
-        except Exception:
-            pass
+        show_p_values(sb, lut_cb, ticks)
+        labels, p_values = sb.GetLabelTextProperty(), sb.GetAnnotationTextProperty()
+        p_values.SetFontSize(labels.GetFontSize())
+        p_values.SetColor(labels.GetColor())
+        p_values.SetItalic(False)
 
     def _ensure_colorbar(self):
-        """Create the scalar bar if needed and update its properties.
+        """Create the scalar bar if needed and bring it up to date.
 
-        Does not force visibility; callers control SetVisibility().
+        Does not show it; callers attach and detach it.
         """
-        # Ensure attribute exists for first-time calls during initialization
-        if not hasattr(self, 'scalar_bar'):
-            self.scalar_bar = None
-        if self.scalar_bar is not None:
-            lut_cb = self._colorbar_lut()
-            self.scalar_bar.SetLookupTable(lut_cb)
-
-            # Update title according to title_mode (only if colorbar is enabled)
-            title_mode = self.opts.title_mode
-            if title_mode == 'none':
-                self.scalar_bar.SetTitle(" ")
-            elif title_mode == 'stats' or (self.opts.stats and self._overlay_scalars() is not None):
-                values = self._overlay_scalars()
-                if values is not None:
-                    info = f"Mean={get_mean(values):.3f} Median={get_median(values):.3f} SD={get_std(values):.3f}"
-                    self.scalar_bar.SetTitle(info)
-                else:
-                    self.scalar_bar.SetTitle("")
-            else:
-                self.scalar_bar.SetTitle(Path(self.opts.overlay or self.opts.mesh_left).name)
-
-            # Ensure fonts are normalized even when title is empty
-            base_fs = self.opts.fontsize if self.opts.fontsize else 12
-            tp = self.scalar_bar.GetLabelTextProperty(); tp.SetFontSize(base_fs)
-            tp2 = self.scalar_bar.GetTitleTextProperty(); tp2.SetFontSize(base_fs)
-            try:
-                self.scalar_bar.SetAnnotationTextScaling(False)
-            except Exception:
-                pass
-            # Statistic overlays (logP_*) are labelled with p-values
-            self._apply_logp_labels(self.scalar_bar, lut_cb)
-            # Mark actor modified; do not force visibility here
-            try:
-                self.scalar_bar.Modified()
-            except Exception:
-                pass
-            return
-
-        # Create a new scalar bar actor
+        if self.scalar_bar is None:
+            self.scalar_bar = vtkScalarBarActor()
+            self.scalar_bar.SetOrientationToHorizontal()
+            self.scalar_bar.SetWidth(0.3)
+            self.scalar_bar.SetHeight(0.05)
+            self.scalar_bar.SetPosition(0.35, 0.05)
+            self.scalar_bar.SetAnnotationTextScaling(False)
+        sb = self.scalar_bar
         lut_cb = self._colorbar_lut()
-        sb = vtkScalarBarActor()
-        sb.SetOrientationToHorizontal()
         sb.SetLookupTable(lut_cb)
-        sb.SetWidth(0.3)
-        sb.SetHeight(0.05)
-        sb.SetPosition(0.35, 0.05)
 
-        base_fs = self.opts.fontsize if self.opts.fontsize else 12
-        tp = sb.GetLabelTextProperty(); tp.SetFontSize(base_fs)
-        tp2 = sb.GetTitleTextProperty(); tp2.SetFontSize(base_fs)
-
-        title_mode = self.opts.title_mode
-        if title_mode == 'none':
+        values = self._overlay_scalars()
+        if self.opts.title_mode == 'none':
             sb.SetTitle(" ")
-        elif title_mode == 'stats' or (self.opts.stats and self._overlay_scalars() is not None):
-            values = self._overlay_scalars()
-            if values is not None:
-                info = f"Mean={get_mean(values):.3f} Median={get_median(values):.3f} SD={get_std(values):.3f}"
-                sb.SetTitle(info)
-            else:
-                sb.SetTitle("")
+        elif self.opts.title_mode == 'stats' or (self.opts.stats and values is not None):
+            sb.SetTitle("" if values is None else
+                        f"Mean={get_mean(values):.3f} Median={get_median(values):.3f} "
+                        f"SD={get_std(values):.3f}")
         else:
             sb.SetTitle(Path(self.opts.overlay or self.opts.mesh_left).name)
 
-        try:
-            sb.SetAnnotationTextScaling(False)
-        except Exception:
-            pass
-
+        for text in (sb.GetLabelTextProperty(), sb.GetTitleTextProperty()):
+            text.SetFontSize(self.opts.fontsize or 12)
         # Statistic overlays (logP_*) are labelled with p-values
         self._apply_logp_labels(sb, lut_cb)
-
-        # Store; caller manages attaching/detaching
-        self.scalar_bar = sb
-        self._scalar_bar_added = False
+        sb.Modified()
 
     def _attach_colorbar(self):
-        """Attach scalar bar to the appropriate renderer if not already attached."""
-        if getattr(self, 'scalar_bar', None) is None:
-            return
-        if getattr(self, '_scalar_bar_added', False):
-            return
-        try:
+        """Show the scalar bar, if there is one and it is not shown already."""
+        if self.scalar_bar is not None and not self._scalar_bar_added:
             self.ren_ui.AddViewProp(self.scalar_bar)
-        except Exception:
-            self.ren.AddViewProp(self.scalar_bar)
-        self._scalar_bar_added = True
-        try:
-            self.scalar_bar.Modified()
-        except Exception:
-            pass
+            self._scalar_bar_added = True
 
     def _detach_colorbar(self):
-        """Detach scalar bar from renderer if attached."""
-        if getattr(self, 'scalar_bar', None) is None:
-            return
-        if not getattr(self, '_scalar_bar_added', False):
-            return
-        try:
+        """Take the scalar bar off the screen."""
+        if self._scalar_bar_added:
             self.ren_ui.RemoveViewProp(self.scalar_bar)
-        except Exception:
-            try:
-                self.ren.RemoveViewProp(self.scalar_bar)
-            except Exception:
-                pass
-        self._scalar_bar_added = False
-    # _remove_colorbar removed; use _detach_colorbar instead
+            self._scalar_bar_added = False
 
     def _load_overlay(self, overlay_path: str):
         with self._batch_render():
@@ -5568,16 +4663,14 @@ class Viewer(QtWidgets.QMainWindow):
         self._capture_camera_state()
         self.opts.overlay = overlay_path
         mapped = self.is_mapped(overlay_path)
-        self.overlay_failed = False
         try:
             if mapped:
                 scal_l, scal_r = self._mapped_scalars(overlay_path)
             else:
                 scal_l, scal_r = self._read_overlay_scalars(Path(overlay_path))
-        except Exception as e:
+        except Exception as exc:
             # If loading fails, clear the overlay and disable controls
-            print(f"Failed to load overlay: {e}", file=sys.stderr)
-            self.overlay_failed = True
+            self._warn("Overlay", f"Cannot load {overlay_path}:\n{exc}")
             self.opts.overlay = None
             if hasattr(self, 'ctrl'):
                 self.ctrl.set_overlay_controls_enabled(False)
@@ -5614,25 +4707,12 @@ class Viewer(QtWidgets.QMainWindow):
         # The new overlay may cover a hemisphere that had no actor yet
         if self._ensure_hemisphere_actors() and hasattr(self, '_montage_ov'):
             self._build_montage()
-        for actor in (self.actor_ov_l, self.actor_ov_r):
-            # LUTs are (re)assigned below, after the clip window has been applied
-            if actor and self.overlay_range[1] > self.overlay_range[0]:
-                actor.GetMapper().SetScalarRange(self.overlay_range)
         # Apply background range to background actors when set (if already created)
         if self.range_bkg[1] > self.range_bkg[0]:
             for actor in (getattr(self, 'actor_bkg_l', None), getattr(self, 'actor_bkg_r', None)):
                 if actor:
                     actor.GetMapper().SetScalarRange(self.range_bkg)
-        if self.opts.colorbar: self._ensure_colorbar()
-        # Rebuild the overlay LUTs from scratch before re-applying clip: the clip
-        # window is baked into the LUT alpha, so a stale LUT would keep hiding
-        # values of the previous overlay/clip setting.
-        self._rebuild_overlay_luts()
-        self._apply_clip_to_overlay_luts()
-        if self.actor_ov_l is not None:
-            self.actor_ov_l.GetMapper().SetLookupTable(self.lut_overlay_l)
-        if self.actor_ov_r is not None:
-            self.actor_ov_r.GetMapper().SetLookupTable(self.lut_overlay_r)
+        self._recolour_overlay()
         # Update histogram window if visible
         self._update_histogram_window()
         
@@ -5655,16 +4735,15 @@ class Viewer(QtWidgets.QMainWindow):
             # Enforce fix scaling enable/disable based on overlay count and availability
             self._enforce_fix_scaling_policy()
             # Auto-show colorbar if user requested it initially
-            try:
-                if getattr(self, '_colorbar_intent', False) and not getattr(self, '_scalar_bar_added', False):
-                    self._ensure_colorbar(); self._attach_colorbar(); self.opts.colorbar = True
-                    self.ctrl.cb_colorbar.blockSignals(True)
-                    self.ctrl.cb_colorbar.setChecked(True)
-                    self.ctrl.cb_colorbar.blockSignals(False)
-                    self.ctrl.title_mode.setEnabled(True)
-            except Exception:
-                pass
-        
+            if self._colorbar_intent and not self._scalar_bar_added:
+                self._ensure_colorbar()
+                self._attach_colorbar()
+                self.opts.colorbar = True
+                self.ctrl.cb_colorbar.blockSignals(True)
+                self.ctrl.cb_colorbar.setChecked(True)
+                self.ctrl.cb_colorbar.blockSignals(False)
+                self.ctrl.title_mode.setEnabled(True)
+
         # Restore camera and render
         self._apply_camera_state()
         self._render()
@@ -5732,12 +4811,12 @@ class Viewer(QtWidgets.QMainWindow):
         current = self.opts.mesh_left
         listed = [mesh for mesh in (self.mesh_list or []) if mesh]
         if not (listed and (self._mapped or any(
-                _same_file(current, mesh) for mesh in listed))):
+                same_file(current, mesh) for mesh in listed))):
             return [current] if current else []
         meshes: List[str] = []
         for mesh in listed:
             other = _hemi_counterpart(Path(mesh))
-            if any(_same_file(mesh, m) or _same_file(other, m) for m in meshes):
+            if any(same_file(mesh, m) or same_file(other, m) for m in meshes):
                 continue
             meshes.append(mesh)
         return meshes
@@ -5785,7 +4864,7 @@ class Viewer(QtWidgets.QMainWindow):
         if not mapped:
             return []
         index = 0
-        if (_same_file(volume_path, self.mapped_volume)
+        if (same_file(volume_path, self.mapped_volume)
                 and self.is_mapped(self.opts.overlay)):
             index = min(self.current_overlay_index, len(mapped) - 1)
         self._mapped = {label: values for label, (_mesh, values) in mapped.items()}
@@ -5825,72 +4904,43 @@ class Viewer(QtWidgets.QMainWindow):
                 np.ascontiguousarray(values, dtype=np.float64), deep=True))
         return tuple(arrays)
 
-    def _warn(self, title: str, text: str):
-        """Report a problem: in a dialog, or on stderr when rendering a PNG."""
-        if getattr(self.opts, 'output', None):
+    def _warn(self, title: str, text: str, failed: bool = True):
+        """Report a problem: in a dialog, or on stderr when rendering a PNG.
+
+        *failed* says that something asked for is missing now, so there is no
+        PNG either.
+        """
+        self.failed = self.failed or failed
+        if self.opts.output:
             print(f"{title}: {text}", file=sys.stderr)
         else:
             QtWidgets.QMessageBox.warning(self, title, text)
 
     def _toggle_histogram(self, checked: bool):
         """Show/hide histogram window for current overlay scalars."""
-        has_overlay = getattr(self, 'scal_l', None) is not None or getattr(self, 'scal_r', None) is not None
-        if checked and has_overlay:
+        if checked and self._overlay_scalars() is not None:
             if self._hist_win is None:
-                try:
-                    self._hist_win = HistogramWindow(parent=self)
-                except Exception:
-                    self._hist_win = None
-            if self._hist_win is not None:
-                self._update_histogram_window()
-                try:
-                    self._hist_win.show()
-                except Exception:
-                    pass
-        else:
-            # Hide/close
-            if self._hist_win is not None:
-                try:
-                    self._hist_win.close()
-                except Exception:
-                    pass
-                self._hist_win = None
+                self._hist_win = HistogramWindow(parent=self)
+            self._update_histogram_window()
+            self._hist_win.show()
+        elif self._hist_win is not None:
+            self._hist_win.close()
+            self._hist_win = None
 
     def _overlay_scalars(self):
         """The overlay values, from whichever hemisphere carries them."""
-        return self.scal_l if self.scal_l is not None else getattr(self, 'scal_r', None)
+        return self.scal_l if self.scal_l is not None else self.scal_r
 
     def _update_histogram_window(self):
         """If histogram window is open, refresh with current overlay scalars."""
-        hw = getattr(self, '_hist_win', None)
-        if hw is None:
+        values = [vtk_to_numpy(scalars).astype(float)
+                  for scalars in (self.scal_l, self.scal_r) if scalars is not None]
+        if self._hist_win is None or not values:
             return
-        try:
-            vals = []
-            if getattr(self, 'scal_l', None) is not None:
-                try:
-                    arr = vtk_to_numpy(self.scal_l).astype(float)
-                    vals.append(arr)
-                except Exception:
-                    pass
-            if getattr(self, 'scal_r', None) is not None:
-                try:
-                    arr = vtk_to_numpy(self.scal_r).astype(float)
-                    vals.append(arr)
-                except Exception:
-                    pass
-            if not vals:
-                return
-            data = np.concatenate(vals)
-            # Filter non-finite
-            data = data[np.isfinite(data)] if data.size else data
-            # Determine range: prefer overlay_range if valid
-            rng = None
-            if (self.overlay_range[1] - 1.0) > (self.overlay_range[0] + 0.5):
-                rng = (float(self.overlay_range[0]) + 0.5, float(self.overlay_range[1]) - 1.0)
-            hw.set_data(data, rng)
-        except Exception:
-            pass
+        data = np.concatenate(values)
+        # Determine range: prefer overlay_range if valid
+        low, high = float(self.overlay_range[0]) + 0.5, float(self.overlay_range[1]) - 1.0
+        self._hist_win.set_data(data[np.isfinite(data)], (low, high) if high > low else None)
 
     def _update_slider_bounds(self):
         """Compute data-driven bounds and apply to control panel sliders.
@@ -5900,32 +4950,18 @@ class Viewer(QtWidgets.QMainWindow):
         """
         if not hasattr(self, 'ctrl'):
             return
-        # Overlay/Clip bounds from current poly_l scalars if present
-        ov_bounds = (-1.0, 1.0)
-        try:
-            r = [0.0, 0.0]
-            if self.poly_l is not None and self.poly_l.GetPointData().GetScalars() is not None:
-                self.poly_l.GetScalarRange(r)
-                ov_bounds = (float(r[0]), float(r[1]))
-                if not (ov_bounds[1] > ov_bounds[0]):
-                    ov_bounds = (-1.0, 1.0)
-        except Exception:
-            pass
-        self.ctrl.set_overlay_bounds(*ov_bounds)
-        self.ctrl.set_clip_bounds(*ov_bounds)
 
-        # Background bounds from curvature/bkg output
-        bkg_bounds = (-1.0, 1.0)
-        try:
-            r2 = [0.0, 0.0]
-            if hasattr(self, 'curv_l_out') and self.curv_l_out is not None:
-                self.curv_l_out.GetScalarRange(r2)
-                bkg_bounds = (float(r2[0]), float(r2[1]))
-                if not (bkg_bounds[1] > bkg_bounds[0]):
-                    bkg_bounds = (-1.0, 1.0)
-        except Exception:
-            pass
-        self.ctrl.set_bkg_bounds(*bkg_bounds)
+        def bounds(data) -> Tuple[float, float]:
+            """The range of the values shown on *data*, -1 to 1 without any."""
+            span = [0.0, 0.0]
+            if data is not None and data.GetPointData().GetScalars() is not None:
+                data.GetScalarRange(span)
+            return (span[0], span[1]) if span[1] > span[0] else (-1.0, 1.0)
+
+        overlay = bounds(self.poly_l)
+        self.ctrl.set_overlay_bounds(*overlay)
+        self.ctrl.set_clip_bounds(*overlay)
+        self.ctrl.set_bkg_bounds(*bounds(self.curv_l_out))
 
     # -- Save PNG --
     def save_png(self, path: str):
@@ -5941,12 +4977,7 @@ class Viewer(QtWidgets.QMainWindow):
         SCREENSHOT_SAMPLES renders, each with the view shifted by a fraction
         of a pixel; the file has the size of the window.
         """
-        swap_off = False
-        try:
-            self.rw.SwapBuffersOff()
-            swap_off = True
-        except Exception:
-            pass
+        self.rw.SwapBuffersOff()
         camera = self.ren.GetActiveCamera()
         center = camera.GetWindowCenter()
         fxaa = self.ren.GetUseFXAA()
@@ -5971,27 +5002,19 @@ class Viewer(QtWidgets.QMainWindow):
             image.SetDimensions(width, height, 1)
             image.GetPointData().SetScalars(
                 numpy_to_vtk(np.clip(np.rint(frame), 0, 255).astype(np.uint8), deep=True))
-            writer = vtkPNGWriter(); writer.SetFileName(path)
-            writer.SetInputData(image); writer.Write()
+            write_image(image, path)
         finally:
             camera.SetWindowCenter(*center)
             self.ren.SetUseFXAA(fxaa)
-            if swap_off:
-                try:
-                    self.rw.SwapBuffersOn()
-                except Exception:
-                    pass
+            self.rw.SwapBuffersOn()
         print(f"Saved {path}")
 
     def _grab_frame(self) -> Tuple["np.ndarray", Tuple[int, int]]:
         """The rendered window as (width*height, 3) floats, rows from the bottom."""
         w2i = vtkWindowToImageFilter()
         w2i.SetInput(self.rw)
-        try:
-            w2i.SetInputBufferTypeToRGB()
-            w2i.ReadFrontBufferOff()
-        except Exception:
-            pass
+        w2i.SetInputBufferTypeToRGB()
+        w2i.ReadFrontBufferOff()
         w2i.Modified()
         w2i.Update()
         output = w2i.GetOutput()
@@ -6019,25 +5042,11 @@ class Viewer(QtWidgets.QMainWindow):
             win = VolumeViewerWindow(volume_path, parent=self,
                                      on_position_changed=self._on_volume_pick,
                                      surfaces=self._surface_outlines())
-        except Exception as e:
-            QtWidgets.QMessageBox.critical(self, "Error", f"Failed to open volume:\n{e}")
+        except Exception as exc:
+            self._warn("Volume", f"Cannot open {volume_path}:\n{exc}")
             return
         report_surface_colors(win.viewer.surfaces)
-        # keep a reference to prevent garbage collection
-        if not hasattr(self, '_volume_windows'):
-            self._volume_windows = []
-        self._volume_windows.append(win)
-        # Track close to prune list
-        def _on_close(_evt=None, w=win):
-            try:
-                if hasattr(self, '_volume_windows'):
-                    self._volume_windows = [vw for vw in self._volume_windows if (vw is not None and vw is not w and vw.isVisible())]
-            except Exception:
-                pass
-        try:
-            win.destroyed.connect(lambda *_: _on_close())
-        except Exception:
-            pass
+        self._volume_windows.append(win)     # a reference, or it is collected
         win.show()
 
     def _surface_outlines(self) -> List[dict]:
@@ -6056,27 +5065,22 @@ class Viewer(QtWidgets.QMainWindow):
         switching the surface afterwards does not redraw the outlines.
         """
         out: List[dict] = []
-        hemis = (('left hemisphere', self.poly_l, getattr(self, '_y_shift_l', 0.0),
-                  getattr(self, 'scal_l', None), getattr(self, 'lut_overlay_l', None)),
-                 ('right hemisphere', self.poly_r, getattr(self, '_y_shift_r', 0.0),
-                  getattr(self, 'scal_r', None), getattr(self, 'lut_overlay_r', None)))
-        for name, poly, y_shift, scalars, lut in hemis:
+        hemis = (('left hemisphere', self.poly_l, self._y_shift_l, self.scal_l),
+                 ('right hemisphere', self.poly_r, self._y_shift_r, self.scal_r))
+        for name, poly, y_shift, scalars in hemis:
             if poly is None or poly.GetNumberOfPoints() == 0:
                 continue
-            try:
-                transform = vtkTransform()
-                transform.Translate(0.0, -float(y_shift), 0.0)
-                filt = vtkTransformPolyDataFilter()
-                filt.SetInputData(poly)
-                filt.SetTransform(transform)
-                filt.Update()
-                entry = {'poly': filt.GetOutput(), 'name': name}
-                if scalars is not None and lut is not None:
-                    entry['lut'] = lut
-                    entry['range'] = tuple(self.overlay_range)
-                out.append(entry)
-            except Exception:
-                continue
+            transform = vtkTransform()
+            transform.Translate(0.0, -float(y_shift), 0.0)
+            filt = vtkTransformPolyDataFilter()
+            filt.SetInputData(poly)
+            filt.SetTransform(transform)
+            filt.Update()
+            entry = {'poly': filt.GetOutput(), 'name': name}
+            if scalars is not None:
+                entry['lut'] = self.lut_overlay
+                entry['range'] = tuple(self.overlay_range)
+            out.append(entry)
         return out
 
     def _broadcast_world_pick(self, world_xyz: Tuple[float, float, float], exclude=None):
@@ -6085,16 +5089,10 @@ class Viewer(QtWidgets.QMainWindow):
         *exclude* skips the window a position came from, so a click in one
         slice viewer moves the others without echoing back into itself.
         """
-        if not hasattr(self, '_volume_windows'):
-            return
-        # prune closed windows
-        self._volume_windows = [w for w in self._volume_windows if w is not None and w.isVisible()]
-        for w in list(self._volume_windows):
-            try:
-                if w is not None and w is not exclude:
-                    w.set_world_position(world_xyz)
-            except Exception:
-                continue
+        self._volume_windows = [w for w in self._volume_windows if w.isVisible()]
+        for window in self._volume_windows:
+            if window is not exclude:
+                window.set_world_position(world_xyz)
 
     def _on_volume_pick(self, world_xyz: Tuple[float, float, float], source=None):
         """Handle a position picked in a slice viewer (volume -> surface)."""
@@ -6104,11 +5102,8 @@ class Viewer(QtWidgets.QMainWindow):
     def _clear_surface_cursor(self):
         """Remove the cursor markers from the montage."""
         self._cursor_vertex = None
-        for actor in getattr(self, '_cursor_actors', None) or []:
-            try:
-                self.ren.RemoveActor(actor)
-            except Exception:
-                pass
+        for actor in self._cursor_actors:
+            self.ren.RemoveActor(actor)
         self._cursor_actors = []
 
     def _set_surface_cursor(self, world_xyz: Optional[Tuple[float, float, float]]):
@@ -6173,58 +5168,27 @@ class Viewer(QtWidgets.QMainWindow):
             actor.SetUserMatrix(matrix)
             self.ren.AddActor(actor)
             self._cursor_actors.append(actor)
-        try:
-            self._render()
-        except Exception:
-            pass
+        self._render()
         y_shift = self._y_shift_r if side == 1 else self._y_shift_l
         return (vertex[0], vertex[1] - float(y_shift), vertex[2])
 
     def _surface_click_to_mm(self, x: int, y: int) -> Optional[Tuple[float, float, float]]:
         """Pick a point on the surface and convert to original mm coordinates (undo actor transforms and Y-shift)."""
-        try:
-            picker = vtkCellPicker(); picker.SetTolerance(0.0005)
-            ok = picker.Pick(int(x), int(y), 0, self.ren)
-            if not ok:
-                return None
-            actor = picker.GetActor()
-            wx, wy, wz = picker.GetPickPosition()
-            
-            if actor is None:
-                return (wx, wy, wz)
-            # Invert actor transform to object coordinates
-            try:
-                M = actor.GetMatrix()
-                Minv = vtkMatrix4x4(); vtkMatrix4x4.Invert(M, Minv)
-                v = [wx, wy, wz, 1.0]
-                obj = [0.0, 0.0, 0.0, 1.0]
-                for i in range(4):
-                    obj[i] = sum(Minv.GetElement(i, j) * v[j] for j in range(4))
-                ox, oy, oz = obj[0], obj[1], obj[2]
-            except Exception:
-                ox, oy, oz = wx, wy, wz
-            # Determine side from montage order (0=L, 1=R)
-            side = 0
-            try:
-                idx = -1
-                if hasattr(self, '_montage_bkg') and self._montage_bkg:
-                    for i, a in enumerate(self._montage_bkg):
-                        if a is actor:
-                            idx = i; break
-                if idx < 0 and hasattr(self, '_montage_ov') and self._montage_ov:
-                    for i, a in enumerate(self._montage_ov):
-                        if a is actor:
-                            idx = i; break
-                if idx >= 0:
-                    order = [0,1,0,1,0,1]
-                    side = order[idx] if idx < len(order) else 0
-            except Exception:
-                side = 0
-            y_shift = self._y_shift_r if side == 1 else self._y_shift_l
-            # Undo Y normalization to return mesh point in original mm space
-            return (ox, oy - float(y_shift), oz)
-        except Exception:
+        picker = vtkCellPicker(); picker.SetTolerance(0.0005)
+        if not picker.Pick(int(x), int(y), 0, self.ren):
             return None
+        actor, position = picker.GetActor(), picker.GetPickPosition()
+        if actor is None:
+            return position
+        inverse = vtkMatrix4x4(); vtkMatrix4x4.Invert(actor.GetMatrix(), inverse)
+        ox, oy, oz, _ = inverse.MultiplyPoint((*position, 1.0))
+        # The view the actor belongs to says which hemisphere it is
+        side = next((self._montage_order[view]
+                     for group in (self._montage_bkg, self._montage_ov, self._montage_border)
+                     for view, clone in enumerate(group) if clone is actor), 0)
+        y_shift = self._y_shift_r if side == 1 else self._y_shift_l
+        # Undo Y normalization to return mesh point in original mm space
+        return (ox, oy - float(y_shift), oz)
 
 class ClusterTableDialog(QtWidgets.QDialog):
     """The suprathreshold clusters of an overlay, as a table.
@@ -6366,10 +5330,7 @@ class HistogramCanvas(QtWidgets.QWidget):
         self.setMinimumSize(400, 250)
 
     def set_data(self, data: np.ndarray, value_range: Optional[Tuple[float, float]] = None):
-        try:
-            self._data = np.asarray(data, dtype=float)
-        except Exception:
-            self._data = np.array([], dtype=float)
+        self._data = np.asarray(data, dtype=float)
         self._range = value_range if (value_range and value_range[1] > value_range[0]) else None
         self.update()
 
@@ -6461,23 +5422,12 @@ def main(argv: Optional[List[str]] = None):
     # --output writes a picture and ends: a batch call, often one of many in
     # a row.  It leaves nothing behind and stays off the desktop -- no icon in
     # the Dock, no window, and the keyboard stays where the user is typing.
-    batch = bool(getattr(opts, 'output', None))
+    batch = bool(opts.output)
     if batch:
         stay_in_the_background()
     else:
         ensure_apps_exist()      # macOS: leaves the app bundles behind, once
-    # Ensure a compatible OpenGL surface format before QApplication is created.
-    try:
-        QSurfaceFormat.setDefaultFormat(QVTKRenderWindowInteractor.defaultFormat())
-    except Exception:
-        pass
-    try:
-        QtWidgets.QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
-    except Exception:
-        try:
-            QtWidgets.QApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
-        except Exception:
-            pass
+    QtWidgets.QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = qt_application()
     win = Viewer(opts)
     if batch:

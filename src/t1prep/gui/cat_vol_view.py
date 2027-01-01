@@ -91,6 +91,17 @@ Notes:
 
 from __future__ import annotations
 
+# Run as a file from a checkout: start over as the module, whose imports are
+# relative, with the folder that holds the package on the path
+if __name__ == "__main__" and __spec__ is None:
+    import runpy
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    runpy.run_module("t1prep.gui.cat_vol_view", run_name="__main__", alter_sys=True)
+    sys.exit()
+
 import itertools
 import math
 import os
@@ -99,6 +110,8 @@ import sys
 import argparse
 from typing import List, Optional, Sequence, Tuple
 
+import nibabel as nib
+import numpy as np
 # Import minimal VTK modules explicitly (avoids large monolithic import)
 from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray, vtkPlane
 from vtkmodules.vtkCommonCore import (
@@ -107,7 +120,6 @@ from vtkmodules.vtkCommonCore import (
     vtkCommand,
     vtkLookupTable,
     vtkPoints,
-    vtkVariant,
 )
 from vtkmodules.util.misc import calldata_type
 from vtkmodules.vtkCommonMath import vtkMatrix3x3, vtkMatrix4x4
@@ -118,30 +130,12 @@ from vtkmodules.vtkIOImage import (
     vtkNIFTIImageReader,
     vtkImageReader2Factory,
 )
-try:
-    from vtkmodules.vtkIOImage import vtkMINCImageReader  # type: ignore
-except Exception:  # pragma: no cover - optional
-    vtkMINCImageReader = None  # type: ignore
+from vtkmodules.vtkIOMINC import vtkMINCImageReader
 from vtkmodules.vtkIOGeometry import vtkSTLReader, vtkOBJReader
 from vtkmodules.vtkIOLegacy import vtkPolyDataReader
 from vtkmodules.vtkIOPLY import vtkPLYReader
 from vtkmodules.vtkIOXML import vtkXMLPolyDataReader
-try:
-    # Available in VTK 9+ when GIFTI IO is enabled
-    from vtkmodules.vtkIOGeometry import vtkGIFTIReader  # type: ignore
-except Exception:  # pragma: no cover - optional
-    vtkGIFTIReader = None  # type: ignore
-try:
-    import nibabel as nib  # type: ignore
-    import numpy as np  # type: ignore
-except Exception:  # pragma: no cover - optional
-    nib = None  # type: ignore
-    np = None  # type: ignore
-try:
-    from vtkmodules.util.numpy_support import vtk_to_numpy  # type: ignore
-except Exception:  # pragma: no cover - optional
-    vtk_to_numpy = None  # type: ignore
-
+from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkRenderingAnnotation import vtkScalarBarActor
 from vtkmodules.vtkRenderingCore import (
     vtkActor,
@@ -166,13 +160,7 @@ except ImportError:
     except ImportError:  # pragma: no cover - very old or very new VTK
         VTK_CURSOR_CROSSHAIR = 10
 
-try:
-    from vtkmodules.vtkImagingColor import (
-        vtkImageMapToWindowLevelColors,
-    )
-except Exception:  # pragma: no cover
-    vtkImageMapToWindowLevelColors = None  # type: ignore
-from vtkmodules.vtkIOImage import vtkPNGWriter
+from vtkmodules.vtkImagingColor import vtkImageMapToWindowLevelColors
 # Ensure rendering backend and interaction styles are registered (VTK 9 modular)
 import vtkmodules.vtkInteractionStyle  # noqa: F401
 import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
@@ -185,63 +173,21 @@ from vtkmodules.vtkImagingCore import (
     vtkImageShiftScale,
 )
 
-# Control panel and colormaps are shared with the surface viewer
-try:
-    from .make_apps import ensure_apps_exist
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from make_apps import ensure_apps_exist
-
-# Command-line behaviour shared by every T1Prep tool: no argument prints the
-# synopsis, --help the full description, and only "--" options are advertised.
-try:
-    from .. import templates
-    from ..cli_help import ArgumentParser
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    # the folder that holds the package: inside it, t1prep.py would answer to
-    # "import t1prep"
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))))
-    from t1prep import templates
-    from t1prep.cli_help import ArgumentParser
-
-try:
-    from .controls import ControlPanel, LOGP_THRESHOLDS
-    from .viewer_common import (          # noqa: F401 re-exported
-        APP_BUNDLE_ENV, VOLUME_SUFFIXES, ZOOM_EVENTS,
-        ask_and_save_png, ask_for_files, claim_event, dropped_files,
-        droppable_url, files_opened_by_finder, finder_open_files, note,
-        qt_application, running_as_app, set_verbose, shorten_path,
-        show_shortcuts, stay_in_the_background,
-    )
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from controls import ControlPanel, LOGP_THRESHOLDS
-    from viewer_common import (           # noqa: F401 re-exported
-        APP_BUNDLE_ENV, VOLUME_SUFFIXES, ZOOM_EVENTS,
-        ask_and_save_png, ask_for_files, claim_event, dropped_files,
-        droppable_url, files_opened_by_finder, finder_open_files, note,
-        qt_application, running_as_app, set_verbose, shorten_path,
-        show_shortcuts, stay_in_the_background,
-    )
-
-# Colormaps are shared with the surface viewer
-try:
-    from .colormaps import (
-        JET, COLORMAP_NAMES, COLORMAP_ORDER, build_overlay_lut,
-        format_p_value_label, logp_colorbar_ticks,
-    )
-except ImportError:  # direct invocation as a script
-    if __package__:
-        raise  # a real failure inside the package, not a missing script path
-    from colormaps import (
-        JET, COLORMAP_NAMES, COLORMAP_ORDER, build_overlay_lut,
-        format_p_value_label, logp_colorbar_ticks,
-    )
+from .. import templates
+from ..cli_help import ArgumentParser
+# Shared with the surface viewer
+from .colormaps import (
+    JET, COLORMAP_NAMES, COLORMAP_ORDER, build_overlay_lut, logp_colorbar_ticks,
+    show_p_values,
+)
+from .controls import ControlPanel, LOGP_THRESHOLDS
+from .make_apps import ensure_apps_exist
+from .viewer_common import (
+    VOLUME_SUFFIXES, ZOOM_EVENTS, ask_and_save_png, ask_for_files, claim_event,
+    dropped_files, droppable_url, finder_open_files, install_qt_message_filter,
+    is_logp_overlay, note, qt_application, running_as_app, same_file, set_verbose, shorten_path,
+    show_shortcuts, stay_in_the_background, write_image, write_png,
+)
 
 # Qt window + interactor.  QVTKRWIBase has to be chosen before the widget is
 # imported; CAT_SurfView imports this module and relies on the same setting.
@@ -465,18 +411,7 @@ def _guess_image_reader(image_path: str):
         reader.SetFileName(image_path)
         return reader
     if ext == ".mnc":
-        if vtkMINCImageReader is not None:
-            reader = vtkMINCImageReader()
-            reader.SetFileName(image_path)
-            return reader
-        # Fallback to factory if MINC reader is unavailable
-        factory = vtkImageReader2Factory()
-        reader = factory.CreateImageReader2(image_path)
-        if reader is None:
-            raise RuntimeError(
-                "VTK build lacks MINC reader support and factory could not "
-                "resolve a reader for this .mnc file."
-            )
+        reader = vtkMINCImageReader()
         reader.SetFileName(image_path)
         return reader
     # Fallback to factory (MHA/MHD/NRRD and others)
@@ -582,30 +517,6 @@ def _apply_rescale(image, slope: float, intercept: float):
     return shift.GetOutput()
 
 
-def _write_png(render_window, path: str, scale: int = 1) -> str:
-    """Save what *render_window* shows as a PNG and return the file name."""
-    if not path.lower().endswith(".png"):
-        path += ".png"
-    render_window.Render()
-    w2i = vtkWindowToImageFilter()
-    w2i.SetInput(render_window)
-    try:
-        w2i.SetScale(max(1, int(scale)))
-    except Exception:
-        pass
-    try:
-        w2i.ReadFrontBufferOff()
-        w2i.SetInputBufferTypeToRGB()
-    except Exception:
-        pass
-    w2i.Update()
-    writer = vtkPNGWriter()
-    writer.SetFileName(path)
-    writer.SetInputConnection(w2i.GetOutputPort())
-    writer.Write()
-    return path
-
-
 def _format_value(value: Optional[float]) -> str:
     """An intensity for the panel; NaN and None are shown as nothing."""
     if value is None or value != value:
@@ -618,23 +529,6 @@ def _load_surface(surface_path: str) -> vtkPolyData:
     ext = os.path.splitext(surface_path)[1].lower()
 
     if ext == ".gii":
-        # Prefer VTK reader if available
-        if vtkGIFTIReader is not None:
-            try:
-                r = vtkGIFTIReader()
-                r.SetFileName(surface_path)
-                r.Update()
-                out = r.GetOutput()
-                if out is not None:
-                    return out
-            except Exception as exc:
-                note(f"VTK could not read {os.path.basename(surface_path)} "
-                     f"({exc}); trying nibabel")
-        # Fallback: use nibabel to parse GIFTI and convert to vtkPolyData
-        if nib is None or np is None:
-            raise RuntimeError(
-                "GIFTI reader not available in this VTK build and nibabel is missing."
-            )
         img = nib.load(surface_path)
         coords = None
         faces = None
@@ -1395,7 +1289,7 @@ class CatImageViewer:
             scale: Magnification of the saved image; 2 gives a figure that
                 still looks sharp in a report.
         """
-        path = _write_png(self.render_window, path, scale)
+        path = write_png(self.render_window, path, scale)
         if self.verbose:
             print(f"[cat_vol_view] Wrote screenshot: {path}")
         return path
@@ -1440,33 +1334,11 @@ class CatImageViewer:
                  [m[2][0], m[2][1], m[2][2]]]
             t = [m[0][3], m[1][3], m[2][3]]
             v = [wx - t[0], wy - t[1], wz - t[2]]
-            if np is not None:
-                Rm = np.array(R, dtype=float)
-                vm = np.array(v, dtype=float)
-                try:
-                    ijk = np.linalg.solve(Rm, vm)
-                    return float(ijk[0]), float(ijk[1]), float(ijk[2])
-                except Exception:
-                    pass
-            # Manual 3x3 inverse fallback
-            det = (R[0][0]*(R[1][1]*R[2][2]-R[1][2]*R[2][1])
-                   - R[0][1]*(R[1][0]*R[2][2]-R[1][2]*R[2][0])
-                   + R[0][2]*(R[1][0]*R[2][1]-R[1][1]*R[2][0]))
-            if det != 0:
-                inv = [[0.0]*3 for _ in range(3)]
-                inv[0][0] = (R[1][1]*R[2][2]-R[1][2]*R[2][1])/det
-                inv[0][1] = (R[0][2]*R[2][1]-R[0][1]*R[2][2])/det
-                inv[0][2] = (R[0][1]*R[1][2]-R[0][2]*R[1][1])/det
-                inv[1][0] = (R[1][2]*R[2][0]-R[1][0]*R[2][2])/det
-                inv[1][1] = (R[0][0]*R[2][2]-R[0][2]*R[2][0])/det
-                inv[1][2] = (R[0][2]*R[1][0]-R[0][0]*R[1][2])/det
-                inv[2][0] = (R[1][0]*R[2][1]-R[1][1]*R[2][0])/det
-                inv[2][1] = (R[0][1]*R[2][0]-R[0][0]*R[2][1])/det
-                inv[2][2] = (R[0][0]*R[1][1]-R[0][1]*R[1][0])/det
-                i = inv[0][0]*v[0] + inv[0][1]*v[1] + inv[0][2]*v[2]
-                j = inv[1][0]*v[0] + inv[1][1]*v[1] + inv[1][2]*v[2]
-                k = inv[2][0]*v[0] + inv[2][1]*v[1] + inv[2][2]*v[2]
-                return i, j, k
+            try:
+                i, j, k = np.linalg.solve(np.array(R, dtype=float), np.array(v, dtype=float))
+                return float(i), float(j), float(k)
+            except np.linalg.LinAlgError:       # a header without a volume
+                pass
         # Fallback using origin/spacing/direction (approximate inverse assuming orthonormal)
         ox, oy, oz = self._image.GetOrigin()
         sx, sy, sz = self._image.GetSpacing()
@@ -1824,8 +1696,6 @@ class CatImageViewer:
     def _orientation_code(self, image_path: str) -> Optional[str]:
         """Anatomical order of the file's voxel axes, e.g. ``LAS``."""
         try:
-            if nib is None:
-                return None
             return "".join(nib.aff2axcodes(nib.load(image_path).affine))
         except Exception:
             return None
@@ -2352,10 +2222,7 @@ class CatImageViewer:
         world = self.get_world_position()
         if world is None:
             return
-        try:
-            cb(world)
-        except Exception:
-            pass
+        cb(world)
 
     def get_index(self) -> Optional[Tuple[int, int, int]]:
         """Voxel the cursor is in, or None before setup().
@@ -2501,7 +2368,7 @@ class CatImageViewer:
             The voxel jumped to, or None when there is nothing to search.
         """
         image = self._overlay_image if self._overlay_image is not None else self._image
-        if image is None or np is None or vtk_to_numpy is None:
+        if image is None:
             return None
         scalars = image.GetPointData().GetScalars()
         if scalars is None:
@@ -2622,8 +2489,7 @@ class CatImageViewer:
         rng = self._intensity_range
         self._wl = (float(rng[1] - rng[0]),
                      float(0.5 * (rng[1] + rng[0])))
-        if (self.percentile_range is not None
-                and np is not None and vtk_to_numpy is not None):
+        if self.percentile_range is not None:
             try:
                 arr = self._window_sample()
                 if arr is not None:
@@ -2857,21 +2723,12 @@ class CatImageViewer:
         for i in range(3):
             # Create image actor with window/level ---
             actor = vtkImageActor()
-            if vtkImageMapToWindowLevelColors is not None:
-                wlf = vtkImageMapToWindowLevelColors()
-                wlf.SetInputData(self._image)
-                wlf.SetWindow(self._wl[0])
-                wlf.SetLevel(self._wl[1])
-                actor.GetMapper().SetInputConnection(wlf.GetOutputPort())
-                self._wl_filters[i] = wlf
-            else:
-                actor.SetInputData(self._image)
-                try:
-                    prop = actor.GetProperty()
-                    prop.SetColorWindow(self._wl[0])
-                    prop.SetColorLevel(self._wl[1])
-                except Exception:
-                    pass
+            wlf = vtkImageMapToWindowLevelColors()
+            wlf.SetInputData(self._image)
+            wlf.SetWindow(self._wl[0])
+            wlf.SetLevel(self._wl[1])
+            actor.GetMapper().SetInputConnection(wlf.GetOutputPort())
+            self._wl_filters[i] = wlf
             if self._world_from_header:
                 # The image was reset to voxel geometry in load_image(), so the
                 # actor carries the millimetre transform from the NIfTI header
@@ -2973,21 +2830,12 @@ class CatImageViewer:
         if screenshot:
             w2i = vtkWindowToImageFilter()
             w2i.SetInput(self.render_window)
-            try:
-                w2i.ReadFrontBufferOff()
-            except Exception:
-                pass
-            try:
-                w2i.SetInputBufferTypeToRGBA()
-            except Exception:
-                pass
+            w2i.ReadFrontBufferOff()
+            w2i.SetInputBufferTypeToRGBA()
             w2i.Update()
-            writer = vtkPNGWriter()
             if not screenshot.lower().endswith(".png"):
                 screenshot += ".png"
-            writer.SetFileName(screenshot)
-            writer.SetInputConnection(w2i.GetOutputPort())
-            writer.Write()
+            write_image(w2i.GetOutput(), screenshot)
             if self.verbose:
                 print(f"[cat_vol_view] Wrote screenshot: {screenshot}")
 
@@ -3022,32 +2870,6 @@ class _OrthoStyle(vtkInteractorStyleImage):
 # ------------------------------------------------------------------ #
 #  Qt window                                                          #
 # ------------------------------------------------------------------ #
-
-# APP_BUNDLE_ENV, running_as_app, files_opened_by_finder, ask_for_files,
-# finder_open_files and qt_application come from viewer_common; both viewers open
-# documents the way macOS hands them over, so that lives next to the other
-# shared behaviour.  They are re-exported here because the surface viewer
-# imports them from this module.
-
-
-def install_qt_message_filter():
-    """Silence the harmless QPainter warning of the VTK widget.
-
-    Qt's backing store touches the paint device of the render-to-texture
-    (native OpenGL) widget, which has no paint engine, and complains once per
-    paint: "QPainter::begin: Paint device returned engine == 0".  Everything
-    else is passed through.  Both viewers install this before their
-    QApplication.
-    """
-    def _filter(mode, context, message):
-        if "Paint device returned engine == 0" in message:
-            return
-        stream = sys.stderr if mode in (QtCore.QtMsgType.QtWarningMsg,
-                                        QtCore.QtMsgType.QtCriticalMsg,
-                                        QtCore.QtMsgType.QtFatalMsg) else sys.stdout
-        print(message, file=stream)
-
-    QtCore.qInstallMessageHandler(_filter)
 
 class Montage:
     """A row-and-column sheet of slices through the volume.
@@ -3377,21 +3199,11 @@ class Montage:
 
         # A statistic map is read as p-values, exactly as in the surface viewer
         ticks = []
-        if is_logp_name(self.source.overlay_path):
+        if is_logp_overlay(self.source.overlay_path):
             ticks = logp_colorbar_ticks(value_range[0], value_range[1],
                                         self.source.overlay_clip)
-        if ticks:
-            compact = len(ticks) > 5
-            lut.ResetAnnotations()
-            for value in ticks:
-                lut.SetAnnotation(vtkVariant(float(value)),
-                                  format_p_value_label(value, compact))
-            bar.SetDrawAnnotations(True)
-            bar.SetDrawTickLabels(False)
-            bar.SetFixedAnnotationLeaderLineColor(True)
-        else:
-            bar.SetDrawAnnotations(False)
-            bar.SetDrawTickLabels(True)
+        show_p_values(bar, lut, ticks)
+        if not ticks:
             bar.SetNumberOfLabels(5)
             # VTK's default format prints '170.' for 170
             bar.SetLabelFormat("%.4g")
@@ -3500,7 +3312,7 @@ def render_montage(viewer: CatImageViewer, path: str,
     window.SetSize(int(size[0]), int(size[1]))
     montage = Montage(viewer, window, **montage_kwargs)
     montage.build()
-    return _write_png(window, path, scale=scale)
+    return write_png(window, path, scale=scale)
 
 
 class MontageWindow(QtWidgets.QMainWindow):
@@ -3640,10 +3452,9 @@ class MontageWindow(QtWidgets.QMainWindow):
 
     def save_screenshot_dialog(self):
         """Ask where to write the sheet and save it."""
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self, "Save montage", "montage.png", "PNG image (*.png)")
+        path = ask_and_save_png(
+            self, "montage.png", lambda p: write_png(self.render_window, p, scale=2))
         if path:
-            _write_png(self.render_window, path, scale=2)
             self.statusBar().showMessage(f"Saved {os.path.basename(path)}", 4000)
 
 
@@ -4220,9 +4031,6 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
 
     def _fill_histogram(self):
         """Show the intensities of the displayed image in the histogram."""
-        if vtk_to_numpy is None:
-            self.ctrl.set_histogram_visible(False)
-            return
         scalars = self.viewer._image.GetPointData().GetScalars()
         if scalars is None:
             return
@@ -4265,8 +4073,7 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
                        self.ctrl.colormap, self.ctrl.opacity, self.ctrl.threshold):
             widget.blockSignals(False)
         # p-value thresholds only for -log10(p) overlays, as in the surface viewer
-        self.ctrl.set_threshold_visible(bool(viewer.overlay_path)
-                                        and is_logp_name(viewer.overlay_path))
+        self.ctrl.set_threshold_visible(is_logp_overlay(viewer.overlay_path))
         self.ctrl.set_threshold_from_clip(viewer.overlay_clip)
 
     def set_overlay(self, path: Optional[str]):
@@ -4455,8 +4262,8 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
         for window in self.peers:
             try:
                 action(window)
-            except Exception:
-                continue
+            except Exception as exc:    # the others follow all the same
+                print(f"[cat_vol_view] {window.windowTitle()}: {exc}", file=sys.stderr)
 
     def set_zoom(self, mm: Optional[float]):
         """Zoom the slices to an mm bounding box around the cursor."""
@@ -4590,18 +4397,12 @@ class VolumeViewerWindow(QtWidgets.QMainWindow):
         """Report a position picked in a slice to whoever is linked."""
         self._update_label()
         if self.on_position_changed is not None:
-            try:
-                self.on_position_changed(world_xyz, self)
-            except Exception:
-                pass
+            self.on_position_changed(world_xyz, self)
 
     def set_world_position(self, world_xyz: Tuple[float, float, float]):
         """Move the slices to a world (mm) position picked elsewhere."""
-        try:
-            self.viewer.set_world_position(world_xyz)
-            self._update_label()
-        except Exception:
-            pass
+        self.viewer.set_world_position(world_xyz)
+        self._update_label()
 
 
 # ------------------------------------------------------------------ #
@@ -4887,13 +4688,6 @@ def parse_slices(text: str) -> Tuple[Optional[List[float]], Optional[Tuple[float
     if not values:
         raise ValueError("no slices given")
     return values, None
-
-
-def is_logp_name(filename: Optional[str]) -> bool:
-    """True when a file name marks a -log10(p) map ('log', as in CAT12)."""
-    if not filename:
-        return False
-    return 'log' in os.path.basename(str(filename)).lower()
 
 
 #: Names of the colours the outlines are drawn in.  A colour only says which
@@ -5206,8 +5000,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     if args.screenshot or args.headless:
-        return _render_without_a_window(args, options, volumes, surfaces,
-                                        montage_options)
+        try:
+            return _render_without_a_window(args, options, volumes, surfaces,
+                                            montage_options)
+        except OSError as exc:
+            print(f"[cat_vol_view] {exc}", file=sys.stderr)
+            return 1
     return _open_windows(args, options, volumes, surfaces, montage_options)
 
 
@@ -5355,26 +5153,16 @@ def _open_from_finder(windows: List["VolumeViewerWindow"], paths: Sequence[str])
         return
     volumes, surfaces = _split_inputs(paths)
     for surface in surfaces:
-        if not any(_same_file(surface, shown)
+        if not any(same_file(surface, shown)
                    for w in alive for shown in getattr(w, "surface_paths", ())):
             alive[0].add_surface(surface)
     for volume in volumes:
-        shown = next((w for w in alive if _same_file(w.image_path, volume)), None)
+        shown = next((w for w in alive if same_file(w.image_path, volume)), None)
         if shown is not None:
             shown.raise_()
             shown.activateWindow()
             continue
         alive[0].open_volume(volume)
-
-
-def _same_file(one: Optional[str], other: Optional[str]) -> bool:
-    """Whether two paths name the same file, symlinks and ``..`` included."""
-    if not one or not other:
-        return False
-    try:
-        return os.path.realpath(str(one)) == os.path.realpath(str(other))
-    except OSError:
-        return str(one) == str(other)
 
 
 if __name__ == "__main__":

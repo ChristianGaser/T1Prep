@@ -37,6 +37,7 @@ try:
     from PySide6 import QtWidgets
     from vtkmodules.util.numpy_support import vtk_to_numpy
     from t1prep.gui import cat_surf_view as sv
+    from t1prep.gui.viewer_common import same_file
 except Exception as exc:  # pragma: no cover - depends on optional GUI deps
     raise unittest.SkipTest(f"cat_surf_view unavailable: {exc}")
 
@@ -209,6 +210,39 @@ class TestRangeFollowsTheThreshold(_ViewerTest):
         view.ctrl.threshold.setCurrentIndex(3)
         self.settle()
         self.assertEqual([round(v, 3) for v in view.overlay_range], [0.0, 8.0])
+
+
+class TestRangeSetInThePanel(_ViewerTest):
+    """The hidden values and the colour bar follow a range typed in the panel."""
+
+    def hidden(self, view):
+        """How many of the 256 colours on the surface are transparent."""
+        table = view.actor_ov_l.GetMapper().GetLookupTable()
+        return sum(table.GetTableValue(i)[3] == 0.0 for i in range(table.GetNumberOfTableValues()))
+
+    def test_the_hidden_values_stay_the_same(self):
+        """The clip window used to stay where it was in the old range, so the
+        colours hid other values than those asked for."""
+        view = self.viewer(self.MESH, "-overlay", self.one_sided, "-colorbar",
+                           "-range", "0", "8", "-clip", "-2", "2")
+        self.assertAlmostEqual(self.hidden(view), 64, delta=1)       # 2 of 8
+        view.ctrl.range_max.setValue(4.0)
+        self.settle()
+        self.assertEqual(list(view.overlay_range), [0.0, 4.0])
+        self.assertAlmostEqual(self.hidden(view), 128, delta=1)      # 2 of 4
+        self.assertEqual(view.scalar_bar.GetLookupTable().GetTableRange(), (0.0, 4.0))
+
+    def test_releasing_the_range_scales_to_the_values(self):
+        """The maximum held until then used to be kept."""
+        view = self.viewer(self.MESH, "-overlay", self.one_sided)
+        highest = vtk_to_numpy(view.scal_l).max()
+        view.ctrl.cb_fix_scaling.setChecked(True)
+        view.ctrl.range_max.setValue(3.0)
+        view.ctrl.range_min.setValue(1.0)
+        view.ctrl.cb_fix_scaling.setChecked(False)
+        self.settle()
+        self.assertAlmostEqual(view.overlay_range[1], highest, places=3)
+        self.assertAlmostEqual(view.ctrl.range_max.value(), highest, places=2)
 
 
 class TestMontageWiring(_ViewerTest):
@@ -484,7 +518,7 @@ class TestVolumeMappedOntoSurfaces(_ViewerTest):
         np.testing.assert_allclose(self.values(view), self.x, atol=1e-3)
         view._next_overlay()
         self.settle()
-        self.assertTrue(sv._same_file(view.opts.mesh_left, self.pial))
+        self.assertTrue(same_file(view.opts.mesh_left, self.pial))
         np.testing.assert_allclose(self.values(view), self.x + self.SHIFT, atol=1e-3)
         self.assertIn("(2/2)", view.windowTitle())
 
@@ -509,7 +543,7 @@ class TestVolumeMappedOntoSurfaces(_ViewerTest):
         view.open_paths([self.central])
         view.open_paths([self.pial])
         self.settle()
-        self.assertTrue(sv._same_file(view.opts.mesh_left, self.central))
+        self.assertTrue(same_file(view.opts.mesh_left, self.central))
         self.assertEqual(view.opts.overlay, shown)
         np.testing.assert_allclose(self.values(view), self.x, atol=1e-3)
 
@@ -526,7 +560,7 @@ class TestVolumeMappedOntoSurfaces(_ViewerTest):
         view.set_sampling("band")
         self.settle()
         self.assertEqual(view.current_overlay_index, 1)
-        self.assertTrue(sv._same_file(view.opts.mesh_left, self.pial))
+        self.assertTrue(same_file(view.opts.mesh_left, self.pial))
         self.assertIn("±0.5 mm", view.opts.overlay)
         # the ramp runs across the surface, so the band reads the same values
         np.testing.assert_allclose(self.values(view), self.x + self.SHIFT, atol=0.6)
@@ -544,6 +578,11 @@ class TestScreenshots(_ViewerTest):
             self.assertTrue(os.path.exists(target))
             with open(target, "rb") as handle:
                 self.assertEqual(handle.read(4), b"\x89PNG")
+
+    def test_a_folder_that_is_not_there(self):
+        view = self.viewer(self.MESH)
+        with self.assertRaises(OSError):
+            view.save_png("/nonexistent/shot.png")
 
 
 if __name__ == "__main__":

@@ -43,6 +43,22 @@ def note(message: str) -> None:
         print(f"[t1prep] {message}", file=sys.stderr)
 
 
+def same_file(first, second) -> bool:
+    """Whether two paths name the same file, symlinks and ``..`` included."""
+    if not first or not second:
+        return False
+    return os.path.realpath(str(first)) == os.path.realpath(str(second))
+
+
+def is_logp_overlay(filename: Optional[str]) -> bool:
+    """Return True when the overlay holds -log10(p) values.
+
+    Same heuristic as ``cat_surf_results``: the file name contains 'log'
+    (e.g. ``logP_age_pFWE0.05_k0.gii``).
+    """
+    return bool(filename) and 'log' in os.path.basename(str(filename)).lower()
+
+
 #: Files holding a surface mesh or per-vertex values
 SURFACE_SUFFIXES = ('.gii', '.annot', '.vtk', '.vtp', '.obj', '.stl', '.ply', '.txt')
 
@@ -278,6 +294,40 @@ def ask_and_save_png(parent, default_path: str,
     return path
 
 
+def write_image(image, path: str) -> None:
+    """Write a vtkImageData as a PNG.
+
+    Raises:
+        OSError: when that fails; VTK itself prints the reason and goes on.
+    """
+    # Not at the top: the launcher imports this module and no VTK
+    from vtkmodules.vtkIOImage import vtkPNGWriter
+
+    writer = vtkPNGWriter()
+    writer.SetFileName(path)
+    writer.SetInputData(image)
+    writer.Write()
+    if writer.GetErrorCode():
+        raise OSError(f"cannot write {path}")
+
+
+def write_png(render_window, path: str, scale: int = 1) -> str:
+    """Save what *render_window* shows as a PNG and return the file name."""
+    from vtkmodules.vtkRenderingCore import vtkWindowToImageFilter   # as above
+
+    if not path.lower().endswith(".png"):
+        path += ".png"
+    render_window.Render()
+    w2i = vtkWindowToImageFilter()
+    w2i.SetInput(render_window)
+    w2i.SetScale(max(1, int(scale)))
+    w2i.ReadFrontBufferOff()
+    w2i.SetInputBufferTypeToRGB()
+    w2i.Update()
+    write_image(w2i.GetOutput(), path)
+    return path
+
+
 #: Kept alive for as long as the process: see stay_in_the_background()
 _BACKGROUND = []
 
@@ -377,6 +427,26 @@ def qt_application():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     finder_open_files(app)
     return app
+
+
+def install_qt_message_filter():
+    """Silence the harmless QPainter warning of the VTK widget.
+
+    Qt's backing store touches the paint device of the render-to-texture
+    (native OpenGL) widget, which has no paint engine, and complains once per
+    paint: "QPainter::begin: Paint device returned engine == 0".  Everything
+    else is passed through.  Both viewers install this before their
+    QApplication.
+    """
+    def _filter(mode, context, message):
+        if "Paint device returned engine == 0" in message:
+            return
+        stream = sys.stderr if mode in (QtCore.QtMsgType.QtWarningMsg,
+                                        QtCore.QtMsgType.QtCriticalMsg,
+                                        QtCore.QtMsgType.QtFatalMsg) else sys.stdout
+        print(message, file=stream)
+
+    QtCore.qInstallMessageHandler(_filter)
 
 
 def shorten_path(path: str, max_parts: int = 3, max_chars: int = 40) -> str:
