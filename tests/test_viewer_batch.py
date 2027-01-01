@@ -418,6 +418,15 @@ class TestTheSurfaceViewerWritesItsPictureOffScreen(_WithATemporaryFolder):
                    for y in range(0, image.height(), 9)}
         self.assertGreater(len(colours), 20)
 
+    def test_an_overlay_that_cannot_be_read_gives_no_picture(self):
+        """The bare surface was written, and the exit status was 0."""
+        done, seen = run_python(self.PROGRAM, _TEMPLATE, "--overlay", self.tmp / "lh.missing.sub",
+                                "--size", "360", "270", "--output", self.tmp / "sheet.png")
+        self.assertIsNotNone(seen, done.stderr[-600:])
+        self.assertEqual(seen["status"], 1)
+        self.assertFalse(seen["written"])
+        self.assertIn("lh.missing.sub", done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2078,35 +2078,35 @@ def _load_defaults_file(path: str) -> dict:
         return {}
     return cfg
 
-def _apply_defaults_cfg(cfg: dict, ns: argparse.Namespace, defaults_ns: argparse.Namespace):
-    if not cfg:
-        return
-    def _apply_if_default(attr: str, parser: callable):
-        if hasattr(ns, attr):
-            if getattr(ns, attr) == getattr(defaults_ns, attr):
-                try:
-                    setattr(ns, attr, parser(cfg[attr]))
-                except Exception:
-                    pass
-    # Scalars / toggles
-    if 'opacity' in cfg: _apply_if_default('opacity', float)
-    if 'discrete' in cfg: _apply_if_default('discrete', int)
-    if 'inverse' in cfg: _apply_if_default('inverse', _parse_bool)
-    if 'colorbar' in cfg: _apply_if_default('colorbar', _parse_bool)
-    if 'fontsize' in cfg: _apply_if_default('fontsize', int)
-    if 'panel' in cfg: _apply_if_default('panel', _parse_bool)
-    if 'fix_scaling' in cfg: _apply_if_default('fix_scaling', _parse_bool)
-    if 'white' in cfg: _apply_if_default('white', _parse_bool)
-    if 'log' in cfg: _apply_if_default('log', _parse_bool)
-    # Enums / tuples
-    if 'title_mode' in cfg: _apply_if_default('title_mode', str)
-    if 'range' in cfg: _apply_if_default('range', lambda s: tuple(_parse_floats_csv(s, 2)))
-    if 'range_bkg' in cfg: _apply_if_default('range_bkg', lambda s: tuple(_parse_floats_csv(s, 2)))
-    if 'clip' in cfg: _apply_if_default('clip', lambda s: tuple(_parse_floats_csv(s, 2)))
-    if 'size' in cfg: _apply_if_default('size', lambda s: tuple(int(x) for x in _parse_floats_csv(s, 2)))
-    if 'colormap' in cfg: _apply_if_default('colormap', _cm_from_name)
+#: What a defaults file can set: the option, and how its value is read
+_DEFAULTS_KEYS = {
+    'opacity': float,
+    'discrete': int,
+    'inverse': _parse_bool,
+    'colorbar': _parse_bool,
+    'fontsize': int,
+    'panel': _parse_bool,
+    'fix_scaling': _parse_bool,
+    'white': _parse_bool,
+    'log': _parse_bool,
+    'title_mode': str,
+    'range': lambda s: _parse_floats_csv(s, 2),
+    'range_bkg': lambda s: _parse_floats_csv(s, 2),
+    'clip': lambda s: _parse_floats_csv(s, 2),
+    'size': lambda s: tuple(int(x) for x in _parse_floats_csv(s, 2)),
+    'colormap': _cm_from_name,
+}
 
-# Build a defaults namespace to detect which args were explicitly set by user
+def _options_from_cfg(cfg: dict) -> dict:
+    """The option values of a defaults file; one that cannot be read is left out."""
+    values = {}
+    for key, read in _DEFAULTS_KEYS.items():
+        if key in cfg:
+            try:
+                values[key] = read(cfg[key])
+            except ValueError as exc:
+                note(f"defaults file: {key}={cfg[key]} is not used ({exc})")
+    return values
 
 def _build_parser() -> argparse.ArgumentParser:
     """The command-line interface of CAT_SurfView.
@@ -2206,7 +2206,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help='Colorbar title: shape (filename), stats, or none')
     p.add_argument('--inverse','-inverse', action='store_true', help='Invert the overlay colormap')
     p.add_argument('--colorbar','-colorbar','-cb', dest='colorbar', action='store_true',
-                   help='Show the colorbar (only has an effect with an overlay)')
+                   help='Show the colorbar, as the packaged defaults file does\n'
+                        '(only has an effect with an overlay)')
+    p.add_argument('--no-colorbar', dest='colorbar', action='store_false', help='Leave the colorbar out')
+    p.set_defaults(colorbar=False)
     p.add_argument('--discrete','-discrete','-dsc', dest='discrete', type=int, default=0,
                    help='Number of discrete color levels (0 = continuous)')
     p.add_argument('--log','-log', action='store_true',
@@ -2252,27 +2255,11 @@ def parse_args(argv: List[str]) -> Options:
     p.exit_without_arguments(argv)
     a = p.parse_args(argv)
 
-    # Optionally load external defaults and apply only for values not explicitly provided on CLI
-    defaults_ns = p.parse_args([])
-    if getattr(a, 'defaults', None):
-        cfg = _load_defaults_file(a.defaults)
-        _apply_defaults_cfg(cfg, a, defaults_ns)
-    else:
-        # If no explicit defaults file given, try to load project default
-        script_dir = Path(__file__).resolve().parent
-        candidates = [
-            script_dir.parent / 'data' / 'cat_surf_view_defaults.txt',
-            script_dir / 'cat_surf_view_defaults.txt',
-            Path.cwd() / 'cat_surf_view_defaults.txt',
-        ]
-        for c in candidates:
-            if c.exists():
-                cfg = _load_defaults_file(str(c))
-                _apply_defaults_cfg(cfg, a, defaults_ns)
-                break
-
-    # A preset sets several options at once, without overriding anything the
-    # user gave on the command line
+    # A defaults file and a preset change what the parser falls back on, so
+    # anything given on the command line wins, whatever its value is
+    cfg = _load_defaults_file(a.defaults or str(
+        Path(__file__).resolve().parents[1] / 'data' / 'cat_surf_view_defaults.txt'))
+    p.set_defaults(**_options_from_cfg(cfg))
     if a.preset:
         preset = PRESETS.get(int(a.preset))
         if preset is None:
@@ -2282,11 +2269,10 @@ def parse_args(argv: List[str]) -> Options:
         if any(getattr(a, flag, False) for flag in _COLORMAP_FLAGS):
             for flag in _COLORMAP_FLAGS:
                 preset.pop(flag, None)
-        for key, value in preset.items():
-            if getattr(a, key, None) == getattr(defaults_ns, key, None):
-                setattr(a, key, value)
+        p.set_defaults(**preset)
+    a = p.parse_args(argv)
 
-    cm = JET
+    cm = getattr(a, 'colormap', JET)     # of a defaults file
     if a.fire: cm = FIRE
     if a.bipolar: cm = BIPOLAR
     if a.c1: cm = C1
@@ -2454,6 +2440,8 @@ class Viewer(QtWidgets.QMainWindow):
         #: under the overlay name they are listed with; see map_volume
         self._mapped: dict = {}
         self.mapped_volume: Optional[str] = None
+        #: Whether the overlay asked for last could not be loaded
+        self.overlay_failed = False
         self._y_shift_l: float = 0.0
         self._y_shift_r: float = 0.0
         self._hist_win = None  # histogram window reference
@@ -3246,7 +3234,7 @@ class Viewer(QtWidgets.QMainWindow):
     dragMoveEvent = dragEnterEvent
 
     #: What this window can open when it is dropped on
-    DROP_SUFFIXES = ('.gii', '.annot', '.txt', '.vtk', '.vtp')
+    DROP_SUFFIXES = ('.gii', '.annot', '.txt')
 
     @staticmethod
     def _droppable(url) -> bool:
@@ -3400,9 +3388,15 @@ class Viewer(QtWidgets.QMainWindow):
             QTimer.singleShot(0, self._save_and_quit)
 
     def _save_and_quit(self):
-        """Write the screenshot requested via -output and close the application."""
+        """Write the screenshot requested via -output and close the application.
+
+        Without the overlay it was asked for there is no picture, as with
+        CAT_VolView, and the exit status is 1.
+        """
         status = 0
         try:
+            if self.overlay_failed:
+                raise RuntimeError("the overlay could not be loaded")
             self._render()
             self.save_png(self.opts.output)
         except Exception as e:
@@ -4696,18 +4690,15 @@ class Viewer(QtWidgets.QMainWindow):
             # Rotate right only; do not reset view. Keep small step with Shift, large with Ctrl.
             camera.Azimuth(180 if ctrl else (-1.0 if shift else -45.0)); camera.OrthogonalizeViewUp(); do_render(); return
         if s in ('o','O'):
-            self.ren.ResetCamera(); camera.OrthogonalizeViewUp(); camera.Zoom(2.0); do_render(); return
+            camera.OrthogonalizeViewUp(); self._fit_camera(); do_render(); return
         if s in ('b','B'):
-            # Flip only the middle views (indices 4 and 5) for both background and overlay clones
-            for idx in (4, 5):
-                if idx >= len(getattr(self, '_montage_bkg', ())):
-                    break       # a sheet without dorsal views (--views 4 or 2)
-                a_b = self._montage_bkg[idx] if hasattr(self, '_montage_bkg') else None
-                a_o = self._montage_ov[idx] if hasattr(self, '_montage_ov') else None
-                if a_b is not None:
-                    a_b.RotateX(180)
-                if a_o is not None:
-                    a_o.RotateX(180)
+            # Flip only the middle views (indices 4 and 5), which a sheet of
+            # four or two views (--views) does not have: the surface, its
+            # overlay and the borders of the atlas
+            for group in (self._montage_bkg, self._montage_ov, self._montage_border):
+                for actor in group[4:6]:
+                    if actor is not None:
+                        actor.RotateX(180)
             camera.OrthogonalizeViewUp(); self._render(); return
         if s in ('g','G'):
             name = Path(self.rw.GetWindowName() or 'screenshot').with_suffix('.png')
@@ -4758,51 +4749,35 @@ class Viewer(QtWidgets.QMainWindow):
         """Flatten the LUT into opts.discrete bands (no gaps, unlike the colorbar)."""
         apply_discrete(lut, int(getattr(self.opts, 'discrete', 0) or 0))
 
-    def _apply_discrete_to_colorbar_lut(self, lut: vtkLookupTable):
-        """Apply discrete bands with gaps to colorbar LUT only.
-        
-        Matches VTK C++ implementation: at each step boundary (i % steps == 0),
-        insert a gap (background color with full opacity), otherwise preserve the
-        existing color (which may be from clip graying or original colormap).
-        This creates visual separation in the colorbar display.
-        
-        Note: The gap is placed at position i-2 (not i-1 or i-3) because VTK's
-        scalar bar rendering likely samples/interpolates the LUT in a way that
-        makes this specific offset visible. Empirically, i-2 works while other
-        offsets don't produce visible gaps in the colorbar display.
+    def _colorbar_lut(self) -> vtkLookupTable:
+        """The table the colorbar shows: that of the overlay, with the clipped
+        values in grey and, with discrete levels, a gap between two bands."""
+        lut = build_overlay_lut(self.opts.colormap, self.opts.opacity,
+                                inverse=self.opts.inverse, discrete=self.opts.discrete)
+        low, high = (float(v) for v in self.overlay_range)
+        if high > low:
+            lut.SetTableRange(low, high)
+            n = int(lut.GetNumberOfTableValues())
+            # Empty unless the clip window is set; opaque, so the bar shows grey
+            for i in clipped_lut_indices(n, low, high, *self.opts.clip):
+                lut.SetTableValue(i, 0.5, 0.5, 0.5, lut.GetTableValue(i)[3])
+        self._draw_colorbar_gaps(lut)
+        return lut
+
+    def _draw_colorbar_gaps(self, lut: vtkLookupTable):
+        """Separate the opts.discrete bands of the colorbar by the background colour.
+
+        The last entries of a band make the gap: three of them, which is what
+        it takes to be visible in the bar, but at most a third of the band.
         """
-        steps = int(getattr(self.opts, 'discrete', 0) or 0)
-        if steps <= 0:
-            return
-        steps = max(1, min(256, steps))
-        
-        # Determine background color for gaps (white if background is white, else black)
-        bkg_white = getattr(self.opts, 'bkg_color', 0) == 1
-        gap_color = (1.0, 1.0, 1.0, 1.0) if bkg_white else (0.0, 0.0, 0.0, 1.0)
-        
-        # Build a temp copy of the LUT colors before modification
-        colors = []
-        for i in range(256):
-            colors.append(lut.GetTableValue(i))
-        
-        # Apply discrete with gaps at block boundaries
-        # At each boundary (i % steps == 0), set gap at position i-2
-        block_color = (0.5, 0.5, 0.5, 1.0)  # Initialize with gray
-        for i in range(256):
-            if i % steps == 0:
-                # At boundary: get color for the new block from original
-                block_color = colors[i]
-                # Set gap at position i-2 (empirically determined to be visible)
-                if i > 0:
-                    lut.SetTableValue(i-1, *gap_color)
-                if i > 1:
-                    lut.SetTableValue(i-2, *gap_color)
-                if i > 2:
-                    lut.SetTableValue(i-3, *gap_color)
-            else:
-                # Use the block's color
-                r, g, b, a = block_color
-                lut.SetTableValue(i, r, g, b, a)
+        levels = int(getattr(self.opts, 'discrete', 0) or 0)
+        n = int(lut.GetNumberOfTableValues())
+        gap = min(3, n // levels // 3) if levels > 0 else 0
+        color = (1.0, 1.0, 1.0, 1.0) if self.opts.white else (0.0, 0.0, 0.0, 1.0)
+        for band in range(1, levels):
+            start = int(band * n / levels)      # where apply_discrete() puts it
+            for i in range(start - gap, start):
+                lut.SetTableValue(i, *color)
 
     def _invert_lut(self, lut: vtkLookupTable):
         """Reverse the order of colors in a LUT in-place."""
@@ -5480,28 +5455,7 @@ class Viewer(QtWidgets.QMainWindow):
         if not hasattr(self, 'scalar_bar'):
             self.scalar_bar = None
         if self.scalar_bar is not None:
-            # Simple continuous colorbar LUT based on current colormap/opacity and range
-            lut_cb = get_lookup_table(self.opts.colormap, self.opts.opacity)
-            if self.opts.inverse:
-                self._invert_lut(lut_cb)
-            if self.overlay_range[1] > self.overlay_range[0]:
-                lut_cb.SetTableRange(self.overlay_range)
-            # Gray out clip span on the colorbar (keep alpha opaque so the bar shows gray)
-            c0, c1 = self.opts.clip
-            if c1 > c0 and self.overlay_range[1] > self.overlay_range[0]:
-                smin, smax = float(self.overlay_range[0]), float(self.overlay_range[1])
-                n = int(lut_cb.GetNumberOfTableValues())
-                for i in self._clipped_lut_indices(n, smin, smax, c0, c1):
-                    r, g, b, a = lut_cb.GetTableValue(i)
-                    gray = 0.5
-                    lut_cb.SetTableValue(i, gray, gray, gray, a)
-            # Apply discrete bands WITH GAPS to colorbar LUT AFTER range and clip
-            try:
-                steps = int(getattr(self.opts, 'discrete', 0) or 0)
-            except Exception:
-                steps = 0
-            if steps > 0:
-                self._apply_discrete_to_colorbar_lut(lut_cb)
+            lut_cb = self._colorbar_lut()
             self.scalar_bar.SetLookupTable(lut_cb)
 
             # Update title according to title_mode (only if colorbar is enabled)
@@ -5536,27 +5490,7 @@ class Viewer(QtWidgets.QMainWindow):
             return
 
         # Create a new scalar bar actor
-        lut_cb = get_lookup_table(self.opts.colormap, self.opts.opacity)
-        if self.opts.inverse:
-            self._invert_lut(lut_cb)
-        if self.overlay_range[1] > self.overlay_range[0]:
-            lut_cb.SetTableRange(self.overlay_range)
-        c0, c1 = self.opts.clip
-        if c1 > c0 and self.overlay_range[1] > self.overlay_range[0]:
-            smin, smax = float(self.overlay_range[0]), float(self.overlay_range[1])
-            n = int(lut_cb.GetNumberOfTableValues())
-            for i in self._clipped_lut_indices(n, smin, smax, c0, c1):
-                r, g, b, a = lut_cb.GetTableValue(i)
-                gray = 0.5
-                lut_cb.SetTableValue(i, gray, gray, gray, a)
-        # Apply discrete bands WITH GAPS to colorbar LUT AFTER range and clip
-        try:
-            steps = int(getattr(self.opts, 'discrete', 0) or 0)
-        except Exception:
-            steps = 0
-        if steps > 0:
-            self._apply_discrete_to_colorbar_lut(lut_cb)
-
+        lut_cb = self._colorbar_lut()
         sb = vtkScalarBarActor()
         sb.SetOrientationToHorizontal()
         sb.SetLookupTable(lut_cb)
@@ -5634,6 +5568,7 @@ class Viewer(QtWidgets.QMainWindow):
         self._capture_camera_state()
         self.opts.overlay = overlay_path
         mapped = self.is_mapped(overlay_path)
+        self.overlay_failed = False
         try:
             if mapped:
                 scal_l, scal_r = self._mapped_scalars(overlay_path)
@@ -5641,7 +5576,8 @@ class Viewer(QtWidgets.QMainWindow):
                 scal_l, scal_r = self._read_overlay_scalars(Path(overlay_path))
         except Exception as e:
             # If loading fails, clear the overlay and disable controls
-            print(f"Failed to load overlay: {e}")
+            print(f"Failed to load overlay: {e}", file=sys.stderr)
+            self.overlay_failed = True
             self.opts.overlay = None
             if hasattr(self, 'ctrl'):
                 self.ctrl.set_overlay_controls_enabled(False)
@@ -6395,12 +6331,15 @@ class ClusterTableDialog(QtWidgets.QDialog):
         rows = {index.row() for index in self.table.selectedIndexes()}
         if len(rows) != 1:
             return
-        vertex_item = self.table.item(rows.pop(), self.columns().index("vertex"))
-        if vertex_item is None:
+        row, columns = rows.pop(), self.columns()
+        hemi_item = self.table.item(row, columns.index("hemi"))
+        vertex_item = self.table.item(row, columns.index("vertex"))
+        if hemi_item is None or vertex_item is None:
             return
-        vertex = int(vertex_item.data(Qt.ItemDataRole.DisplayRole))
+        # Both hemispheres count their vertices from zero
+        peak = (hemi_item.text(), int(vertex_item.data(Qt.ItemDataRole.DisplayRole)))
         for cluster in self.clusters:
-            if cluster['peak_vertex'] == vertex:
+            if (cluster['hemi'], cluster['peak_vertex']) == peak:
                 self.viewer.go_to_cluster(cluster)
                 return
 

@@ -168,8 +168,15 @@ control panel (`Ctrl`/`Cmd+D`). The defaults follow `cat_surf_results`:
   threshold, so the whole colormap is spent on the values that are shown;
 - changing the threshold moves the range with it.
 
-`--colorbar` labels a −log10(p) overlay with the p-values it stands for
-(0.05, 0.01, 0.001, …) rather than raw numbers.
+An overlay comes with a colorbar; `--no-colorbar` leaves it out. For a
+−log10(p) overlay it is labelled with the p-values it stands for (0.05, 0.01,
+0.001, …) rather than raw numbers, and with `--discrete N` it shows the N
+levels of the surface.
+
+What the viewer starts with (colorbar, colormap, opacity, window size, …) is set
+in `cat_surf_view_defaults.txt` in the `data` folder of the package;
+`--defaults FILE` takes another file of that form instead. Options on the
+command line win over it.
 
 ---
 
@@ -242,7 +249,8 @@ status bar instead of leaving a slice mysteriously blank.
 Surfaces given on the command line, dropped on a window, or opened from
 `CAT_SurfView` are cut by the three slice planes and drawn as outlines, one
 colour per surface (red, green, blue, …) so the hemispheres — or a central and a
-pial surface — can be told apart.
+pial surface — can be told apart. There are six colours; further surfaces start
+with red again.
 
 Which colour went to which surface is printed on the command line, so an outline
 on the slices can be traced back to the file it came from:
@@ -338,7 +346,9 @@ The overlay is coloured with `--range`, `--clip`, `--threshold P` (clips a
 `--discrete N`; the image underneath with `--range-bkg`. `--colorbar` labels a
 −log10(p) overlay with p-values, exactly as `cat_surf_results` does.
 
-`CAT_SurfView --output` and `CAT_VolView --screenshot` write a PNG and exit.
+`CAT_SurfView --output` and `CAT_VolView --screenshot` write a PNG and exit;
+when the volume or the overlay cannot be read there is no picture and the exit
+status is 1.
 Neither puts anything on the screen on the way: no window, and on macOS no
 icon in the Dock and no change of the keyboard focus, so a loop over a study
 can run while you work. (`CAT_SurfView` draws through Qt and therefore still

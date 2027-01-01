@@ -412,6 +412,20 @@ class TestInteractionGuards(_ViewerTest):
         self.settle()
         self.assertAlmostEqual(camera.GetDistance(), distance, places=3)
 
+    def test_o_fits_a_sheet_of_four_views_into_the_window_again(self):
+        view = self.viewer(self.MESH, "--views", "4")
+        camera = view.ren.GetActiveCamera()
+
+        def height():
+            """What the window shows at the distance of the surfaces, in mm."""
+            return camera.GetDistance() * np.tan(np.radians(camera.GetViewAngle() / 2))
+
+        before = height()
+        self._press(view, "plus")
+        self._press(view, "o")
+        self.settle()
+        self.assertAlmostEqual(height() / before, 1.0, places=2)
+
     def test_unlocking_gives_the_mouse_its_zoom_back(self):
         view = self.viewer(self.MESH, "-free-zoom")
         camera = view.ren.GetActiveCamera()

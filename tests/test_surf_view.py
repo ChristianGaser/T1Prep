@@ -367,6 +367,94 @@ class TestPresets(unittest.TestCase):
             self.assertTrue(PRESET_HELP[number].strip(), number)
 
 
+class TestDefaultsFile(unittest.TestCase):
+    """The packaged defaults file, or another one given with --defaults."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _opts(self, *args, file=None):
+        if file is not None:
+            path = Path(self._tmp.name) / "defaults.txt"
+            path.write_text(file)
+            args += ("--defaults", str(path))
+        return parse_args(["lh.central.gii", *args])
+
+    def test_its_values_are_used(self):
+        """Among them the colormap, which is no option of its own."""
+        from t1prep.gui.cat_surf_view import FIRE
+        opts = self._opts(file="colormap=FIRE\nopacity=0.5\nsize=700, 500\n")
+        self.assertEqual(opts.colormap, FIRE)
+        self.assertEqual(opts.opacity, 0.5)
+        self.assertEqual(opts.size, (700, 500))
+
+    def test_the_command_line_wins(self):
+        from t1prep.gui.cat_surf_view import C2
+        opts = self._opts("--c2", "--opacity", "1", file="colormap=FIRE\nopacity=0.5\n")
+        self.assertEqual(opts.colormap, C2)
+        self.assertEqual(opts.opacity, 1.0)
+
+    def test_also_with_the_value_the_parser_has_anyway(self):
+        """1800 x 800 is the size without a file; the packaged one says 1500 x 800."""
+        from t1prep.gui.cat_surf_view import DEFAULT_WINDOW_SIZE
+        self.assertNotEqual(self._opts().size, DEFAULT_WINDOW_SIZE)
+        opts = self._opts("--size", *map(str, DEFAULT_WINDOW_SIZE))
+        self.assertEqual(opts.size, DEFAULT_WINDOW_SIZE)
+        self.assertEqual(self._opts("--preset", "1", "--discrete", "0").discrete, 0)
+
+    def test_a_value_that_cannot_be_read_is_left_out(self):
+        opts = self._opts(file="opacity=much\nfontsize=20\n")
+        self.assertEqual(opts.opacity, 0.8)
+        self.assertEqual(opts.fontsize, 20)
+
+    def test_the_colorbar_is_on_and_can_be_switched_off(self):
+        self.assertTrue(self._opts().colorbar)
+        self.assertFalse(self._opts("--no-colorbar").colorbar)
+        self.assertTrue(self._opts("--colorbar", file="colorbar=false\n").colorbar)
+
+
+class TestColorbarTable(unittest.TestCase):
+    """The colorbar shows the colours the surface has."""
+
+    class _View:
+        _draw_colorbar_gaps = Viewer._draw_colorbar_gaps
+
+        def __init__(self, *options, overlay_range=(0.0, 8.0)):
+            self.opts = parse_args(["lh.central.gii", *options])
+            self.overlay_range = overlay_range
+
+    def _tables(self, view):
+        """The colours of the bar and of the surface, without opacity."""
+        from t1prep.gui.colormaps import build_overlay_lut
+        bar = Viewer._colorbar_lut(view)
+        surface = build_overlay_lut(view.opts.colormap, view.opts.opacity,
+                                    inverse=view.opts.inverse, discrete=view.opts.discrete)
+        return [[lut.GetTableValue(i)[:3] for i in range(256)] for lut in (bar, surface)]
+
+    def test_it_has_as_many_levels_as_the_surface(self):
+        """The number of levels was taken for their width: 32 bands for 8 levels."""
+        for levels in (2, 8, 16, 20, 64, 200):
+            bar, surface = self._tables(self._View("--discrete", str(levels)))
+            shown = {colour for colour in bar if colour != (0.0, 0.0, 0.0)}
+            self.assertEqual(shown, set(surface), levels)
+
+    def test_the_gaps_have_the_colour_of_the_background(self):
+        for options, colour in (((), (0.0, 0.0, 0.0)), (("--white",), (1.0, 1.0, 1.0))):
+            bar, surface = self._tables(self._View("--discrete", "8", *options))
+            gaps = {index: at for index, at in enumerate(bar) if at != surface[index]}
+            self.assertEqual(len(gaps), 7 * 3)
+            self.assertEqual(set(gaps.values()), {colour})
+
+    def test_only_clipped_values_are_grey(self):
+        """Not the whole level whose first value is clipped."""
+        view = self._View("--discrete", "8", "--clip", "-1.3", "1.3",
+                          overlay_range=(1.3, 8.0))
+        bar, surface = self._tables(view)
+        np.testing.assert_allclose(bar[0], 0.5, atol=0.01)
+        self.assertEqual(bar[1:29], surface[1:29])
+
+
 class TestHemisphereLookup(unittest.TestCase):
     """The partner surface is found from either side."""
 
@@ -773,6 +861,76 @@ class TestClusterTableColumns(unittest.TestCase):
         self.assertEqual(dialog._cells(cluster)[2], "0.001")   # p for 3.0
 
 
+class TestClusterRows(unittest.TestCase):
+    """Selecting a row marks the peak of that row."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from PySide6 import QtWidgets
+            cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        except Exception as exc:  # pragma: no cover - needs a Qt platform plugin
+            raise unittest.SkipTest(f"Qt unavailable: {exc}")
+
+    def test_the_hemispheres_count_their_vertices_each(self):
+        marked = []
+
+        class _Viewer(TestClusterTableColumns._Viewer):
+            _default_cluster_threshold = staticmethod(lambda: 1.3)
+            go_to_cluster = staticmethod(marked.append)
+
+            @staticmethod
+            def collect_clusters(_threshold, _min_area):
+                return [{'hemi': hemi, 'peak_value': peak, 'peak_vertex': 7,
+                         'mm': (x, 2.0, 3.0), 'vertices': 12, 'area': 34.5}
+                        for hemi, peak, x in (('lh', 5.0, -40.0), ('rh', 3.0, 40.0))]
+
+        dialog = ClusterTableDialog(_Viewer())
+        self.addCleanup(dialog.deleteLater)
+        rows = {dialog.table.item(row, 0).text(): row for row in range(2)}
+        for hemi in ('rh', 'lh'):
+            marked.clear()
+            dialog.table.selectRow(rows[hemi])
+            self.assertEqual([cluster['hemi'] for cluster in marked], [hemi])
+
+
+class TestBatchWithoutItsOverlay(unittest.TestCase):
+    """--output with an overlay that cannot be read: no picture and status 1."""
+
+    def test_a_failed_load_is_remembered(self):
+        import contextlib
+        import io
+
+        def fail(_path):
+            raise RuntimeError("no values in it")
+
+        view = SimpleNamespace(opts=SimpleNamespace(), overlay_failed=False,
+                               is_mapped=lambda _path: False,
+                               _capture_camera_state=lambda: None,
+                               _read_overlay_scalars=fail)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            Viewer._load_overlay_body(view, "lh.thickness.sub")
+        self.assertTrue(view.overlay_failed)
+        self.assertIn("no values in it", err.getvalue())
+
+    def test_the_call_ends_with_an_error(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from t1prep.gui import cat_surf_view
+
+        for failed, status, written in ((True, 1, []), (False, 0, ["a.png"])):
+            saved, ended = [], []
+            view = SimpleNamespace(opts=SimpleNamespace(output="a.png"), overlay_failed=failed,
+                                   _render=lambda: None, save_png=saved.append)
+            app = SimpleNamespace(instance=lambda: SimpleNamespace(exit=ended.append))
+            with mock.patch.object(cat_surf_view.QtWidgets, "QApplication", app), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                Viewer._save_and_quit(view)
+            self.assertEqual((ended, saved), ([status], written))
+
+
 class TestViewerKeys(unittest.TestCase):
     """Keys the viewer handles must be kept from VTK's own bindings."""
 
@@ -784,6 +942,38 @@ class TestViewerKeys(unittest.TestCase):
     def test_vtk_keys_the_viewer_does_not_use_are_left_alone(self):
         for key in ("w", "s", "3", "f", "p"):
             self.assertNotIn(key, VIEWER_KEYS)
+
+    @staticmethod
+    def _press(view, key):
+        """*key* on a stand-in that brings what the key needs."""
+        from vtkmodules.vtkRenderingCore import vtkRenderer
+        view.ren = vtkRenderer()
+        view.iren = SimpleNamespace(GetShiftKey=lambda: 0, GetControlKey=lambda: 0)
+        view._render = lambda: None
+        Viewer._handle_key(view, key)
+
+    def test_o_frames_the_view_as_at_the_start(self):
+        """It had a zoom of its own, made for the six views in a wide window."""
+        framed = []
+        self._press(SimpleNamespace(_fit_camera=lambda: framed.append(True)), "o")
+        self.assertEqual(framed, [True])
+
+    def test_b_flips_the_borders_of_the_atlas_with_the_surface(self):
+        from vtkmodules.vtkRenderingCore import vtkActor
+        groups = {name: [vtkActor() for _ in range(6)]
+                  for name in ("_montage_bkg", "_montage_ov", "_montage_border")}
+        self._press(SimpleNamespace(**groups), "b")
+        for name, actors in groups.items():
+            turned = [actor.GetMatrix().GetElement(2, 2) < 0 for actor in actors]
+            self.assertEqual(turned, [False] * 4 + [True] * 2, name)
+
+    def test_only_what_the_viewer_reads_can_be_dropped(self):
+        """A .vtk file was taken and its text read as the values of an overlay."""
+        from PySide6.QtCore import QUrl
+        for name, taken in (("lh.central.gii", True), ("lh.DK40.annot", True),
+                            ("values.txt", True), ("lh.central.vtk", False),
+                            ("lh.central.vtp", False)):
+            self.assertEqual(Viewer._droppable(QUrl.fromLocalFile("/tmp/" + name)), taken, name)
 
     def test_every_documented_shortcut_says_what_it_does(self):
         for keys, what in Viewer.SHORTCUTS:
