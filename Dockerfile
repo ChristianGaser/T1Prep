@@ -8,7 +8,7 @@ FROM python:3.12-slim
 # at build time to build a different version, or pass an empty value to install
 # the latest release instead:
 #
-#     docker build --build-arg T1PREP_VERSION=0.4.4 -t t1prep .   # specific
+#     docker build --build-arg T1PREP_VERSION=0.11.0 -t t1prep .  # specific
 #     docker build --build-arg T1PREP_VERSION=      -t t1prep .   # latest
 ARG T1PREP_VERSION=0.11.0
 
@@ -24,12 +24,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1
 
 # Minimal runtime deps for the scientific-Python wheel stack (numpy, scipy,
-# torch, nibabel, cat-surf).  No build toolchain or Java is needed since
-# T1Prep is now distributed as a pure-Python package and pulls in
-# pre-built C-extension wheels (cat-surf, torch) from PyPI.
+# torch, nibabel, cat-surf), and jq for CAT_GrepJson.  No build toolchain or
+# Java is needed since T1Prep is now distributed as a pure-Python package and
+# pulls in pre-built C-extension wheels (cat-surf, torch) from PyPI.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates \
+      jq \
       libgomp1 \
  && rm -rf /var/lib/apt/lists/*
 

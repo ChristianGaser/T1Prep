@@ -16,6 +16,25 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Unused and undefined names
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check with ruff
+        # The pyflakes class alone, as Agents.md asks for.  CAT_VolDiff is
+        # Python without the suffix ruff goes by.
+        run: |
+          pip install ruff
+          ruff check --select F src scripts scripts/CAT_VolDiff evaluation
+
   test:
     name: Python ${{ matrix.python-version }}
     # ubuntu-latest is Ubuntu 26.04 since November 2026, for which

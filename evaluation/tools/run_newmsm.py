@@ -39,7 +39,6 @@ import argparse
 import os
 import shutil
 import subprocess
-import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -196,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     if not config.exists():
         raise SystemExit(f"missing {config}")
 
-    t1prep, work = Path(a.t1prep), Path(a.work)
+    t1prep = Path(a.t1prep)
     subjects = a.subjects or (
         [s.strip() for s in open(a.subject_file) if s.strip()]
         if a.subject_file else

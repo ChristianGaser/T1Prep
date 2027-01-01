@@ -56,7 +56,7 @@ jobs:
       - name: Check that the files an installed T1Prep downloads exist
         # The templates and the network weights are not in the wheel; an
         # installed T1Prep fetches them from the GitHub releases pinned in
-        # src/t1prep/templates.py and src/t1prep/nn/models.py.  0.9.7 reached
+        # src/t1prep/data/templates.tsv and src/t1prep/nn/models.py.  0.9.7 reached
         # PyPI while its templates release did not exist, so every installed
         # run failed.  `make release` checks the same, but a release made in
         # the web UI never runs it.
