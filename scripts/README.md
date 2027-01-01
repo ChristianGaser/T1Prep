@@ -54,7 +54,7 @@ in [`T1Prep_utils.sh`](#t1prep_utilssh) for the bash scripts and
 
 ### `T1Prep`
 
-The primary CLI entry point for the entire T1Prep pipeline. It performs preprocessing, segmentation, and cortical surface reconstruction on T1-weighted MRI images.
+The primary CLI entry point for the entire T1Prep pipeline. It performs preprocessing, segmentation, and cortical surface reconstruction on T1-weighted MRI images. The script itself sets up the environment of a source checkout, reads the defaults file and the options and distributes a batch over several jobs (`--multi`); each image is processed by the Python module `t1prep.t1prep`, which `t1prep-run` calls as well.
 
 ```bash
 # Show all available options
@@ -69,7 +69,7 @@ T1Prep --multi -1 --out-dir /tmp/out *.nii.gz
 # Segmentation only (no surface estimation)
 T1Prep --no-surf sub-01_T1w.nii.gz
 
-# Fast mode (skip spherical registration, atlas, pial/white surfaces)
+# Fast mode (no spherical registration, pial/white surfaces, modulated maps and atlases)
 T1Prep --fast sub-01_T1w.nii.gz
 ```
 
@@ -218,9 +218,9 @@ Batch helper for longitudinal studies. Groups time-point scans by subject, runs 
 - **Text files:** Each file is a time-point list; each line is a subject
 
 **Input layout:** the time points must sit in a plain folder. A BIDS `anat/`
-layout is not yet supported by this pipeline and is refused up front (the
-realigned copies would land on top of the inputs, and T1Prep would be handed a
-directory as `--long-data`).
+layout is not yet supported by this pipeline: a subject with any time point in an
+`anat/` folder is refused before its first step (the realigned copies would land on
+top of the inputs, and T1Prep would be handed a directory as `--long-data`).
 
 **Python discovery:** `process_longitudinal.sh` and the three wrappers below
 call the tools sitting next to them, so the whole family stays on one version.
@@ -418,7 +418,7 @@ render it.
 **File types.** Finder routes documents by Uniform Type Identifier, not by extension, so
 the bundles declare them: `CAT_VolView` imports the system type `gov.nih.nifti-1` (`.nii`)
 and `CAT_SurfView` exports its own for `.gii` and `.annot`, which nothing else on macOS
-declares. `.mnc`, `.nrrd` and `.mha/.mhd` are registered by extension only.
+declares. `.mnc` and `.mha/.mhd` are registered by extension only.
 
 **`.nii.gz` is a special case:** macOS looks at the last extension only, so such a file is
 a gzip archive (`org.gnu.gnu-zip-archive`). `CAT_VolView` registers for that type as an

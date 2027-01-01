@@ -1,7 +1,18 @@
 # AGENTS
 
 ## Overview
-This repository contains **T1Prep**, a Python-based pipeline for preprocessing and segmenting T1-weighted MRI data. The project supports tasks such as bias-field correction, segmentation, lesion detection, cortical surface reconstruction, and integration with CAT12. The code lives in the `src` directory, source-tree/dev helper scripts are in `scripts/`, and the Qt launcher lives in `src/t1prep/gui/` on top of `src/t1prep/launch/`. Installed entry points (in the environment's `bin/`): `T1Prep` (bash orchestrator), `PyCAT` (symlink to `T1Prep`, PyCAT banner), `t1prep-gui` (also `T1Prep_gui`), `t1prep-run` (Python single-subject), `CAT_SurfView`, `CAT_VolView`, `CAT_PlotHistogram`, `CAT_PlotBoxplot`, `t1prep-make-apps`, `t1prep-download-models`, `t1prep-bbreg`.
+This repository contains **T1Prep**, a Python-based pipeline for preprocessing and segmenting T1-weighted MRI data. The project supports tasks such as bias-field correction, segmentation, lesion detection, cortical surface reconstruction, and integration with CAT12. The code lives in the `src` directory, source-tree/dev helper scripts are in `scripts/`, and the Qt launcher lives in `src/t1prep/gui/` on top of `src/t1prep/launch/`.
+
+Entry points, installed into the environment's `bin/` (the canonical way to run T1Prep; `scripts/` is the source-tree/dev fallback and should not be put on `PATH`):
+
+- `T1Prep`: the command line. Its bash script sets up the environment of a source checkout, reads the defaults file and the options, and distributes a batch (`--multi`); every image is processed by `t1prep.t1prep`
+- `PyCAT`: the same script under a second name, with the PyCAT banner
+- `t1prep-run`: `t1prep.t1prep` without the bash script, one image after another
+- `t1prep-gui` (also `T1Prep_gui`): the launcher
+- `CAT_SurfView`, `CAT_VolView`: the viewers
+- `CAT_PlotHistogram`, `CAT_PlotBoxplot`, `t1prep-make-apps`, `t1prep-download-models`, `t1prep-bbreg`
+
+What a coding agent needs at hand is in [CLAUDE.md](CLAUDE.md): how to split work, the key commands, and the table of the files to keep in sync.
 
 ## Project Structure
 
@@ -10,7 +21,8 @@ T1Prep/
 ├── src/
 │   └── t1prep/
 │       ├── __init__.py             # Package init; exports run_t1prep etc. on first use (no torch at import)
-│       ├── t1prep.py               # Python API: run_t1prep() function
+│       ├── t1prep.py               # The run: every image through both stages; run_t1prep(),
+│       │                           # t1prep-run, and what scripts/T1Prep calls
 │       ├── cli_help.py             # Shared CLI behaviour: synopsis, --help,
 │       │                           # --version, "--" options (see below)
 │       ├── segment.py              # Volume pipeline (python -m t1prep.segment): options,
@@ -26,7 +38,7 @@ T1Prep/
 │       ├── _download.py            # Cache folder, lock, download with progress (shared
 │       │                           # with nn/models.py)
 │       ├── _atlas.py               # Lookup of templates and atlases
-│       ├── _device.py              # Device selection, interpolate()
+│       ├── _device.py              # Device selection, the lock for work on MPS
 │       ├── _conv_chunk.py          # Memory-bounded 3-D convolution (CPU inference)
 │       ├── report.py               # JSON report writer
 │       ├── bids_derivatives.py     # Sidecars and dataset description for --fmriprep
@@ -43,7 +55,7 @@ T1Prep/
 │       │   ├── models.py           # The shipped networks: files, download, conversion
 │       │   │                       # (t1prep-download-models, with templates.py)
 │       │   └── convert.py          # TorchScript/state_dict -> safetensors (+ CLI)
-│       ├── _telemetry.py           # Telemetry opt-out, crash reports without paths
+│       ├── _telemetry.py           # Telemetry: opt-out, image counts, crash reports without paths
 │       ├── transforms.py           # ITK .txt/.h5 transforms, SPM y_ deformations
 │       ├── utils.py                # Shared utilities
 │       ├── _names.py               # Data folder and Names.tsv table, without torch (launcher, viewers)
@@ -69,13 +81,20 @@ T1Prep/
 │       │   ├── launcher_widgets.py # Its table of images, options form, results panel
 │       │   ├── theme.py            # Its colours and style sheet
 │       │   ├── icons.py            # Its icons, drawn in code (no image files)
-│       │   ├── cat_surf_view.py    # Surface viewer (CAT_SurfView)
-│       │   ├── make_apps.py        # macOS .app bundles (t1prep-make-apps)
+│       │   ├── cat_surf_view.py    # Surface viewer (CAT_SurfView): the window
+│       │   ├── surf_options.py     # Its command line, presets and defaults file
+│       │   ├── surf_files.py       # Which surface files belong together, by name and size
+│       │   ├── surf_data.py        # Reading surfaces and values, areas, clusters, borders
+│       │   ├── surf_dialogs.py     # Its cluster table and histogram
 │       │   ├── cat_vol_view.py     # Orthogonal volume viewer (CAT_VolView),
 │       │   │                       # also embedded in CAT_SurfView's --volume window
+│       │   ├── vol_data.py         # Reading volumes, their space and values
+│       │   ├── montage.py          # Its sheet of slices
 │       │   ├── controls.py         # Overlay control panel shared by both viewers
 │       │   ├── colormaps.py        # Colormaps and p-value colorbar labels
-│       │   └── viewer_common.py    # Event claiming, drop targets, help, screenshots
+│       │   ├── vtk_widget.py       # The Qt widget VTK draws into
+│       │   ├── viewer_common.py    # Event claiming, drop targets, help, screenshots
+│       │   └── make_apps.py        # macOS .app bundles (t1prep-make-apps)
 ├── scripts/
 │   ├── README.md                   # Comprehensive script documentation
 │   ├── T1Prep                      # Main CLI entry point (bash; shipped to <venv>/bin)
@@ -119,58 +138,42 @@ T1Prep/
 ├── Makefile                        # Build/dev tasks
 ├── requirements.txt                # pip dependencies
 ├── pyproject.toml                  # Package metadata and dependencies
-├── setup.py                        # Legacy setup script
 ├── README.md                       # Landing page: what it is, install, links
 ├── README_pypi.md                  # The page shown on PyPI
 ├── README_python.md                # Python API reference (run_t1prep, t1prep.cat_surf)
-├── ENVIRONMENT_USAGE.md            # The project venv and the wrapper scripts
 ├── docs/
-│   ├── installation.md             # pip, source checkout, WSL, manual, Docker
+│   ├── installation.md             # pip, source checkout and its env/, WSL, manual, Docker
 │   ├── usage.md                    # Running the pipeline: options, outputs, examples
 │   ├── viewers.md                  # CAT_SurfView and CAT_VolView
 │   └── tools.md                    # Launcher, plot tools and the post-processing helpers
 ├── Dockerfile                      # Container build
 ├── T1Prep_defaults.txt             # Default CLI options
+├── CLAUDE.md                       # For coding agents: key commands, files to keep in sync
 └── Agents.md                       # This file
 ```
 
 ## File Dependencies and Synchronization
 
-### CRITICAL: Keep These Files in Sync
-
-| When you change... | Also update... |
-|--------------------|----------------|
-| `requirements.txt` | `pyproject.toml` -> `[project.dependencies]` section |
-| `pyproject.toml` dependencies | `requirements.txt` (keep versions aligned) |
-| CLI options in `scripts/T1Prep` | `docs/usage.md` -> Options section |
-| CLI options in `scripts/T1Prep` | `src/t1prep/t1prep.py` -> `run_t1prep()` parameters |
-| CLI options in `scripts/T1Prep` | `src/t1prep/launch/options.py` -> one `Option` in the table (the launcher's form and arguments; `tests/test_launch_options.py` holds it against `parse_args`) |
-| `[project.scripts]` / `script-files` in `pyproject.toml` | `README.md`, `README_pypi.md`, `docs/installation.md`, `docs/tools.md`, `scripts/README.md`, `scripts/install.sh`, `Agents.md`, `CLAUDE.md` |
-| `src/t1prep/t1prep.py` API | `docs/usage.md` -> Python API section, `README_python.md` -> Signature, `README_pypi.md` -> Key parameters |
-| Default values | `T1Prep_defaults.txt` |
-| Scripts in `scripts/` (add/remove/rename) | `scripts/README.md`, `Agents.md` -> Project Structure, `CLAUDE.md` |
-| Installation process | `docs/installation.md` (README keeps the one-line quick start) |
-| Installation process (bash bootstrapper) | `scripts/install.sh` |
-| Installation process (PyPI distribution) | `pyproject.toml`, `README_pypi.md` |
-| Docker configuration | `docs/installation.md` -> Docker section |
-| Docker configuration | `Dockerfile` |
-| Version number | `src/t1prep/__init__.py` (canonical — pyproject.toml derives via setuptools attr, scripts/T1Prep_utils.sh reads it via awk); `make release VERSION=x.y.z` bumps, commits and tags it *before* the GitHub release ("Publish to PyPI" refuses a tag ≠ `__version__`; the Dockerfile is pinned after a successful publish), and stops first unless every file an install downloads is on GitHub as pinned (`scripts/check_release_assets.py`, which "Publish to PyPI" runs too); README badges |
-| Templates or atlases | They live in [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates), shared with CAT-Surface: change them there, build and publish a release (`tools/make_release.py`, its README has the steps), and only then replace `src/t1prep/data/templates.tsv`, which pins it, by the release's `templates.tsv`; `make release-check` confirms the downloads |
-| `MODEL_RELEASE` (`src/t1prep/nn/models.py`) | Publish that GitHub release with its files as assets *before* the code release that pins it, tagged without a leading `v` ("Publish to PyPI" builds only `v` tags); `make release-check` confirms the downloads. Never delete `templates-2026.12`: T1Prep up to 0.9.7 downloads from it |
+Which files have to change together is listed once, in
+[CLAUDE.md](CLAUDE.md#critical-files-to-keep-in-sync). Look there before you change an
+option, a default, an entry point, a dependency, the version or a pinned release.
 
 ### Core File Relationships
 
 ```
-scripts/T1Prep (CLI)
+scripts/T1Prep (bash: environment of a checkout, defaults file, options)
+       |                        --multi: scripts/parallelize starts it again for every
+       v calls                  image, first for the volumes, then for the surfaces
+src/t1prep/t1prep.py (run_t1prep(), t1prep-run: one image after another)
        |
-       v calls
-src/t1prep/segment.py, surface_estimation.py, utils.py, etc.
+       v starts as processes of their own
+src/t1prep/segment.py, then surface_estimation.py for both hemispheres at once
        |
-       v loads
+       v load
 templates and atlases of CAT-Templates (t1prep.templates; src/t1prep/data/templates.tsv pins the release)
        |
-       v uses
-cat_surf (Python package — C-extension bindings to CAT-Surface algorithms)
+       v use
+cat_surf (Python package: C-extension bindings to the CAT-Surface algorithms)
 
 scripts/CAT_Surf*_ui, scripts/CAT_VolSmooth_ui, scripts/CAT_VolDiff (post-processing helpers)
        |
@@ -179,8 +182,8 @@ cat_surf.cli (Python equivalents of the CAT-Surface command-line tools, in the c
 
 src/t1prep/gui/launcher.py (Qt launcher, `t1prep-gui`)
        |
-       v calls                  starts as processes of their own
-T1Prep (bash orchestrator)      CAT_VolView (--headless for the pictures), CAT_SurfView
+       v starts as processes of their own
+T1Prep, CAT_VolView (--headless for the pictures), CAT_SurfView
 
 src/t1prep/launch/ (option table, run states, result files; no Qt, used by the launcher)
 ```
@@ -191,37 +194,18 @@ src/t1prep/launch/ (option table, run states, result files; no Qt, used by the l
 - Prefer using the utilities provided in `src/t1prep/utils.py` (and related helpers in `src/t1prep/`) when possible.
 - Check documentation of functions and add missing documentation.
 
-### Environment Usage
-- See [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) for activating the virtual environment and running scripts safely.
-- Wrapper scripts of a source checkout:
-       - [scripts/activate_env.sh](scripts/activate_env.sh) and [scripts/run_with_env.sh](scripts/run_with_env.sh)
-         activate the project venv `env/` and stop when there is none
-         (`scripts/T1Prep --install` creates it)
-       - [scripts/T1Prep_gui](scripts/T1Prep_gui) (launcher), `scripts/dice.sh` and the longitudinal
-         wrappers also work without `env/`: they take the first interpreter that has
-         T1Prep's requirements (`$T1PREP_PYTHON` picks one) and put `src/` first on `PYTHONPATH`
-
-## Common Tasks
-- Show CLI options: `T1Prep --help` (installed). In a checkout without `env/`, read `usage()` and
-  `help()` in `scripts/T1Prep` instead: there `--help` ends with a Y/N prompt offering to build
-  `env/`, and a run builds it (several GB) without asking
-- Run pipeline (example): `T1Prep --out-dir /tmp/out sub-01_T1w.nii.gz`
-- Python API: `from t1prep import run_t1prep`
-- Quick Python sanity check: `python -m compileall src`
-- Run the launcher from the checkout: `./scripts/T1Prep_gui`
+The commands for running, testing and releasing T1Prep are in
+[CLAUDE.md](CLAUDE.md#key-commands); the environment `env/` of a source checkout and the
+scripts that use it are described in
+[docs/installation.md](docs/installation.md#the-environment-of-a-source-checkout).
 
 ## When to Update the Documentation
 
 The README is a landing page: overview, requirements, a one-line install and
 links.  Everything else lives in `docs/`, so a change usually belongs there.
 
-| Change | Document |
-|--------|----------|
-| CLI options, output structure, naming, examples | `docs/usage.md` |
-| Installation, dependencies, Docker | `docs/installation.md` |
-| Viewer features or options | `docs/viewers.md` |
-| Launcher, surface post-processing GUIs | `docs/tools.md` |
-| A new entry point, or what T1Prep *is* | `README.md` as well |
+Which document a change belongs in is part of the table in
+[CLAUDE.md](CLAUDE.md#critical-files-to-keep-in-sync).
 
 **Always update the documentation when:**
 1. Adding/removing/changing CLI options in `scripts/T1Prep`
@@ -284,11 +268,24 @@ rather than re-implementing it:
 
 When adding a new CLI option, update these files in order:
 
-1. `scripts/T1Prep` - Add a `case` label in `parse_args()` (and the option to `takes_value()` if it takes a value), then to `usage()` and `help()`
-2. `src/t1prep/t1prep.py` - Add parameter to `run_t1prep()` function
-3. `src/t1prep/launch/options.py` - Add one `Option` to the table if the launcher should offer it
-4. `T1Prep_defaults.txt` - Add default value if applicable
-5. `docs/usage.md` - Document the new option
+1. `scripts/T1Prep`
+   - a `case` label in `parse_args()`, and the option in `takes_value()` if it takes a value
+   - in `process()`, which passes every setting on: a row in the table of switches
+     (`<variable> <option for 1> <option for 0>`), or a `cmd+=(...)` for a value
+   - `usage()` and `help()`
+2. `src/t1prep/t1prep.py`: the argument in `_build_parser()`, the parameter of
+   `run_t1prep()` with its docstring, the field of `Options`, and its use in
+   `_segment_cmd()` or `_surface_cmd()`. If a preset changes its default, the preset in
+   `_decide()`, in `apply_fast_preset()` or `apply_fmriprep_preset()` of `scripts/T1Prep`,
+   and `FAST_PRESET` in `src/t1prep/launch/options.py`
+3. `src/t1prep/launch/options.py`: one `Option` in the table if the launcher should offer
+   it; the form and the arguments follow from it
+4. `T1Prep_defaults.txt`: the default value, if the option has a variable there
+5. `docs/usage.md`, and the signature in `README_python.md`
+
+Add the option to `test_the_same_settings` in `tests/test_orchestrator_args.py`: it checks
+that `T1Prep` and `t1prep-run` make the same settings of it. `tests/test_launch_options.py`
+holds the launcher's table against `parse_args()` and the defaults file.
 
 Give the option a `--` spelling, list it in `usage()` as well as `help()`, and
 keep any old single-dash spelling only as a hidden alias.
@@ -296,7 +293,8 @@ keep any old single-dash spelling only as a hidden alias.
 ## Adding New Atlases
 
 Templates and atlases live in [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates).
-T1Prep's source checkout uses a checkout of it that lies beside it instead of the download, so
+T1Prep's source checkout uses a checkout of it that lies beside it instead of the download
+(`t1prep.templates.root()`; not used, with a warning, if it lacks a file of `templates.tsv`), so
 try a new atlas there first:
 
 1. **Volume atlases** go in `templates_MNI152NLin2009cAsym/`
@@ -379,10 +377,6 @@ pipeline knowledge.
   the networks is held against deepbet's and deepmriprep's in CAT-Surface
   (`tests/test_brainnet.c`, references from `tests/brainnet_reference/`). A
   change that breaks either changes T1Prep's results.
-- **What libCAT has, T1Prep calls**: before writing a volume operation in Python,
-  look for it in `cat_surf` (`vol_*`). Python keeps what libCAT does not do:
-  longitudinal realignment (`realign_longitudinal.py`, a joint model of all time
-  points; `CAT_VolRealign` is for head motion in fMRI series).
 
 ## Ignore Rules
 - Coding agents should treat any files or folders matched by `.gitignore` as out of scope (do not search, edit, or base decisions on them) unless the user explicitly asks to work with those ignored paths.
@@ -394,7 +388,14 @@ pipeline knowledge.
 - Keep indentation at four spaces.
 - Provide docstrings for all public functions and classes.
 - Keep code clean and readable.
-- Resize tensors with `t1prep._device.interpolate`, not `F.interpolate`: under the deterministic algorithms `segment.py` enables, torch computes linear interpolation on CUDA and MPS through a slow decomposition (0.7 s instead of 14 ms onto the working grid on an M2). `tests/test_device.py` fails on a direct call.
+- **What libCAT has, T1Prep calls**: before writing a volume operation in Python, look for it
+  in `cat_surf` (`vol_*`), e.g. `vol_box_morph` (dilation, erosion, opening and closing with
+  a box: what scipy gives with `generate_binary_structure(3, 3)`, about 25 times faster),
+  `vol_dilate_geodesic` (growth inside a region, about 20 times faster) and
+  `vol_bspline_sample` (B-spline resampling). Python keeps what libCAT does not do, or
+  what its method does better: longitudinal realignment (`realign_longitudinal.py`, a
+  joint model of all time points; `CAT_VolRealign` is for head motion in fMRI series).
+- Work on MPS needs a lock: see [Neural Networks](#neural-networks).
 
 ## Performance Optimization
 - For compute-heavy voxel-wise operations, consider PyTorch or libCAT (`cat_surf`; numba was evaluated and rejected).

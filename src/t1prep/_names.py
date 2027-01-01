@@ -65,8 +65,7 @@ def output_bname(bname: str, bids: bool) -> str:
     """The ``{bname}`` of the output names of the image *bname*.
 
     A BIDS name ends in a suffix of its own, so the ``_T1w`` of the input has
-    to go.  CAT12 names keep the name of the image as it is.  Mirrors
-    ``substitute_pattern`` in ``scripts/T1Prep_utils.sh``.
+    to go.  CAT12 names keep the name of the image as it is.
     """
     return bname.removesuffix("_T1w") if bids and bname else bname
 

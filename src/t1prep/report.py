@@ -213,11 +213,9 @@ def merge_surface_measures(report_dir: str, bname: str) -> None:
     missing or unreadable sidecar, or a measure missing from it, leaves the
     report untouched.
 
-    Both orchestrators call it once the surfaces of a subject are done:
-    ``t1prep-run`` directly, ``scripts/T1Prep`` through
-    ``merge_surface_report`` in ``T1Prep_utils.sh``.  Up to 0.9.0 only
-    ``t1prep-run`` did, so a report written by ``T1Prep`` lacked these
-    measures and the sidecars stayed behind.
+    ``t1prep.t1prep`` calls it once the surfaces of a subject are done.  Up
+    to 0.9.0 only ``t1prep-run`` did, so a report written by ``T1Prep``
+    lacked these measures and the sidecars stayed behind.
 
     Args:
         report_dir: Folder of the report and the sidecars.

@@ -138,8 +138,7 @@ def _already_processed(outdir0, bname: str, pattern: str, bids: bool) -> bool:
 
     CAT12 names: ``<outdir0>/<PATTERN><bname>*`` (e.g. ``surf/lh.thickness.``);
     BIDS names: ``<outdir0>/<bname without _T1w>*<PATTERN>*`` (e.g.
-    ``label-GM_probseg``).  Mirrors ``already_processed`` in
-    ``scripts/T1Prep_utils.sh``; *bname* and *PATTERN* are taken literally.
+    ``label-GM_probseg``).  *bname* and *PATTERN* are taken literally.
     """
     if bids:
         name = glob.escape(bname.removesuffix("_T1w")) + "*" + glob.escape(pattern) + "*"

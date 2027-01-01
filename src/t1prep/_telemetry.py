@@ -72,10 +72,7 @@ _LEGACY_PRIVACY = {
 
 
 def telemetry_enabled(environ: Optional[Mapping[str, str]] = None) -> bool:
-    """Return ``False`` when ``T1PREP_NO_TRACK`` or ``DO_NOT_TRACK`` opts out.
-
-    Mirrors ``telemetry_allowed`` in ``scripts/T1Prep_utils.sh``.
-    """
+    """Return ``False`` when ``T1PREP_NO_TRACK`` or ``DO_NOT_TRACK`` opts out."""
     env = os.environ if environ is None else environ
     return all(
         env.get(name, "").strip().lower() in _NOT_SET

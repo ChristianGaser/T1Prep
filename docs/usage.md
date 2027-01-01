@@ -165,6 +165,8 @@ modulated maps; `--fmriprep` writes none.
 Robustness:
 - `--retry`: retry a failed processing step once. By default, if segmentation or surface
   estimation fails for a subject it is reported as an error straight away.
+- `--verbose`: print the call of the volume pipeline and every step of the surfaces with
+  its run time. Both are in the log of the image in any case.
 
 Telemetry:
 - `--no-track`: do not send telemetry (see [Telemetry](#telemetry)).
@@ -205,8 +207,9 @@ Unless you opt out, T1Prep reports two things to its developers (Sentry,
 EU region):
 
 - one event per `T1Prep` call (with `--multi`, one per file and processing
-  step): the T1Prep version, the operating system and CPU architecture, and
-  the number of files that succeeded and failed;
+  step), and a second one when files failed: the T1Prep version, the operating
+  system and CPU architecture, and the number of files that succeeded and
+  failed. `t1prep-run` and `run_t1prep()` do not send it;
 - a crash of the segmentation: the exception type and the module, function
   and line of each stack frame.
 
@@ -412,50 +415,37 @@ this one.
 
 ## Output Folder Structure and Naming Conventions
 
-T1Prep automatically determines output locations based on the input data structure:
+The folder of the image decides where the results go:
 
-1. **BIDS datasets**  
-   If the input NIfTI is located in an `anat` folder:
+| The image lies in | Its results go to |
+|-------------------|-------------------|
+| a folder named `anat` (a BIDS dataset) | `<dataset-root>/derivatives/T1Prep-v<version>/<sub-XXX>/<ses-YYY>/anat/`, without subfolders |
+| any other folder | the CAT12-style subfolders `mri/`, `surf/`, `report/` and `label/` of that folder |
 
-`<dataset-root>/derivatives/T1Prep-v<version>/<sub-XXX>/<ses-YYY>/anat/`
-   
-- Subject (`sub-XXX`) and session (`ses-YYY`) are extracted from the path.
-- If `--out-dir <DIR>` is specified, the BIDS substructure will still be created inside `<DIR>`.
-- With `--amap` the folder is called `T1PrepAmap-v<version>`.
+- Subject (`sub-XXX`) and session (`ses-YYY`, where there is one) are taken from the path.
+- `--out-dir <DIR>` takes the place of `<dataset-root>` or of the folder of the image; what
+  is built below it stays the same.
+- With `--amap` the folder of a BIDS dataset is called `T1PrepAmap-v<version>`.
 
-2. **Non-BIDS datasets**  
-Results are written to **CAT12-style subfolders** (`mri/`, `surf/`, etc.) in:
-   
-`<input-folder>/<subfolder>/`
+`--bids` decides what they are called:
 
-or in `<DIR>` if `--out-dir <DIR>` is specified.
+- **Default (CAT12)**: the classic names, e.g. `mri/p0<name>.nii`, `mri/mwp1<name>.nii` and
+  `surf/lh.thickness.<name>`, where `<name>` is the name of the image, a `_T1w` at its end
+  included (dropped up to version 0.9.8).
+- **With `--bids`**: BIDS derivatives names, without the `_T1w` of the image, e.g.
+  `sub-01_ses-1_label-seg.nii.gz` and `sub-01_ses-1_hemi-L_thickness.shape.gii`. All files
+  then go into one folder, without `mri/`, `surf/`, `report/` and `label/`. The
+  derivatives folders are built only for an image inside an `anat` folder, with or
+  without `--bids`.
 
-3. **Naming Conventions**  
-- **Default (CAT12)**: Uses classic names like `mri/p0<name>.nii` and `surf/lh.thickness.<name>`,
-  where `<name>` is the name of the image, a `_T1w` at its end included (dropped up to version 0.9.8).
-- **With `--bids`**: Uses BIDS derivatives naming without the `_T1w` of the image, e.g.:
-  ```
-  sub-01_ses-1_label-seg.nii.gz
-  sub-01_ses-1_hemi-L_thickness.shape.gii
-  ```
-- All filename mappings for both modes are defined in `Names.tsv` and can be customized.   
-   
+All file names of both conventions are defined in `Names.tsv` and can be customized.
 
-## Output folders structure
-Output folder structure depends on the input dataset type:
-* BIDS datasets (if the upper-level folder of the input files is 'anat'):
-    Results are placed in a BIDS-compatible derivatives folder,
-    &lt;dataset-root&gt;/derivatives/T1Prep-v&lt;version&gt;/&lt;sub-XXX&gt;/&lt;ses-YYY&gt;/anat/
-    (below &lt;DIR&gt; instead of the dataset root when --out-dir is given).
-    Subject ('sub-XXX') and session ('ses-YYY') are auto-detected.
-* Non-BIDS datasets:
-    Results are placed in subfolders similar to CAT12 output
-    (e.g., 'mri/', 'surf/', 'report/', 'label') inside the specified 
-    output directory.
+Examples, without and with `--out-dir /results`:
 
-'--bids' changes the file names, and all files then go into one folder,
-without 'mri/', 'surf/', 'report/' and 'label/'. The derivatives substructure
-is built only for an input inside an 'anat' folder, with or without '--bids'.
+| Image | Default | `--out-dir /results` |
+|-------|---------|----------------------|
+| `/data/study/sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz` | `/data/study/derivatives/T1Prep-v<version>/sub-01/ses-1/anat/` | `/results/derivatives/T1Prep-v<version>/sub-01/ses-1/anat/` |
+| `/data/T1_images/subject01.nii.gz` | `/data/T1_images/mri/`, `surf/`, ... | `/results/mri/`, `surf/`, ... |
 
 ## Quality measures
 
@@ -531,28 +521,6 @@ Read it with its limits in mind:
 * The two hemispheres of a subject agree closely (rank correlation 0.95; mean
   |lh - rh| 0.08, largest 0.19), so `thickness_skew_asym` is the most
   sensitive entry. Use `thickness_high_*` alongside it.
-
-## Naming behaviour
-* CAT12 style (default): Uses legacy folder and file names
-  (e.g., 'mri/mwp1sub-01.nii', 'surf/lh.thickness.sub-01').
-* BIDS style: Uses standardized derivatives names, including 
-  subject/session identifiers, modality, and processing steps.
-
-The complete mapping between internal outputs and both naming conventions
-is stored in 'Names.tsv' and can be customized.
-
-Examples:
-Input: /data/study/sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz
-Default output (no --out-dir):
-    /data/study/derivatives/T1Prep-v${version}/sub-01/ses-1/anat/
-With --out-dir /results:
-    /results/derivatives/T1Prep-v${version}/sub-01/ses-1/anat/
-
-Input: /data/T1_images/subject01.nii.gz
-Default output (no --out-dir):
-    /data/T1_images/mri/
-With --out-dir /results:
-    /results/mri/
 
 ## Examples
 ```bash
@@ -799,9 +767,10 @@ all of them and also writes the subject average `longitudinal_average.nii[.gz]`
 (into the working directory); a run that fails keeps them as well.
 
 **Input layout.** The time points must sit in a plain folder. A BIDS `anat/`
-layout is not yet supported by the longitudinal pipeline and is refused up
-front: the realigned copies would land on top of the inputs, and T1Prep would be
-handed a directory as `--long-data`.
+layout is not yet supported by the longitudinal pipeline: a subject with any
+time point in an `anat/` folder is refused before its first step. The realigned
+copies would land on top of the inputs, and T1Prep would be handed a directory
+as `--long-data`.
 
 Run the stage on its own with:
 

@@ -9,6 +9,7 @@ Windows, or Docker.
 - [Windows via WSL](#windows-installation-via-wsl-recommended)
 - [Manual installation](#manual-installation)
 - [Docker](#docker)
+- [The environment of a source checkout](#the-environment-of-a-source-checkout)
 
 Once it is installed, see [usage.md](usage.md) for running it and
 [viewers.md](viewers.md) for the viewers. Back to the [README](../README.md).
@@ -108,7 +109,7 @@ the following commands are available:
 ```bash
 T1Prep file.nii.gz                              # main CLI (batch + parallel, --multi)
 PyCAT  file.nii.gz                              # same thing, PyCAT banner
-t1prep-run --out-dir out/ file.nii.gz           # single-subject Python entry
+t1prep-run --out-dir out/ file.nii.gz           # the same, one image after another, without bash
 t1prep-gui                                      # desktop launcher (also: T1Prep_gui)
 CAT_SurfView lh.central.gii                     # surface viewer
 CAT_VolView T1.nii.gz                           # volume viewer
@@ -125,8 +126,8 @@ longitudinal scripts (see [tools.md](tools.md) and [usage.md](usage.md)).
 
 > The `T1Prep` command is the bash orchestrator (full features including
 > `--multi` batch parallelism); `PyCAT` is the same script under a second name,
-> identical in every respect but the startup banner; `t1prep-run` is the equivalent single-subject
-> Python entry. Add the environment's `bin/` to `PATH` and you never need to
+> identical in every respect but the startup banner; `t1prep-run` does the same without bash,
+> one image after another: no `--multi` and no defaults file. Add the environment's `bin/` to `PATH` and you never need to
 > call anything from the source `scripts/` folder.
 
 What to do with them: [usage.md](usage.md) for the pipeline,
@@ -317,7 +318,7 @@ the host. A mismatched uid cannot traverse your data directory, and because the
 resulting `stat` fails T1Prep reports the input as missing:
 
 ```text
-ERROR: /data/file.nii.gz not found — skipping.
+ERROR: /data/file.nii.gz not found
 ```
 
 Running as yourself also means the results written to `/data/out` belong to you
@@ -336,8 +337,8 @@ Append `--gpus all` to `docker run` to enable GPU acceleration when available.
 
 ### Running other tools
 
-The image's `ENTRYPOINT` is the single-subject Python CLI
-(`python -m t1prep.t1prep`), so every other tool is reached with
+The image's `ENTRYPOINT` is the pipeline without its bash script
+(`python -m t1prep.t1prep`, the command `t1prep-run`), so every other tool is reached with
 `--entrypoint`. A small shell wrapper keeps the mount and identity flags out of
 the way:
 
@@ -356,7 +357,7 @@ t1() {
 shell inside the container.
 
 **Batch processing.** The `T1Prep` bash orchestrator is the full CLI, including
-the `--multi` parallelization that the default entrypoint does not expose:
+the `--multi` parallelization and the defaults file, which the default entrypoint lacks:
 
 ```bash
 t1 T1Prep --multi 4 --out-dir /data/out /data/sub-01.nii.gz /data/sub-02.nii.gz
@@ -419,9 +420,64 @@ docker run --rm -it \
   --out-dir /data/out /data/file.nii.gz
 ```
 
-## Environment helpers
+## The environment of a source checkout
 
-A source checkout carries wrappers that activate the bundled environment for
-you — `scripts/activate_env.sh` and `scripts/run_with_env.sh`. See
-[ENVIRONMENT_USAGE.md](../ENVIRONMENT_USAGE.md) and
-[scripts/README.md](../scripts/README.md).
+After `pip install T1Prep` the commands lie in the `bin/` of your environment and
+need nothing of this section. In a source checkout T1Prep has an environment of its
+own, the folder `env/`. `./scripts/T1Prep` creates it the first time it is run, and
+`./scripts/T1Prep --install` creates it and stops.
+
+These scripts of the checkout find a Python by themselves:
+
+| Script | Runs | With |
+|--------|------|------|
+| `scripts/T1Prep`, `scripts/PyCAT` | the pipeline | `env/`, which it creates |
+| `scripts/T1Prep_gui` | the launcher (installed: `t1prep-gui`, `T1Prep_gui`) | `env/`, or the first interpreter that has T1Prep's requirements |
+| `scripts/dice.sh`, `realign_longitudinal.sh`, `warp_longitudinal.sh`, `modulate_longitudinal.sh` | their Python module | the same |
+| `scripts/process_longitudinal.sh` | the three above and the pipeline | `env/`: the pipeline needs it |
+| `scripts/run_with_env.sh <script>` | a Python script file | `env/`; stops when there is none |
+| `scripts/make_macos_apps.sh` | builds the macOS `.app` bundles (installed: `t1prep-make-apps`) | that command when it is on `PATH`, else `env/`, else `python3` |
+
+`$T1PREP_PYTHON` picks another interpreter for the launcher, `dice.sh` and the
+longitudinal scripts.
+
+```bash
+# The viewers and other script files of the checkout
+./scripts/run_with_env.sh src/t1prep/gui/cat_surf_view.py lh.central.gii
+./scripts/run_with_env.sh src/t1prep/gui/cat_vol_view.py T1.nii.gz
+./scripts/run_with_env.sh scripts/qa_calibrate.py /path/to/BWP/*.nii.gz /path/to/BWP/mri/p0*.nii
+
+# The launcher, also with images or a folder of results to browse
+./scripts/T1Prep_gui sub-01_T1w.nii.gz
+```
+
+`run_with_env.sh` changes to the folder of the checkout, so give it absolute paths
+for files that lie elsewhere. Modules with relative imports, such as
+`t1prep.segment`, are no script files: run them with `python -m` in the activated
+environment:
+
+```bash
+source scripts/activate_env.sh                 # or: source env/bin/activate
+PYTHONPATH=src python -m t1prep.segment --help
+python src/t1prep/gui/cat_surf_view.py --help
+```
+
+**Which T1Prep runs.** `env/` holds a copy of T1Prep, installed when it was created.
+`T1Prep`, `T1Prep_gui`, `dice.sh` and the longitudinal scripts put `src/` of the
+checkout before it, and the two viewers and `make_apps.py` started as files do so
+too. Any other script that imports `t1prep` gets the copy, unless you set
+`PYTHONPATH=src` as above. The jobs the launcher starts run the `T1Prep` that comes
+first on `PATH`, and the one of the checkout only when there is none.
+
+**When something is missing:**
+
+| Message | What to do |
+|---------|------------|
+| `Virtual environment not found: .../env` | `./scripts/T1Prep --install` creates it |
+| `ModuleNotFoundError`, e.g. `No module named 'PySide6'` | another Python is running: `which python` and `echo $VIRTUAL_ENV` should name `env/`. If they do, `pip install -r requirements.txt` adds what is missing |
+| An error after a `git pull` | `env/` may be older than the checkout. Every run of `./scripts/T1Prep` updates it when its cat-surf is older than `requirements.txt` asks for; `--re-install` builds it anew |
+
+On macOS the installation, `activate_env.sh` and `run_with_env.sh` also remove the
+quarantine attribute from files in `env/`, so that Gatekeeper does not block them.
+
+The scripts themselves are described in [scripts/README.md](../scripts/README.md).

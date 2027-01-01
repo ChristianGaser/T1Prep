@@ -392,7 +392,7 @@ from t1prep import (
 | Function | Description |
 |----------|-------------|
 | `get_filenames(use_bids_naming, bname, side, desc, space, nii_ext)` | The output file names of an image by their code in `Names.tsv`, in the CAT12 or the BIDS convention |
-| `align_brain(data, aff, header, aff_ref)` | Reorient data to the orientation of a reference affine |
+| `align_brain(data, aff, header, aff_ref)` | Reorder and flip the axes of a volume to the orientation of a reference affine; returns the data, the affine and the header that belong to it, and the world axis of every input axis |
 | `progress_bar(elapsed, total, name)` | Print a progress bar with percentage and ETA |
 
 ```python

@@ -12,6 +12,7 @@ pipeline.  ``activate_t1prep_env`` is what they share instead.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -429,11 +430,11 @@ class TestDiceChecksTheImportItRuns(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stdout, module.stdout)
 
-        from t1prep import __version__
-
+        init = (_ROOT / "src" / "t1prep" / "__init__.py").read_text()
+        version = re.search(r'^__version__ = "(.+)"', init, re.M).group(1)
         done = self.run_dice(_ROOT / "scripts", "--version")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(done.stdout.strip(), f"dice.sh {__version__}")
+        self.assertEqual(done.stdout.strip(), f"dice.sh {version}")
 
 
 class TestTheLauncherWrapperNeedsNoVenv(unittest.TestCase):

@@ -64,7 +64,7 @@ onnx = ["onnx>=1.16", "onnxruntime>=1.18"]
 [project.scripts]
 # NOTE: the canonical CLI is the bash orchestrator ``T1Prep`` (full features,
 # incl. --multi batch parallelization), shipped into <venv>/bin via the
-# ``script-files`` block below.  The Python single-subject entry is named
+# ``script-files`` block below.  The Python entry without bash is named
 # ``t1prep-run`` to avoid colliding with ``T1Prep`` on case-insensitive
 # filesystems (macOS), where ``t1prep`` and ``T1Prep`` are the same path.
 t1prep-run = "t1prep.t1prep:main"

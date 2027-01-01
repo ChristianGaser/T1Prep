@@ -87,7 +87,7 @@ described in **[docs/installation.md](docs/installation.md)**.
 ```bash
 T1Prep file.nii.gz                              # segmentation + surfaces
 T1Prep --out-dir out/ --multi 4 sub-*/anat/*.nii.gz   # a batch, in parallel
-t1prep-run --out-dir out/ file.nii.gz           # the single-subject Python entry
+t1prep-run --out-dir out/ file.nii.gz           # the same, one image after another, without bash
 ```
 
 ```python
@@ -101,9 +101,10 @@ examples and the experimental longitudinal pipeline are in
 
 > `T1Prep` is the bash orchestrator (full features including `--multi` batch
 > parallelism); `PyCAT` is the same script under a second name and differs
-> only in the startup banner; `t1prep-run` is the equivalent single-subject Python entry. Add
-> the environment's `bin/` to `PATH` and you never need to call anything from
-> the source `scripts/` folder.
+> only in the startup banner; `t1prep-run` does the same without bash,
+> one image after another: no `--multi` and no defaults file. Add the environment's
+> `bin/` to `PATH` and you never need to call anything from the source `scripts/`
+> folder.
 
 ## Tools
 
@@ -135,12 +136,11 @@ from a script. See **[docs/viewers.md](docs/viewers.md)** for them and
 
 | Document | Covers |
 |----------|--------|
-| [docs/installation.md](docs/installation.md) | pip, source checkout, WSL, manual install, Docker |
+| [docs/installation.md](docs/installation.md) | pip, source checkout and its environment, WSL, manual install, Docker |
 | [docs/usage.md](docs/usage.md) | Running the pipeline: options, outputs, naming, examples |
 | [docs/viewers.md](docs/viewers.md) | `CAT_SurfView` and `CAT_VolView`, interactive and batch |
 | [docs/tools.md](docs/tools.md) | Launcher, plot tools and the post-processing helpers |
 | [scripts/README.md](scripts/README.md) | The scripts in a source checkout |
-| [ENVIRONMENT_USAGE.md](ENVIRONMENT_USAGE.md) | The bundled virtual environment |
 | [Agents.md](Agents.md) | Contributing: layout, style, tests |
 
 ## Telemetry

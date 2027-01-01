@@ -176,7 +176,8 @@ levels of the surface.
 What the viewer starts with (colorbar, colormap, opacity, window size, …) is set
 in `cat_surf_view_defaults.txt` in the `data` folder of the package;
 `--defaults FILE` takes another file of that form instead. Options on the
-command line win over it.
+command line win over it; a value in the file that cannot be read is named and
+left out.
 
 ---
 
@@ -195,8 +196,8 @@ CAT_VolView wT1.nii.gz --atlas AAL3.nii.gz         # name the region at the curs
 CAT_VolView Template_4_GS.nii.gz,2                 # 4D image, opened at its second volume
 ```
 
-NIfTI (`.nii`, `.nii.gz`, `.hdr`/`.img` pairs, Analyze 7.5), MINC, MetaImage
-and NRRD are read. A file that does not exist or cannot be read is named with
+NIfTI (`.nii`, `.nii.gz`, `.hdr`/`.img` pairs, Analyze 7.5), MINC and MetaImage
+are read. A file that does not exist or cannot be read is named with
 the reason (`does not exist`, a folder, no permission, empty, or the reader's
 complaint such as `Bad NIfTI header`), and the call ends with status 1 before
 any window opens. A doubled or missing suffix gets a suggestion:
@@ -348,7 +349,8 @@ The overlay is coloured with `--range`, `--clip`, `--threshold P` (clips a
 
 `CAT_SurfView --output` and `CAT_VolView --screenshot` write a PNG and exit;
 when the volume or the overlay cannot be read there is no picture and the exit
-status is 1.
+status is 1. It is 1 as well when the PNG cannot be written, and for
+`CAT_SurfView` when the atlas or the `--volume` cannot be shown.
 Neither puts anything on the screen on the way: no window, and on macOS no
 icon in the Dock and no change of the keyboard focus, so a loop over a study
 can run while you work. (`CAT_SurfView` draws through Qt and therefore still

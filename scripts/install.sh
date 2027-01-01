@@ -599,7 +599,7 @@ main() {
   echo "  PyCAT                  # T1Prep under a second name, PyCAT banner"
   echo "  t1prep-gui             # desktop launcher (images, options, run, results)"
   echo "  T1Prep_gui             # the same launcher under a second name"
-  echo "  t1prep-run             # single-subject Python entry"
+  echo "  t1prep-run             # T1Prep without bash, one image after another"
   echo "  CAT_SurfView           # surface viewer"
   echo "  CAT_VolView            # volume viewer (3 orthogonal slices)"
   echo "  CAT_PlotHistogram      # histograms of volumes, surfaces or text data"
