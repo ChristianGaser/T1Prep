@@ -203,7 +203,8 @@ class TestTheSheetsOfTheSurfaceViewer(unittest.TestCase):
         self.assertEqual(turn_z, [90, -90, -90, 90, 0, 0])
 
     def test_the_smaller_sheets_leave_views_out(self):
-        from t1prep.gui.cat_surf_view import MONTAGE_VIEWS, montage_layout
+        from t1prep.gui.cat_surf_view import montage_layout
+        from t1prep.gui.surf_options import MONTAGE_VIEWS
 
         self.assertEqual(sorted(MONTAGE_VIEWS), [2, 4, 6])
         six = montage_layout(6)
@@ -221,7 +222,7 @@ class TestTheSheetsOfTheSurfaceViewer(unittest.TestCase):
             montage_layout(3)
 
     def test_the_option(self):
-        from t1prep.gui.cat_surf_view import parse_args
+        from t1prep.gui.surf_options import parse_args
 
         self.assertEqual(parse_args([str(_TEMPLATE)]).views, 6)
         self.assertEqual(parse_args([str(_TEMPLATE), "--views", "4"]).views, 4)
@@ -235,7 +236,7 @@ class TestReadingASurface(unittest.TestCase):
         # The reader hands the arrays over whole; it used to copy them vertex
         # by vertex and triangle by triangle
         from vtkmodules.util.numpy_support import vtk_to_numpy
-        from t1prep.gui.cat_surf_view import read_gifti_mesh
+        from t1prep.gui.surf_data import read_gifti_mesh
 
         poly = read_gifti_mesh(str(_TEMPLATE))
         arrays = nib.load(str(_TEMPLATE)).darrays
@@ -256,7 +257,7 @@ class TestValuesAndPointsAreHandedOverWhole(unittest.TestCase):
     def test_an_overlay_keeps_its_values(self):
         from vtkmodules.util.numpy_support import vtk_to_numpy
         from vtkmodules.vtkCommonCore import vtkDoubleArray
-        from t1prep.gui.cat_surf_view import _double_array, _split_scalars, read_scalars
+        from t1prep.gui.surf_data import _double_array, _split_scalars, read_scalars
 
         values = np.array([0.5, np.pi, -2.0, 1e-12, 4.25], dtype=np.float32)
         array = _double_array(values)
@@ -325,7 +326,7 @@ class TestTheCurvatureIsComputedOnce(unittest.TestCase):
     def test_an_overlay_on_the_surface_does_not_change_its_curvature(self):
         # Attaching values marks the surface as modified, which made VTK run
         # the filter again; the shape is what the curvature depends on
-        from t1prep.gui.cat_surf_view import _double_array
+        from t1prep.gui.surf_data import _double_array
 
         values = _double_array(np.zeros(self.poly.GetNumberOfPoints()))
         values.SetName("thickness")
@@ -339,7 +340,7 @@ class TestTheCurvatureIsComputedOnce(unittest.TestCase):
         self.assertFalse(self.holds())
 
     def test_a_shading_written_over_it_does(self):
-        from t1prep.gui.cat_surf_view import _double_array
+        from t1prep.gui.surf_data import _double_array
 
         shading = _double_array(np.zeros(self.poly.GetNumberOfPoints()))
         shading.SetName("shading")

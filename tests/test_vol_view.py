@@ -21,16 +21,10 @@ try:
     import nibabel as nib
     from vtkmodules.vtkRenderingCore import vtkRenderWindow
     from t1prep.gui.cat_vol_view import (
-        CatImageViewer,
-        Montage,
-        MontageWindow,
-        VolumeViewerWindow,
-        parse_slices,
-        render_montage,
-        _split_inputs,
-        link_windows,
-        MAX_VOLUMES,
+        CatImageViewer, VolumeViewerWindow, _split_inputs, link_windows, MAX_VOLUMES,
     )
+    from t1prep.gui.montage import Montage, MontageWindow, parse_slices, render_montage
+    from t1prep.gui.vol_data import VIEW_AXIAL, VIEW_CORONAL, VIEW_SAGITTAL
 except Exception as exc:  # pragma: no cover - depends on optional deps
     raise unittest.SkipTest(f"cat_vol_view unavailable: {exc}")
 
@@ -769,7 +763,7 @@ class TestContours(unittest.TestCase):
         """A 20 mm mask around the origin must be outlined there, not elsewhere."""
         entry = self.viewer.add_contour(self.mask)
         bounds = [0.0] * 6
-        entry['actors'][CatImageViewer.VIEW_AXIAL].GetBounds(bounds)
+        entry['actors'][VIEW_AXIAL].GetBounds(bounds)
         for low, high in ((bounds[0], bounds[1]), (bounds[2], bounds[3])):
             self.assertAlmostEqual(low, -19.0, delta=2.0)
             self.assertAlmostEqual(high, 19.0, delta=2.0)
@@ -784,7 +778,7 @@ class TestContours(unittest.TestCase):
 
     def test_the_outline_follows_the_displayed_slice(self):
         entry = self.viewer.add_contour(self.mask)
-        pane = CatImageViewer.VIEW_AXIAL
+        pane = VIEW_AXIAL
         axis = self.viewer._pane_axis[pane]
         before = entry['filters'][pane].GetImageRange()
         self.viewer.step_slice(5, pane)
@@ -1076,19 +1070,19 @@ class TestNeurologicalOrientation(unittest.TestCase):
         return np.cross(focal - pos, np.array(camera.GetViewUp()))
 
     def test_patient_right_is_on_screen_right(self):
-        for pane in (CatImageViewer.VIEW_AXIAL, CatImageViewer.VIEW_CORONAL):
+        for pane in (VIEW_AXIAL, VIEW_CORONAL):
             right = self._screen_right(self.viewer.renderers[pane].GetActiveCamera())
             # +x is the patient's right in the RAS world of the NIfTI header
             self.assertGreater(right[0], 0.0, f"pane {pane} is mirrored")
 
     def test_superior_is_up_and_anterior_left_in_sagittal(self):
-        cam = self.viewer.renderers[CatImageViewer.VIEW_SAGITTAL].GetActiveCamera()
+        cam = self.viewer.renderers[VIEW_SAGITTAL].GetActiveCamera()
         self.assertEqual(tuple(cam.GetViewUp()), (0.0, 0.0, 1.0))
         # anterior (+y) must point left on screen
         self.assertLess(self._screen_right(cam)[1], 0.0)
 
     def test_axial_has_anterior_up(self):
-        cam = self.viewer.renderers[CatImageViewer.VIEW_AXIAL].GetActiveCamera()
+        cam = self.viewer.renderers[VIEW_AXIAL].GetActiveCamera()
         self.assertEqual(tuple(cam.GetViewUp()), (0.0, 1.0, 0.0))
 
 
@@ -1222,11 +1216,11 @@ class TestOrientationLetters(unittest.TestCase):
 
     def test_the_letters_match_the_neurological_layout(self):
         viewer = self._viewer()
-        self.assertEqual(self._letters(viewer, CatImageViewer.VIEW_AXIAL),
+        self.assertEqual(self._letters(viewer, VIEW_AXIAL),
                          ("L", "R", "A", "P"))
-        self.assertEqual(self._letters(viewer, CatImageViewer.VIEW_CORONAL),
+        self.assertEqual(self._letters(viewer, VIEW_CORONAL),
                          ("L", "R", "S", "I"))
-        self.assertEqual(self._letters(viewer, CatImageViewer.VIEW_SAGITTAL),
+        self.assertEqual(self._letters(viewer, VIEW_SAGITTAL),
                          ("A", "P", "S", "I"))
 
     def test_a_direction_becomes_the_letter_it_points_at(self):
@@ -1286,16 +1280,16 @@ class TestKeyboardAndScreenshot(unittest.TestCase):
             self.assertEqual(after, before)      # the other two do not move
 
     def test_without_a_pane_the_last_one_used_is_stepped(self):
-        self.viewer.step_slice(1, CatImageViewer.VIEW_SAGITTAL)
-        self.assertEqual(self.viewer.last_pane, CatImageViewer.VIEW_SAGITTAL)
-        axis = self.viewer._pane_axis[CatImageViewer.VIEW_SAGITTAL]
+        self.viewer.step_slice(1, VIEW_SAGITTAL)
+        self.assertEqual(self.viewer.last_pane, VIEW_SAGITTAL)
+        axis = self.viewer._pane_axis[VIEW_SAGITTAL]
         before = self.viewer.get_index()[axis]
         self.viewer.step_slice(3)
         self.assertEqual(self.viewer.get_index()[axis], before + 3)
 
     def test_stepping_stops_at_the_edge(self):
-        self.viewer.step_slice(10 ** 6, CatImageViewer.VIEW_AXIAL)
-        axis = self.viewer._pane_axis[CatImageViewer.VIEW_AXIAL]
+        self.viewer.step_slice(10 ** 6, VIEW_AXIAL)
+        axis = self.viewer._pane_axis[VIEW_AXIAL]
         extent = self.viewer._image.GetExtent()
         self.assertEqual(self.viewer.get_index()[axis], extent[2 * axis + 1])
 
@@ -1558,15 +1552,15 @@ class TestMontageLayout(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _montage(self, pane=CatImageViewer.VIEW_AXIAL, **kwargs):
+    def _montage(self, pane=VIEW_AXIAL, **kwargs):
         """A montage on its own render window — no Qt window involved."""
         return Montage(self.viewer, vtkRenderWindow(), pane=pane, **kwargs)
 
     # ---- millimetres ----
     def test_the_axis_is_the_one_the_slices_step_along(self):
-        for pane, letter in ((CatImageViewer.VIEW_AXIAL, "z"),
-                             (CatImageViewer.VIEW_CORONAL, "y"),
-                             (CatImageViewer.VIEW_SAGITTAL, "x")):
+        for pane, letter in ((VIEW_AXIAL, "z"),
+                             (VIEW_CORONAL, "y"),
+                             (VIEW_SAGITTAL, "x")):
             self.assertEqual(self._montage(pane=pane).axis_letter(), letter)
 
     def test_start_step_and_stop_are_taken_literally(self):
@@ -1724,7 +1718,7 @@ class TestMontageCommandLine(unittest.TestCase):
             "--columns", "2", "--rows", "3", "--colorbar", "--no-labels"))
         self.assertEqual(options['slices'], [25.0, 30.0, 40.0, 80.0])
         self.assertIsNone(options['slices_mm'])
-        self.assertEqual(options['pane'], CatImageViewer.VIEW_CORONAL)
+        self.assertEqual(options['pane'], VIEW_CORONAL)
         self.assertEqual((options['columns'], options['rows']), (2, 3))
         self.assertTrue(options['colorbar'])
         self.assertFalse(options['labels'])
@@ -1740,7 +1734,7 @@ class TestMontageCommandLine(unittest.TestCase):
         options = _montage_options(self._args("--montage"))
         self.assertIsNone(options['slices'])
         self.assertIsNone(options['slices_mm'])
-        self.assertEqual(options['pane'], CatImageViewer.VIEW_AXIAL)
+        self.assertEqual(options['pane'], VIEW_AXIAL)
         self.assertTrue(options['labels'])
 
     def test_a_bad_specification_is_refused(self):
@@ -2607,7 +2601,7 @@ class TestFourDimensionalImages(unittest.TestCase):
         self.assertEqual(self._viewer(self.path + ",3", volume=0).volume_index, 0)
 
     def test_a_volume_the_file_does_not_have_is_refused(self):
-        from t1prep.gui.cat_vol_view import ImageReadError
+        from t1prep.gui.vol_data import ImageReadError
         for number in (0, 4):
             with self.assertRaises(ImageReadError) as caught:
                 self._viewer(f"{self.path},{number}")
@@ -2798,7 +2792,7 @@ class TestMincFiles(unittest.TestCase):
 
     def test_a_minc_file_lies_where_its_header_says(self):
         from scipy.io import netcdf_file
-        from t1prep.gui.cat_vol_view import _read_image, _voxel_to_world_matrix
+        from t1prep.gui.vol_data import _read_image, _voxel_to_world_matrix
         values = np.arange(4 * 5 * 6, dtype=">i2").reshape(4, 5, 6)     # z, y, x
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "T1.mnc")
@@ -2835,7 +2829,7 @@ class TestUnreadableFiles(unittest.TestCase):
         self.damaged.write_text("not a NIfTI header")
 
     def _load(self, path):
-        from t1prep.gui.cat_vol_view import ImageReadError
+        from t1prep.gui.vol_data import ImageReadError
         viewer = CatImageViewer(percentile_range=None)
         with self.assertRaises(ImageReadError) as caught:
             viewer.load_image(str(path))
@@ -2875,7 +2869,7 @@ class TestUnreadableFiles(unittest.TestCase):
 
     def test_it_is_both_kinds_of_error_callers_expect(self):
         """set_overlay's callers catch ValueError, load_image's RuntimeError."""
-        from t1prep.gui.cat_vol_view import ImageReadError
+        from t1prep.gui.vol_data import ImageReadError
         self.assertTrue(issubclass(ImageReadError, ValueError))
         self.assertTrue(issubclass(ImageReadError, RuntimeError))
 
@@ -2905,7 +2899,7 @@ class TestUnreadableFiles(unittest.TestCase):
             self.assertEqual(viewer._image.GetDimensions(), (4, 5, 6))
 
     def test_the_volume_number_is_only_split_off_when_it_has_to_be(self):
-        from t1prep.gui.cat_vol_view import split_volume_suffix
+        from t1prep.gui.vol_data import split_volume_suffix
         self.assertEqual(split_volume_suffix("a.nii,2"), ("a.nii", 1))
         self.assertEqual(split_volume_suffix("a.nii"), ("a.nii", None))
         odd = self.tmp / "odd,2"                  # a name that ends like one
@@ -2913,7 +2907,7 @@ class TestUnreadableFiles(unittest.TestCase):
         self.assertEqual(split_volume_suffix(str(odd)), (str(odd), None))
 
     def test_the_window_refuses_before_it_builds_anything(self):
-        from t1prep.gui.cat_vol_view import ImageReadError
+        from t1prep.gui.vol_data import ImageReadError
         with self.assertRaises(ImageReadError):
             VolumeViewerWindow(str(self.tmp / "T1.nii.gz.nii"))
 

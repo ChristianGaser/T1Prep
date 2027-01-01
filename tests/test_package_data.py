@@ -43,9 +43,9 @@ class TestTheWheelShipsTheDataFiles(unittest.TestCase):
 
     def test_the_viewer_s_template_folders_are_downloaded(self):
         from t1prep import templates
-        from t1prep.gui import cat_surf_view
+        from t1prep.gui import surf_files
 
-        for name in cat_surf_view.TEMPLATE_HEMI_POINTS.values():
+        for name in surf_files.TEMPLATE_HEMI_POINTS.values():
             with self.subTest(folder=name):
                 self.assertIn("lh.central.freesurfer.gii", templates.listing(name))
 

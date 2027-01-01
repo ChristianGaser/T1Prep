@@ -22,33 +22,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from t1prep.gui.cat_surf_view import (
-        SSAO_BIAS_MIN,
-        SSAO_BIAS_PER_MM,
-        UNDERLAY_GREYS,
-        UNDERLAY_PLAIN_GREY,
-        VIEWER_KEYS,
-        add_point_normals,
-        is_annotation_file,
-        read_annotation_colours,
-        smooth_on_mesh,
-        default_overlay_range,
-        ClusterTableDialog,
+        SSAO_BIAS_MIN, SSAO_BIAS_PER_MM, UNDERLAY_GREYS, UNDERLAY_PLAIN_GREY, VIEWER_KEYS,
         Viewer,
-        _is_scalars_only_gifti,
-        atlas_border_lines,
-        available_surface_atlases,
-        convert_filename_to_mesh,
-        find_surface_clusters,
-        read_annotation,
-        vertex_areas,
-        format_p_value_label,
-        is_combined_hemisphere_mesh,
-        is_logp_overlay,
-        is_overlay_file,
-        logp_colorbar_ticks,
-        parse_args,
-        read_mesh_pair,
     )
+    from t1prep.gui.colormaps import format_p_value_label, logp_colorbar_ticks
+    from t1prep.gui.surf_data import (
+        add_point_normals, read_annotation_colours, smooth_on_mesh, default_overlay_range,
+        _is_scalars_only_gifti, atlas_border_lines, find_surface_clusters,
+        read_annotation, vertex_areas,
+    )
+    from t1prep.gui.surf_dialogs import ClusterTableDialog
+    from t1prep.gui.surf_files import (
+        is_annotation_file, available_surface_atlases, convert_filename_to_mesh,
+        is_combined_hemisphere_mesh, is_overlay_file, read_mesh_pair,
+    )
+    from t1prep.gui.surf_options import parse_args
+    from t1prep.gui.viewer_common import is_logp_overlay
 except Exception as exc:  # pragma: no cover - depends on optional GUI deps
     raise unittest.SkipTest(f"cat_surf_view unavailable: {exc}")
 
@@ -233,7 +222,7 @@ class TestBidsOverlayNames(unittest.TestCase):
 
     def test_t1w_suffix_is_stripped_like_the_producer_does(self):
         # output_bname() drops a trailing _T1w from the base name of BIDS names.
-        from t1prep.gui.cat_surf_view import _bids_overlay_to_mesh
+        from t1prep.gui.surf_files import _bids_overlay_to_mesh
         got = _bids_overlay_to_mesh(self.folder / "sub-01_T1w_hemi-L_thickness.shape.gii")
         self.assertEqual(got, self.folder / "sub-01_hemi-L_midthickness.surf.gii")
 
@@ -244,7 +233,7 @@ class TestBidsOverlayNames(unittest.TestCase):
         self.assertEqual(Path(opts.mesh_left), self.folder / "sub-01_hemi-L_midthickness.surf.gii")
 
     def test_overlay_kind_from_current_and_older_bids_names(self):
-        from t1prep.gui.cat_surf_view import detect_overlay_kind
+        from t1prep.gui.surf_files import detect_overlay_kind
         self.assertEqual(detect_overlay_kind("sub-01_hemi-L_thickness.shape.gii"), "thickness")
         self.assertEqual(detect_overlay_kind("sub-01_hemi-L_pbt.shape.gii"), "pbt")
         self.assertEqual(detect_overlay_kind("sub-01_hemi-L_desc-thickness.gii"), "thickness")
@@ -281,7 +270,7 @@ class TestLogPThresholds(unittest.TestCase):
     """The p-value thresholds offered for -log10(p) overlays."""
 
     def test_table_matches_cat_surf_results(self):
-        from t1prep.gui.cat_surf_view import LOGP_THRESHOLDS
+        from t1prep.gui.controls import LOGP_THRESHOLDS
         labels = [label for label, _ in LOGP_THRESHOLDS]
         self.assertEqual(labels, ["none", "p<0.05", "p<0.01", "p<0.001"])
         values = [value for _, value in LOGP_THRESHOLDS]
@@ -291,7 +280,7 @@ class TestLogPThresholds(unittest.TestCase):
 
     def test_labels_match_the_colorbar(self):
         """The entry and the tick it produces must say the same p-value."""
-        from t1prep.gui.cat_surf_view import LOGP_THRESHOLDS
+        from t1prep.gui.controls import LOGP_THRESHOLDS
         for label, value in LOGP_THRESHOLDS[1:]:
             self.assertEqual(f"p<{format_p_value_label(value)}", label)
 
@@ -304,7 +293,7 @@ class TestThresholdWidget(unittest.TestCase):
         try:
             from PySide6 import QtWidgets
             cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-            from t1prep.gui.cat_surf_view import ControlPanel
+            from t1prep.gui.controls import ControlPanel
             cls.panel = ControlPanel()
         except Exception as exc:  # pragma: no cover - needs a Qt platform plugin
             raise unittest.SkipTest(f"Qt unavailable: {exc}")
@@ -338,20 +327,20 @@ class TestPresets(unittest.TestCase):
         return parse_args([self.MESH, *args])
 
     def test_preset_one(self):
-        from t1prep.gui.cat_surf_view import C3
+        from t1prep.gui.colormaps import C3
         opts = self._opts("-preset", "1")
         self.assertEqual(opts.colormap, C3)
         self.assertEqual(opts.discrete, 16)
 
     def test_defaults_are_untouched_without_a_preset(self):
-        from t1prep.gui.cat_surf_view import JET
+        from t1prep.gui.colormaps import JET
         opts = self._opts()
         self.assertEqual(opts.colormap, JET)
         self.assertEqual(opts.discrete, 0)
 
     def test_explicit_options_win(self):
         """A preset must not overrule what the user typed, in either order."""
-        from t1prep.gui.cat_surf_view import FIRE
+        from t1prep.gui.colormaps import FIRE
         self.assertEqual(self._opts("-preset", "1", "-dsc", "8").discrete, 8)
         self.assertEqual(self._opts("-preset", "1", "-fire").colormap, FIRE)
         self.assertEqual(self._opts("-fire", "-preset", "1").colormap, FIRE)
@@ -363,7 +352,7 @@ class TestPresets(unittest.TestCase):
             self._opts("-preset", "99")
 
     def test_every_preset_is_documented(self):
-        from t1prep.gui.cat_surf_view import PRESETS, PRESET_HELP
+        from t1prep.gui.surf_options import PRESETS, PRESET_HELP
         self.assertEqual(sorted(PRESETS), sorted(PRESET_HELP))
         for number in PRESETS:
             self.assertTrue(PRESET_HELP[number].strip(), number)
@@ -385,21 +374,21 @@ class TestDefaultsFile(unittest.TestCase):
 
     def test_its_values_are_used(self):
         """Among them the colormap, which is no option of its own."""
-        from t1prep.gui.cat_surf_view import FIRE
+        from t1prep.gui.colormaps import FIRE
         opts = self._opts(file="colormap=FIRE\nopacity=0.5\nsize=700, 500\n")
         self.assertEqual(opts.colormap, FIRE)
         self.assertEqual(opts.opacity, 0.5)
         self.assertEqual(opts.size, (700, 500))
 
     def test_the_command_line_wins(self):
-        from t1prep.gui.cat_surf_view import C2
+        from t1prep.gui.colormaps import C2
         opts = self._opts("--c2", "--opacity", "1", file="colormap=FIRE\nopacity=0.5\n")
         self.assertEqual(opts.colormap, C2)
         self.assertEqual(opts.opacity, 1.0)
 
     def test_also_with_the_value_the_parser_has_anyway(self):
         """1800 x 800 is the size without a file; the packaged one says 1500 x 800."""
-        from t1prep.gui.cat_surf_view import DEFAULT_WINDOW_SIZE
+        from t1prep.gui.surf_options import DEFAULT_WINDOW_SIZE
         self.assertNotEqual(self._opts().size, DEFAULT_WINDOW_SIZE)
         opts = self._opts("--size", *map(str, DEFAULT_WINDOW_SIZE))
         self.assertEqual(opts.size, DEFAULT_WINDOW_SIZE)
@@ -472,7 +461,7 @@ class TestHemisphereLookup(unittest.TestCase):
     """The partner surface is found from either side."""
 
     def test_hemisphere_is_recognised(self):
-        from t1prep.gui.cat_surf_view import hemisphere_of
+        from t1prep.gui.surf_files import hemisphere_of
         for name, side in (("lh.central.subj.gii", "lh"),
                            ("rh.central.subj.gii", "rh"),
                            ("sub-01_hemi-L_midthickness.surf.gii", "lh"),
@@ -484,7 +473,7 @@ class TestHemisphereLookup(unittest.TestCase):
             self.assertEqual(hemisphere_of(name), side, name)
 
     def test_counterpart_works_in_both_directions(self):
-        from t1prep.gui.cat_surf_view import _hemi_counterpart
+        from t1prep.gui.surf_files import _hemi_counterpart
         pairs = (("lh.central.subj.gii", "rh.central.subj.gii"),
                  ("sub-01_hemi-L_thickness.shape.gii", "sub-01_hemi-R_thickness.shape.gii"),
                  ("sub-01_hemi-L_desc-thickness.gii", "sub-01_hemi-R_desc-thickness.gii"),
@@ -494,12 +483,12 @@ class TestHemisphereLookup(unittest.TestCase):
             self.assertEqual(_hemi_counterpart(Path(right)).name, left)
 
     def test_no_hemisphere_has_no_counterpart(self):
-        from t1prep.gui.cat_surf_view import _hemi_counterpart
+        from t1prep.gui.surf_files import _hemi_counterpart
         self.assertIsNone(_hemi_counterpart(Path("mesh.central.Template_T1.gii")))
 
     def test_pair_is_ordered_left_then_right(self):
         """What was selected decides which of the two is the left one."""
-        from t1prep.gui.cat_surf_view import order_by_hemisphere
+        from t1prep.gui.surf_files import order_by_hemisphere
         self.assertEqual(order_by_hemisphere("lh.central.gii", "own", "other"),
                          ("own", "other"))
         self.assertEqual(order_by_hemisphere("rh.central.gii", "own", "other"),
@@ -510,7 +499,7 @@ class TestHemisphereLookup(unittest.TestCase):
 
     def test_template_follows_the_hemisphere(self):
         """A right-hemisphere overlay falls back to the right template."""
-        from t1prep.gui.cat_surf_view import _template_mesh_for_points
+        from t1prep.gui.surf_files import _template_mesh_for_points
         left = _template_mesh_for_points(32492, "lh")
         right = _template_mesh_for_points(32492, "rh")
         if left is None or right is None:  # pragma: no cover - packaged data
@@ -748,7 +737,7 @@ class TestSurfaceAtlases(unittest.TestCase):
         np.testing.assert_allclose(colours, ctab[:, :3] / 255.0)
 
     def test_an_annotation_is_not_read_as_values(self):
-        from t1prep.gui.cat_surf_view import read_scalars
+        from t1prep.gui.surf_data import read_scalars
         self.assertTrue(is_annotation_file("lh.aparc_DK40.freesurfer.sub-01.annot"))
         self.assertFalse(is_annotation_file("lh.thickness.sub-01"))
         with self.assertRaisesRegex(RuntimeError, "annotation"):
@@ -1734,7 +1723,7 @@ class TestVolumeToSurface(unittest.TestCase):
             import cat_surf  # noqa: F401
         except ImportError:
             self.skipTest("cat_surf not installed")
-        from t1prep.gui.cat_surf_view import map_volume_to_surface
+        from t1prep.gui.surf_data import map_volume_to_surface
         self.map = map_volume_to_surface
         self.sheet = _grid_mesh(rows=6, columns=6, spacing=3.0)
         # lift the sheet off the origin, so a value of 0 means something
@@ -1762,7 +1751,7 @@ class TestVolumeToSurface(unittest.TestCase):
 
     def test_a_path_gives_the_same_as_the_loaded_volume(self):
         import nibabel as nib
-        from t1prep.gui.cat_surf_view import load_volume_for_mapping
+        from t1prep.gui.surf_data import load_volume_for_mapping
         data, affine = _ramp_volume(1)
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "ramp.nii.gz")
@@ -1780,7 +1769,7 @@ class TestVolumeToSurface(unittest.TestCase):
 
     def test_only_triangles_are_accepted(self):
         from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
-        from t1prep.gui.cat_surf_view import surface_arrays
+        from t1prep.gui.surf_data import surface_arrays
         quad = vtkPolyData()
         quad.SetPoints(self.sheet.GetPoints())
         cells = vtkCellArray()
@@ -1819,14 +1808,14 @@ class TestVolumeOnUnfoldedSurfaces(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_the_central_positions_are_used(self):
-        from t1prep.gui.cat_surf_view import map_volume_to_mesh
+        from t1prep.gui.surf_files import map_volume_to_mesh
         left, right = map_volume_to_mesh(
             _ramp_volume(0), str(self.tmp / "lh.inflated.sub-01.gii"))
         self.assertIsNone(right)
         np.testing.assert_allclose(left, self.x, atol=1e-4)
 
     def test_without_the_central_one_the_surface_itself_is_read(self):
-        from t1prep.gui.cat_surf_view import map_volume_to_mesh
+        from t1prep.gui.surf_files import map_volume_to_mesh
         (self.tmp / "lh.central.sub-01.gii").unlink()
         left, _right = map_volume_to_mesh(
             _ramp_volume(0), str(self.tmp / "lh.inflated.sub-01.gii"))

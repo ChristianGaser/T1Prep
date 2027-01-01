@@ -37,15 +37,10 @@ try:
     from vtkmodules.vtkIOImage import vtkPNGReader
     from vtkmodules.vtkIOXML import vtkXMLPolyDataWriter
     from vtkmodules.vtkRenderingCore import vtkRenderWindow
-    from t1prep.gui.cat_vol_view import (
-        CatImageViewer,
-        Montage,
-        MontageWindow,
-        VolumeViewerWindow,
-        main,
-        render_montage,
-    )
+    from t1prep.gui.cat_vol_view import CatImageViewer, VolumeViewerWindow, main
+    from t1prep.gui.montage import Montage, MontageWindow, render_montage
     from t1prep.gui.colormaps import JET, build_overlay_lut
+    from t1prep.gui.vol_data import VIEW_AXIAL, VIEW_CORONAL
 except Exception as exc:  # pragma: no cover - depends on optional deps
     raise unittest.SkipTest(f"cat_vol_view unavailable: {exc}")
 
@@ -369,7 +364,7 @@ class TestSheetFollowsTheViewer(_Scene):
 
     def setUp(self):
         self.viewer = self._viewer()
-        self.pane = CatImageViewer.VIEW_CORONAL
+        self.pane = VIEW_CORONAL
 
     def _tile(self, pane=None, offset=0):
         """The line actors of a one-slice montage."""
@@ -403,7 +398,7 @@ class TestSheetFollowsTheViewer(_Scene):
         self.assertFalse(contour.GetVisibility())
         self.assertTrue(surface.GetVisibility())
         # Only that pane was touched
-        contour, surface = self._tile(CatImageViewer.VIEW_AXIAL)
+        contour, surface = self._tile(VIEW_AXIAL)
         self.assertTrue(contour.GetVisibility())
         self.assertTrue(surface.GetVisibility())
 

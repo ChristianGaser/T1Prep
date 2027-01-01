@@ -37,6 +37,9 @@ try:
     from PySide6 import QtWidgets
     from vtkmodules.util.numpy_support import vtk_to_numpy
     from t1prep.gui import cat_surf_view as sv
+    from t1prep.gui.surf_data import (
+        default_overlay_range, read_annotation, read_annotation_colours,
+    )
     from t1prep.gui.viewer_common import same_file
 except Exception as exc:  # pragma: no cover - depends on optional GUI deps
     raise unittest.SkipTest(f"cat_surf_view unavailable: {exc}")
@@ -338,8 +341,8 @@ class TestAnnotationShownInColour(_ViewerTest):
         colours = self.colours(view)
         self.assertEqual(colours.shape, (view.poly_l.GetNumberOfPoints(), 3))
         # every region in its own colour, dimmed at most to the darkest shading
-        labels, _names = sv.read_annotation(self.ATLAS)
-        table = sv.read_annotation_colours(self.ATLAS) * 255
+        labels, _names = read_annotation(self.ATLAS)
+        table = read_annotation_colours(self.ATLAS) * 255
         vertex = int(np.flatnonzero(labels >= 0)[0])
         expected = table[labels[vertex]]
         ratio = colours[vertex] / np.maximum(expected, 1)
@@ -349,7 +352,7 @@ class TestAnnotationShownInColour(_ViewerTest):
     def test_an_annotation_opens_its_surface_and_shows_the_regions(self):
         view = self.viewer(self.ATLAS)
         self.assert_coloured(view)
-        self.assertEqual(view.poly_l.GetNumberOfPoints(), len(sv.read_annotation(self.ATLAS)[0]))
+        self.assertEqual(view.poly_l.GetNumberOfPoints(), len(read_annotation(self.ATLAS)[0]))
 
     def test_an_annotation_given_as_overlay_is_shown_the_same_way(self):
         view = self.viewer(self.MESH, "-overlay", self.ATLAS)
@@ -524,9 +527,9 @@ class TestVolumeMappedOntoSurfaces(_ViewerTest):
 
     def test_both_are_coloured_on_one_scale(self):
         view = self.viewer(self.central, self.pial, "--volume", self.volume)
-        common = sv.default_overlay_range(
+        common = default_overlay_range(
             np.concatenate([self.x, self.x + self.SHIFT]))
-        alone = sv.default_overlay_range(self.x + self.SHIFT)
+        alone = default_overlay_range(self.x + self.SHIFT)
         self.assertNotAlmostEqual(common[1], alone[1], places=1)
         np.testing.assert_allclose(view.overlay_range, common, atol=1e-3)
         view._next_overlay()
