@@ -326,6 +326,9 @@ def surface_estimation(
         base_dir = os.path.dirname(mri_dir)
         mri_rel = "mri"
         surf_rel = "surf"
+    # a relative path is meant from where T1Prep was called
+    if initial_surface:
+        initial_surface = os.path.abspath(initial_surface)
     cwd_prev = os.getcwd()
     os.chdir(base_dir or ".")
     try:
@@ -364,6 +367,22 @@ def surface_estimation(
             log.warning(
                 "Could not restore working directory %s: %s", cwd_prev, exc
             )
+
+
+def _initial_surface_of(path: str, fshemi: str, hemi: str) -> str:
+    """The initial surface of a hemisphere, from the name of the left one.
+
+    Args:
+        path: The surface given (``lh.`` or ``hemi-L`` in its name), or ``""``.
+        fshemi: ``lh`` or ``rh``.
+        hemi: ``L`` or ``R``.
+    """
+    folder, name = os.path.split(path)
+    if "lh" in name:
+        name = name.replace("lh", fshemi)
+    else:
+        name = name.replace("-L", f"-{hemi}")
+    return os.path.join(folder, name)
 
 
 def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
@@ -415,23 +434,13 @@ def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
     verbose = bool(debug)
 
     # ---- Initial-surface hemisphere adaptation ----------------------------
-    init_surf = initial_surface or ""
-    if init_surf:
-        if "lh" in init_surf:
-            adapted = names.substitute_path(init_surf, fshemi) \
-                if hasattr(names, "substitute_path") \
-                else init_surf.replace("lh", fshemi)
-        elif "-L" in init_surf:
-            adapted = init_surf.replace("-L", f"-{hemi}")
-        else:
-            adapted = init_surf
-        if not os.path.isfile(adapted):
-            log.info("Surface %s adapted for %s hemisphere not found "
-                     "(tried: %s). Skip use of initial surface.",
-                     init_surf, side, adapted)
-            init_surf = ""
-        else:
-            init_surf = adapted
+    init_surf = _initial_surface_of(initial_surface, fshemi, hemi)
+    if init_surf and not os.path.isfile(init_surf):
+        message = (f"Initial surface {init_surf} of the {side} hemisphere not found: "
+                   "the surface is made without it.")
+        log.info(message)
+        print(f"WARNING: {message}", file=sys.stderr)
+        init_surf = ""
 
     # =====================================================================
     # Surfaces, thickness, sphere and atlases (CAT_SurfEstimate)

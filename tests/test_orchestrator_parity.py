@@ -27,6 +27,7 @@ if str(_SRC) not in sys.path:
 
 from t1prep import t1prep as orchestrator  # noqa: E402
 from t1prep._names import NameTable, name_file  # noqa: E402
+from t1prep.report import merge_surface_measures  # noqa: E402
 from t1prep.utils import get_filenames  # noqa: E402
 
 _UTILS = _ROOT / "scripts" / "T1Prep_utils.sh"
@@ -85,7 +86,7 @@ class TestNoAtlasIsAboutTheVolumes(_InATempDir):
 
         with mock.patch.object(orchestrator.subprocess, "call", call), \
                 mock.patch.object(orchestrator.subprocess, "Popen", Process), \
-                mock.patch.object(orchestrator, "_merge_glued_sulci_qa"), \
+                mock.patch("t1prep.report.merge_surface_measures"), \
                 mock.patch.object(orchestrator, "_remove_hemi_volumes"):
             status = orchestrator.main(
                 [str(image), "--out-dir", str(self.tmp / "out"), *argv])
@@ -171,7 +172,7 @@ class TestTheReportGetsTheSurfaceMeasures(_InATempDir):
         done = self.bash_merge(by_bash.parent)
         self.assertIn("returned 0", done.stdout, done.stderr)
         by_python = self.lay_out(self.tmp / "python")
-        orchestrator._merge_glued_sulci_qa(str(by_python.parent), "SUB01")
+        merge_surface_measures(str(by_python.parent), "SUB01")
 
         merged = json.loads(by_bash.read_text())["qualitymeasures"]
         self.assertEqual(merged, json.loads(by_python.read_text())["qualitymeasures"])
@@ -365,6 +366,8 @@ class TestLongData(_InATempDir):
         self.assertEqual(rc, 0)
         cmd = call.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--input") + 1], str(self.tmp / "ra.nii"))
+        # ... under the name of the input, which the surfaces look for
+        self.assertEqual(cmd[cmd.index("--name") + 1], "a")
 
     def test_one_input_and_an_existing_file_only(self):
         with self.assertRaises(ValueError):
@@ -375,6 +378,21 @@ class TestLongData(_InATempDir):
         with self.assertRaises(SystemExit):
             orchestrator.main([str(self.tmp / "a.nii"), "--long-data",
                                str(self.tmp / "missing.nii")])
+
+
+class TestNothingToDo(_InATempDir):
+    """As in bash, where --skullstrip-only comes before --no-seg and --no-surf."""
+
+    def test_neither_segmentation_nor_surfaces_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no_surf and no_seg"):
+            orchestrator.run_t1prep(str(self.tmp / "a.nii"), no_surf=True, no_seg=True)
+
+    def test_the_skull_stripping_alone_makes_no_surfaces(self):
+        (self.tmp / "a.nii").write_bytes(b"")
+        with mock.patch.object(orchestrator, "_process_single", return_value=0) as run:
+            orchestrator.run_t1prep(str(self.tmp / "a.nii"), skullstrip_only=True, no_seg=True)
+        self.assertTrue(run.call_args.kwargs["estimate_seg"])
+        self.assertFalse(run.call_args.kwargs["estimate_surf"])
 
 
 class TestHemisphereMapsAfterTheSurfaces(_InATempDir):

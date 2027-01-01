@@ -441,5 +441,54 @@ class TestParallelizeReportsFailures(unittest.TestCase):
                 self.assertEqual(list(self.tmp.glob("*.done")), [])
 
 
+class TestTheStepsGetTheNameOfTheImage(_InATempDir):
+    """What the segmentation and the surfaces are called with."""
+
+    def run_steps(self, *args):
+        """Process with a stand-in for the Python steps; their arguments."""
+        calls = self.tmp / "calls"
+        calls.write_text("")
+        python = self.tmp / "python"
+        python.write_text('#!/bin/bash\n[ "$1" = -m ] || exit 0\n'
+                          '(IFS="|"; echo "$*") >> "$CALLS"\n'
+                          '[ "$2" = t1prep.segment ] && echo "a line of the segmentation"\nexit 0\n')
+        python.chmod(0o755)
+        run = ('source "$T1PREP" && parse_args "$@" && T1PREP_INSTALLED=1 && python="$STUB" && '
+               'template_folder() { echo /templates; } && (process "$@") >/dev/null 2>&1; '
+               'echo "status=$?"')
+        done, values, _ = self.parse("--out-dir", "out", "--no-track", *args, show=run,
+                                     env={"STUB": str(python), "CALLS": str(calls)})
+        self.assertEqual(values.get("status"), "0", done.stdout + done.stderr)
+        steps = [line.split("|") for line in calls.read_text().splitlines()]
+        return [(step[1], dict(zip(step[2:], step[3:]))) for step in steps]
+
+    def test_a_name_with_a_space(self):
+        (self.tmp / "my scan.nii").write_bytes(b"")
+        steps = self.run_steps("my scan.nii")
+        self.assertEqual([name for name, _ in steps],
+                         ["t1prep.segment"] + 2 * ["t1prep.surface_estimation"])
+        self.assertEqual(steps[0][1]["--name"], "my scan")
+        for _, options in steps[1:]:
+            self.assertEqual(options["--bname"], "my scan")
+        self.assertEqual({options["--side"] for _, options in steps[1:]}, {"left", "right"})
+
+    def test_long_data_goes_by_the_name_of_the_input(self):
+        (self.tmp / "r.nii").write_bytes(b"")
+        steps = self.run_steps("--long-data", "r.nii", "f.nii")
+        self.assertEqual(steps[0][1]["--input"], "r.nii")
+        self.assertEqual(steps[0][1]["--name"], "f")
+        self.assertEqual(steps[1][1]["--bname"], "f")
+
+    def test_the_surfaces_go_on_with_the_log_of_the_segmentation(self):
+        self.run_steps("--multi", "-2", "--no-surf", "f.nii")
+        self.run_steps("--multi", "-2", "--no-seg", "f.nii")
+        log = (self.tmp / "out" / "report" / "T1Preplog_f.txt").read_text()
+        self.assertIn("a line of the segmentation", log)
+        # ... and a new segmentation begins a new one
+        self.run_steps("--multi", "-2", "--no-surf", "f.nii")
+        log = (self.tmp / "out" / "report" / "T1Preplog_f.txt").read_text()
+        self.assertEqual(log.count("T1Prep version"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

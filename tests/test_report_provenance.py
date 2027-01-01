@@ -55,9 +55,9 @@ def test_report_contains_provenance(tmp_path, monkeypatch):
     report.model_provenance.cache_clear()
 
 
-def test_version_and_system_without_the_bash_log(tmp_path, monkeypatch):
-    # t1prep-run, the Python API and Docker write no T1Preplog, which used to
-    # leave "unknown" in the report
+def test_version_and_system_are_those_of_the_run(tmp_path, monkeypatch):
+    # They were read from the T1Preplog: "unknown" without one, and those of an
+    # earlier run where its log was still in the folder
     import t1prep
     import t1prep.nn.models as models
 
@@ -66,8 +66,9 @@ def test_version_and_system_without_the_bash_log(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "MODEL_DIR", tmp_path)
     report.model_provenance.cache_clear()
     names = get_filenames(False, "sub01", "", "", "", "")
+    (tmp_path / names["Log_file"]).write_text("T1Prep version 0.1.0\nDarwin-old\n")
     report.write_t1prep_report(str(tmp_path), "sub01", False, str(tmp_path / "sub01.nii"), {}, {})
     sw = json.loads((tmp_path / names["Report_file"]).read_text())["software"]
     assert sw["version_t1prep"] == t1prep.__version__
-    assert sw["system"] != "unknown"
+    assert sw["system"] not in ("unknown", "Darwin-old")
     report.model_provenance.cache_clear()

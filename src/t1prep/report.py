@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 from datetime import datetime
 from pathlib import Path
 
@@ -153,26 +152,10 @@ def write_t1prep_report(
             measure ``unified_shooting`` (:func:`shooting_signs`).
     """
     names = get_filenames(use_bids, out_name, "", "", "", "")
-    log_path = Path(report_dir) / names["Log_file"]
 
-    # --- Parse T1Preplog for the version ---
-    # Only the bash orchestrator writes that log; t1prep-run, the Python API
-    # and Docker do not, so start from the running package and platform
     from . import __version__
 
     uname = platform.uname()
-    t1prep_version = __version__
-    system_str = f"{uname.system} {uname.release} {uname.machine}"
-
-    if log_path.exists():
-        with open(log_path, "r", errors="replace") as fh:
-            log_text = fh.read()
-        m = re.search(r"T1Prep version\s+(\S+)", log_text)
-        if m:
-            t1prep_version = m.group(1)
-        m = re.search(r"\n(Darwin[^\n]*|Linux[^\n]*|Windows[^\n]*)\n", log_text)
-        if m:
-            system_str = m.group(1).strip()
 
     qualitymeasures = dict(qualitymeasures)
     segmentation = segmentation or {}
@@ -198,10 +181,10 @@ def write_t1prep_report(
             "fname": str(input_fname),
         },
         "software": {
-            "version_t1prep": t1prep_version,
+            "version_t1prep": __version__,
             "version_python": platform.python_version(),
             "date": datetime.now().strftime("%Y%m%d-%H%M%S"),
-            "system": system_str,
+            "system": f"{uname.system} {uname.release} {uname.machine}",
             "versions": _package_versions(),
             "segmentation": {
                 "method": "deepmriprep" if networks else "unified",

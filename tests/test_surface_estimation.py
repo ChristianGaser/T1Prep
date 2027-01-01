@@ -214,6 +214,23 @@ def test_initial_surface_replaces_marching_cubes(subject):
     assert len(subject.labels) == 7
 
 
+def test_the_initial_surface_is_found_from_where_t1prep_was_called(subject, tmp_path, monkeypatch, capsys):
+    """It was looked for after the change to the output folder, and "lh" was
+    replaced in the whole path: /home/wilhelm became /home/wirhelm."""
+    folder = tmp_path / "wilhelm"
+    folder.mkdir()
+    for hemi in ("lh", "rh"):
+        (folder / f"{hemi}.central.tp1.gii").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    for side, hemi in (("left", "lh"), ("right", "rh")):
+        subject.run(side, initial_surface="wilhelm/lh.central.tp1.gii")
+        assert subject.calls[-1][1]["initial_surf_file"] == str(folder / f"{hemi}.central.tp1.gii")
+    assert "WARNING" not in capsys.readouterr().err
+
+    subject.run(initial_surface="wilhelm/lh.central.tp2.gii")
+    assert "lh.central.tp2.gii" in capsys.readouterr().err
+
+
 def test_the_output_of_the_library_stays_off_the_console(subject, capfd):
     subject.run()
     out, err = capfd.readouterr()

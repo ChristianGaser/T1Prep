@@ -30,6 +30,7 @@ if sys.platform == "darwin":
 import argparse
 import json
 import random
+import re
 import shutil
 import subprocess
 import time
@@ -101,6 +102,10 @@ def parse_arguments() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--input", required=True, type=str, help="Input NIfTI image")
+    parser.add_argument(
+        "--name", type=str, default="",
+        help="Name of the outputs. Default: that of the input without .nii or .nii.gz",
+    )
     parser.add_argument("--mri-dir", required=True, type=str, help="Output folder for MRI volumes")
     parser.add_argument("--report-dir", required=True, type=str, help="Output folder for reports/logs")
     parser.add_argument("--label-dir", required=True, type=str, help="Output folder for labels/aux outputs")
@@ -154,8 +159,8 @@ def parse_arguments() -> argparse.Namespace:
         "--save-fmriprep",
         action="store_true",
         help=(
-            "Save deformation fields as ANTs/ITK-compatible HDF5 (.h5) files "
-            "in addition to the default NIfTI output."
+            "Save the outputs fMRIPrep reads; the deformation fields are then "
+            "ANTs/ITK-compatible HDF5 (.h5) files instead of NIfTI."
         ),
     )
     parser.add_argument(
@@ -285,9 +290,7 @@ class OutputOptions:
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> "OutputOptions":
         """Collect the output settings from :func:`parse_arguments`."""
-        out_name = os.path.basename(
-            os.path.basename(args.input).replace(".nii", "")
-        ).replace(".gz", "")
+        out_name = args.name or re.sub(r"\.nii(\.gz)?$", "", os.path.basename(args.input))
         return cls(
             t1_name=args.input,
             mri_dir=args.mri_dir,

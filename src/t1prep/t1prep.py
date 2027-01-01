@@ -44,18 +44,6 @@ from .nn.backends import BACKEND_ENV, backend_names
 # Atlas argument normalisation
 # ---------------------------------------------------------------------------
 
-def _merge_glued_sulci_qa(report_dir: str, bname: str) -> None:
-    """Fold the surface measures of both hemispheres into the report.
-
-    :func:`t1prep.report.merge_surface_measures`, imported when it is called:
-    ``report`` brings torch along, and this module is also imported by the
-    launcher, which only asks it where the results of an image are.
-    """
-    from .report import merge_surface_measures
-
-    merge_surface_measures(report_dir, bname)
-
-
 def _as_atlas_str(arg: Optional[Union[str, Sequence[str]]]) -> str:
     """Normalise an atlas argument to a comma-separated string.
 
@@ -169,6 +157,7 @@ def _build_segment_cmd(
     label_dir: str,
     *,
     atlas: str = "",
+    name: str = "",
     need_surf_outputs: bool = True,
     save_mwp: bool = True,
     save_wp: bool = False,
@@ -229,6 +218,8 @@ def _build_segment_cmd(
     cmd += ["--vessel",     str(vessel)]
     cmd += ["--label-dir",  label_dir]
     cmd += ["--input",      input_file]
+    if name:
+        cmd += ["--name",   name]
     cmd += ["--mri-dir",    mri_dir]
     cmd += ["--report-dir", report_dir]
     cmd += ["--atlas",      atlas]
@@ -433,7 +424,14 @@ def _process_single(
             return 1
         actual_input = str(long_data)
 
-    report_log = str(report_dir / f"{bname}.log")
+    # The log of scripts/T1Prep; a run for the surfaces alone goes on with it
+    from .utils import get_filenames
+
+    report_log = str(
+        report_dir / get_filenames(bids, bname, "", "", "", "")["Log_file"]
+    )
+    if estimate_seg and os.path.exists(report_log):
+        os.remove(report_log)
 
     start = time.perf_counter()
 
@@ -447,6 +445,7 @@ def _process_single(
         seg_cmd = _build_segment_cmd(
             actual_input,
             str(mri_dir), str(report_dir), str(label_dir),
+            name=bname,
             atlas=atlas_arg,
             need_surf_outputs=need_surf_outputs,
             save_mwp=save_mwp,
@@ -554,7 +553,11 @@ def _process_single(
             )
             return 1
 
-        _merge_glued_sulci_qa(str(report_dir), bname)
+        # imported here: the launcher, which only asks this module where the
+        # results of an image are, needs no nibabel and cat_surf for that
+        from .report import merge_surface_measures
+
+        merge_surface_measures(str(report_dir), bname)
 
         # The hemisphere label maps were only the input of the surfaces:
         # kept with --hemi or --debug.  Removed here, not by
@@ -775,6 +778,11 @@ def run_t1prep(
             f"nn_backend {nn_backend!r}: expected one of {', '.join(backend_names())}"
         )
 
+    if skullstrip_only:
+        no_seg, no_surf = False, True
+    if no_seg and no_surf:
+        raise ValueError("no_surf and no_seg cannot be used together.")
+
     # --fast shortcut
     if fast:
         no_sphere_reg = True
@@ -818,7 +826,7 @@ def run_t1prep(
 
     # The templates and atlases of the surfaces, downloaded on the first run:
     # before the minutes of segmentation rather than after them
-    if not no_surf and not skullstrip_only:
+    if not no_surf:
         from .templates import prepare_template_files
 
         try:

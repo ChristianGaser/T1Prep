@@ -53,6 +53,7 @@ class TestFmriprepExtras(unittest.TestCase):
 
     def test_dseg_and_mask_are_exact(self):
         args = argparse.Namespace(
+            name="",
             input=str(self.tmp / "sub-01_T1w.nii.gz"), mri_dir=str(self.tmp),
             label_dir=str(self.tmp), report_dir=str(self.tmp), atlas="",
             surf=False, csf=True, mwp=False, wp=False, p=True, rp=False,

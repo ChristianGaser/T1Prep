@@ -689,7 +689,7 @@ process()
       echo "${RED}Virtual environment not found at ${T1prep_env}. Run the script once without --no-overwrite to set it up.${NC}" >&2
       exit 1
     fi
-    source ${T1prep_env}/bin/activate
+    source "${T1prep_env}/bin/activate"
   fi
 
   # The templates and atlases of the surfaces, downloaded on the first run:
@@ -753,9 +753,11 @@ process()
     # Assign the result to a variable named after the code
     printf -v "${code}" '%s' "${value}"
 
-    # Save all output in log-file
+    # Save all output in log-file.  A run for the surfaces alone goes on with
+    # the log of the segmentation: --multi makes them in two phases
     report_log=${report_dir}/${Log_file}
-    echo "T1Prep version ${T1PREP_VERSION}" > "${report_log}"
+    [ "${estimate_seg}" -eq 1 ] && : > "${report_log}"
+    echo "T1Prep version ${T1PREP_VERSION}" >> "${report_log}"
     date >> "${report_log}"
     echo "${os_type}" >> "${report_log}"
     # Ask the pipeline's own device policy, so that T1PREP_DEVICE=cpu is not
@@ -881,7 +883,9 @@ process()
       [ "${skip_skullstrip}" -eq 1 ] && cmd+=(--skip-skullstrip)
 
       cmd+=(--seed "${seed}" --vessel "${vessel}" --label-dir "${label_dir}")
-      cmd+=(--input "${input}" --mri-dir "${mri_dir}")
+      # the outputs are named after the input file, also when --long-data
+      # stands for it: the surfaces look for that name
+      cmd+=(--input "${input}" --name "${bname}" --mri-dir "${mri_dir}")
       cmd+=(--report-dir "${report_dir}" --atlas "${atlas_vol}" --count "${seg_end_count}")
 
       # Execute the command and capture exit code
@@ -930,7 +934,7 @@ process()
           echo "Segmentation failed"
         elif [[ "$multi" -ne -2 ]]; then
           # Use 1/1 so the single job bar renders without relying on end_count
-          ${progress_bar} 1 "" 1 1 "Segmentation failed"
+          "${progress_bar}" 1 "" 1 1 "Segmentation failed"
         fi
         ((i++))
         ((errors++))
@@ -938,7 +942,7 @@ process()
         continue
       fi
       if [[ "${frontend_phases}" -eq 1 && "${estimate_seg}" -eq 1 ]]; then
-        ${progress_bar} 1 "" "${seg_end_count}" "${seg_end_count}" "Volume segmentation finished"
+        "${progress_bar}" 1 "" "${seg_end_count}" "${seg_end_count}" "Volume segmentation finished"
       fi
 
     else
@@ -973,7 +977,7 @@ process()
       # Check for outputs from previous step
       pids=()
       for side in left right; do
-        surface_estimation $bname $side "${mri_dir}" "${surf_dir}" $estimate_spherereg $multi "${nii_ext}" &
+        surface_estimation "$bname" $side "${mri_dir}" "${surf_dir}" $estimate_spherereg $multi "${nii_ext}" &
         pids+=("$!")
       done
 
@@ -994,7 +998,7 @@ process()
         # Reset count file before retry
         echo "${count}" > "${report_log%.log}.count"
         for side in left right; do
-          surface_estimation $bname $side "${mri_dir}" "${surf_dir}" $estimate_spherereg $multi "${nii_ext}" &
+          surface_estimation "$bname" $side "${mri_dir}" "${surf_dir}" $estimate_spherereg $multi "${nii_ext}" &
           pids+=("$!")
         done
         surf_status=0
@@ -1033,7 +1037,7 @@ process()
           echo "Surface estimation failed"
         elif [[ "$multi" -ne -2 ]]; then
           # Use 1/1 so the single job bar renders without relying on end_count
-          ${progress_bar} 1 "" 1 1 "Surface estimation failed"
+          "${progress_bar}" 1 "" 1 1 "Surface estimation failed"
         fi
         ((errors++))
         echo "Error in ${bname}"
@@ -1049,7 +1053,7 @@ process()
     # The last step: not count + 1, because the hemisphere processes count
     # their steps in the shared count file, not in this shell's count
     if [[ "$multi" -ne -2 && "${surf_status:-0}" -eq 0 ]]; then
-      ${progress_bar} 1 "" "$end_count" "$end_count" "                     "
+      "${progress_bar}" 1 "" "$end_count" "$end_count" "                     "
     fi
 
     # Print execution time per data set
@@ -1088,7 +1092,8 @@ process()
     echo "${GREEN}${runtime}${NC}"  
   fi
   
-  exit $errors
+  # not the number itself: 256 failures would be a status of 0
+  exit $((errors > 0))
 
 }
 
@@ -1152,9 +1157,8 @@ mimic functionality of CAT12 for processing structural MRIs. The networks of Dee
 T1Prep runs them with its own code, so neither package has to be installed. The 
 nonlinear spatial registration is CAT12's geodesic shooting.
 
-An alternative approach (--amap) uses the DeepMriPrep segmentation to guide the bias 
-field correction and the lesion detection, and as the initial estimate for the 
-subsequent AMAP segmentation from CAT12. 
+An alternative approach (--amap) refines this segmentation with the AMAP segmentation
+of CAT12, for which it is the initial estimate.
 
 The unified segmentation of CAT-Surface (--unified-seg) can replace the networks, the
 skull-stripping and the affine registration: SPM's unified segmentation, with six-class

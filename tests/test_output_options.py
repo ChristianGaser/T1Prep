@@ -33,6 +33,7 @@ def _args(**overrides):
         save_fmriprep=False,
         bids=False,
         gz=False,
+        name="",
     )
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -48,6 +49,11 @@ def _args(**overrides):
 )
 def test_out_name_drops_directory_and_extension(path, expected):
     assert OutputOptions.from_args(_args(input=path)).out_name == expected
+
+
+def test_out_name_can_be_given():
+    """--long-data: the realigned volume goes by the name of the input."""
+    assert OutputOptions.from_args(_args(input="/tmp/r.nii", name="sub-01")).out_name == "sub-01"
 
 
 def test_extension_follows_gz():
