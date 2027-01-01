@@ -1,4 +1,4 @@
-.PHONY: help version release release-check clean zip phantom phantom-check phantom-score phantom-pin phantom-wmh phantom-wmh-pin
+.PHONY: help version release release-check clean phantom phantom-check phantom-score phantom-pin phantom-wmh phantom-wmh-pin
 .DEFAULT_GOAL := help
 
 # ---------------------------------------------------------------------------
@@ -26,8 +26,6 @@
 CURRENT_VERSION := $(shell sed -n -E 's/^__version__ = "([^"]+)".*/\1/p' src/t1prep/__init__.py)
 VERSION ?= $(CURRENT_VERSION)
 
-ZIPFILE = T1Prep_$(VERSION).zip
-
 # The Python for scripts/check_release_assets.py, which needs numpy and
 # requests: the project venv when there is one, e.g. PYTHON=env/bin/python
 PYTHON ?= $(if $(wildcard env/bin/python),env/bin/python,python3)
@@ -46,7 +44,6 @@ help:
 	-@echo Available commands:
 	-@echo "  release       Check the downloads, bump __version__, commit and tag: make release VERSION=x.y.z"
 	-@echo "  release-check Check that every file an installed T1Prep downloads is on GitHub as pinned"
-	-@echo "  zip           Zip the project (current version)"
 	-@echo "  clean         Clean up artifacts and permissions"
 	-@echo "  version       Show the current version"
 	-@echo "  phantom       Run T1Prep on the simulated phantom and check the pins (~15 min)"
@@ -66,14 +63,6 @@ clean:
 	-@chmod -R a+r,g+w,o-w .
 	-@find . -type f \( -name "*.sh" \) -exec chmod a+x {} \;
 	-@find . -type f \( -name "*_ui" \) -exec chmod a+x {} \;
-
-# zip release
-zip: clean
-	-@echo zip
-	-@test ! -d T1Prep || rm -r T1Prep
-	-@mkdir T1Prep
-	-@rsync -av . T1Prep --exclude env --exclude '.*' --exclude Makefile --exclude Windows-Installation.txt --exclude test --exclude evaluation/data/phantom
-	-@zip ${ZIPFILE} -rm T1Prep
 
 # every file an installed T1Prep downloads answers HTTP 200, templates as pinned
 release-check:

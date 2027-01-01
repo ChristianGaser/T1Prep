@@ -1076,7 +1076,7 @@ def run(
             "-c",
             (
                 "from t1prep._device import resolve_device; "
-                "print(resolve_device()[0].type)"
+                "print(resolve_device().type)"
             ),
         ],
         capture_output=True,

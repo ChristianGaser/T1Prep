@@ -154,11 +154,6 @@ def diff_subject(files, rel=False, glob=False, verbose=True):
     """
     from cat_surf import cli
 
-    if not hasattr(cli, "vol_calc"):
-        raise ImportError(
-            "the installed cat-surf has no vol_calc binding for CAT_VolCalc; "
-            "update cat-surf"
-        )
     if len(files) < 2:
         raise ValueError(f"need at least two images, got {len(files)}")
 

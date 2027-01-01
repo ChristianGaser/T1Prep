@@ -8,6 +8,8 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+pytest.importorskip("cat_surf")
+
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "CAT_VolDiff"
 
 
@@ -20,12 +22,6 @@ def _load_script():
 
 
 vol_diff = _load_script()
-
-needs_vol_calc = pytest.mark.skipif(
-    not hasattr(pytest.importorskip("cat_surf.cli"), "vol_calc"),
-    reason="installed cat-surf has no vol_calc binding",
-)
-
 
 def _save(path, data, affine=None):
     affine = np.diag([1.5, 1.5, 1.5, 1.0]) if affine is None else affine
@@ -57,7 +53,6 @@ def test_global_mean_drops_the_background(tmp_path):
     )
 
 
-@needs_vol_calc
 def test_diff_subject_writes_every_difference_to_the_first(tmp_path):
     rng = np.random.default_rng(0)
     vols = [rng.random((6, 7, 8)) + 1.0 for _ in range(3)]
@@ -76,7 +71,6 @@ def test_diff_subject_writes_every_difference_to_the_first(tmp_path):
     np.testing.assert_allclose(nib.load(rel).get_fdata(), expected, rtol=1e-5)
 
 
-@needs_vol_calc
 def test_glob_removes_a_global_intensity_factor(tmp_path):
     base = np.zeros((8, 8, 8))
     base[1:7, 1:7, 1:7] = np.random.default_rng(1).random((6, 6, 6)) + 1.0
@@ -90,7 +84,6 @@ def test_glob_removes_a_global_intensity_factor(tmp_path):
     np.testing.assert_allclose(nib.load(out).get_fdata(), 0.0, atol=1e-4)
 
 
-@needs_vol_calc
 def test_main_handles_subjects_and_refuses_single_images(tmp_path, capsys):
     vol = np.ones((4, 4, 4))
     s1 = [_save(tmp_path / f"s1_tp{k}.nii", k * vol) for k in (1, 2)]
@@ -104,7 +97,6 @@ def test_main_handles_subjects_and_refuses_single_images(tmp_path, capsys):
         vol_diff.main([s1[0]])
 
 
-@needs_vol_calc
 def test_differing_grids_are_an_error(tmp_path, capsys):
     a = _save(tmp_path / "a.nii", np.ones((4, 4, 4)))
     b = _save(tmp_path / "b.nii", np.ones((4, 4, 5)))

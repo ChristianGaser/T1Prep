@@ -269,7 +269,7 @@ def run_t1prep(args, extra):
     from t1prep import segment
     from t1prep._device import resolve_device
 
-    device, _ = resolve_device()
+    device = resolve_device()
     if device.type == "mps" and hasattr(torch.mps, "driver_allocated_memory"):
         global MPS_READER
         MPS_READER = torch.mps.driver_allocated_memory
