@@ -8,7 +8,7 @@ work when it finds them:
     -surface-sphere-project-unproject``, which carries a sphere already
     registered to *fsaverage* through the fixed fsaverage-to-fsLR deformation.
     No optimisation is involved, and :func:`project_unproject` reproduces the
-    Workbench result to well under a micrometre.
+    Workbench result to within 0.01 mm.
 
 ``space-fsLR_desc-msmsulc_sphere``
     sMRIPrep refines the baseline with MSMSulc, a folding-driven spherical
@@ -26,109 +26,16 @@ import os
 from typing import Optional
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 __all__ = [
     "project_unproject",
     "rigid_align_sphere",
-    "spherical_barycentric",
     "write_reg_sphere",
     "write_msm_sphere",
 ]
 
 
-# ---------------------------------------------------------------------------
-# Spherical barycentric resampling
-# ---------------------------------------------------------------------------
-
-
-def _vertex_to_faces(faces: np.ndarray, n_vertices: int):
-    """Build a CSR-style vertex-to-incident-face index.
-
-    Args:
-        faces: ``(n_faces, 3)`` triangle vertex indices.
-        n_vertices: Number of vertices in the mesh.
-
-    Returns:
-        Tuple ``(face_of, starts)`` where the faces incident to vertex ``v``
-        are ``face_of[starts[v]:starts[v + 1]]``.
-    """
-    flat = faces.ravel(order="C")
-    order = np.argsort(flat, kind="stable")
-    starts = np.searchsorted(flat[order], np.arange(n_vertices + 1))
-    return order // 3, starts
-
-
-def spherical_barycentric(points, sphere, faces, neighbours: int = 6):
-    """Locate ``points`` within the triangles of a spherical mesh.
-
-    Each point is treated as a ray from the origin; the ray is intersected with
-    the triangles incident to the point's nearest mesh vertices and the
-    triangle whose intersection has non-negative barycentric coordinates wins.
-    Points that fall in no candidate triangle — which happens only for meshes
-    with irregular valence — keep the least-negative candidate, so the result
-    is always a valid interpolation over three neighbouring vertices.
-
-    Args:
-        points: ``(n, 3)`` query positions on (or near) the sphere.
-        sphere: ``(m, 3)`` vertices of the spherical mesh to search.
-        faces: ``(k, 3)`` triangles of that mesh.
-        neighbours: Nearest vertices per point whose faces are considered.
-
-    Returns:
-        Tuple ``(indices, weights)``, both ``(n, 3)``: the enclosing triangle's
-        vertex indices and their barycentric weights, which sum to one.
-    """
-    points = np.asarray(points, dtype=np.float64)
-    sphere = np.asarray(sphere, dtype=np.float64)
-    faces = np.asarray(faces, dtype=np.int64)
-    face_of, starts = _vertex_to_faces(faces, len(sphere))
-    max_valence = int((starts[1:] - starts[:-1]).max())
-
-    nearest = np.atleast_2d(cKDTree(sphere).query(points, k=neighbours)[1])
-
-    best_index = np.zeros((len(points), 3), dtype=np.int64)
-    best_weight = np.zeros((len(points), 3), dtype=np.float64)
-    best_error = np.full(len(points), np.inf)
-    pending = np.ones(len(points), dtype=bool)
-
-    for column in range(nearest.shape[1]):
-        active = np.flatnonzero(pending)
-        if active.size == 0:
-            break
-        vertex = nearest[active, column]
-        counts = starts[vertex + 1] - starts[vertex]
-        for slot in range(max_valence):
-            usable = slot < counts
-            if not usable.any():
-                continue
-            subset = active[usable]
-            triangle = faces[face_of[starts[vertex[usable]] + slot]]
-            # Solve point = w0*a + w1*b + w2*c for the ray through the origin;
-            # normalising the weights projects the hit back onto the sphere.
-            corners = np.stack(
-                [sphere[triangle[:, 0]], sphere[triangle[:, 1]], sphere[triangle[:, 2]]],
-                axis=-1,
-            )
-            try:
-                weight = np.linalg.solve(corners, points[subset][..., None])[..., 0]
-            except np.linalg.LinAlgError:  # pragma: no cover - degenerate mesh
-                continue
-            with np.errstate(invalid="ignore", divide="ignore"):
-                weight = weight / weight.sum(axis=1, keepdims=True)
-            error = np.maximum(0.0, -weight).sum(axis=1)
-
-            improved = error < best_error[subset]
-            target = subset[improved]
-            best_error[target] = error[improved]
-            best_index[target] = triangle[improved]
-            best_weight[target] = weight[improved]
-            pending[target[error[improved] <= 1e-9]] = False
-
-    return best_index, best_weight
-
-
-def project_unproject(sphere_in, project_to, unproject_from, faces):
+def project_unproject(sphere_in, sphere_faces, project_to, unproject_from, faces):
     """Carry a sphere through a fixed deformation between two spherical frames.
 
     Equivalent to ``wb_command -surface-sphere-project-unproject``: every
@@ -138,6 +45,7 @@ def project_unproject(sphere_in, project_to, unproject_from, faces):
 
     Args:
         sphere_in: ``(n, 3)`` sphere to carry over, in ``project_to``'s frame.
+        sphere_faces: Its triangles.
         project_to: ``(m, 3)`` source-frame vertices of the deformation mesh.
         unproject_from: ``(m, 3)`` destination-frame vertices of that mesh.
         faces: ``(k, 3)`` triangles shared by both deformation meshes.
@@ -146,9 +54,12 @@ def project_unproject(sphere_in, project_to, unproject_from, faces):
         ``(n, 3)`` vertices in the destination frame, on a sphere of the same
         radius as ``sphere_in``.
     """
-    index, weight = spherical_barycentric(sphere_in, project_to, faces)
-    moved = (np.asarray(unproject_from, dtype=np.float64)[index] * weight[:, :, None]).sum(axis=1)
-    radius = np.linalg.norm(np.asarray(sphere_in, dtype=np.float64), axis=1).mean()
+    import cat_surf
+
+    moved, _, _ = cat_surf.resample_to_sphere(
+        unproject_from, faces, project_to, faces, sphere_in, sphere_faces
+    )
+    radius = np.linalg.norm(sphere_in, axis=1).mean()
     return moved / np.linalg.norm(moved, axis=1, keepdims=True) * radius
 
 
@@ -221,7 +132,7 @@ def write_reg_sphere(
         _template(fslr_templates_dir, fshemi, "sphere.fsLR_deformed")
     )
 
-    moved = project_unproject(sphere_reg, fsaverage, deformed, faces)
+    moved = project_unproject(sphere_reg, sphere_faces, fsaverage, deformed, faces)
     cat_surf.write_surface(out_file, moved.astype(np.float32), sphere_faces)
 
 

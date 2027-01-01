@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Optional, Sequence, Tuple, Union
+from typing import Any, Sequence, Tuple, Union
 
 import numpy as np
 import nibabel as nib
@@ -39,15 +39,6 @@ def _as_image(img: NiftiLike) -> Any:
         "Expected a file path or a nibabel image with 'get_fdata' and "
         f"'affine', got {type(img).__name__}"
     )
-
-
-def _to_labels(data: np.ndarray, round_labels: bool) -> np.ndarray:
-    """Convert raw image data to integer labels or continuous values."""
-    if round_labels:
-        # Convert to integer labels; round to nearest to be robust to tiny float stores
-        return np.rint(data).astype(np.int64, copy=False)
-    # Preserve original floating values for soft/continuous Dice
-    return np.asarray(data, dtype=float)
 
 
 def _same_geometry(
@@ -137,6 +128,48 @@ def _resample_to_grid(
     return out.reshape(spatial + src.shape[3:])
 
 
+def _aligned_data(
+    gt: NiftiLike, pred: NiftiLike, order: int, resample: bool, affine_atol: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The data of both images on the voxel grid of ``gt``.
+
+    Arguments and errors are those of :func:`compute_dice_nifti`; ``order`` is
+    the interpolation order for :func:`_resample_to_grid`.
+    """
+    gt_img, pred_img = _as_image(gt), _as_image(pred)
+    gt_data, pred_data = gt_img.get_fdata(), pred_img.get_fdata()
+
+    if not _same_geometry(
+        gt_data.shape, gt_img.affine, pred_data.shape, pred_img.affine, affine_atol
+    ):
+        if resample:
+            pred_data = _resample_to_grid(
+                pred_data, pred_img.affine, gt_data.shape, gt_img.affine, order=order
+            )
+            logger.warning(
+                "Geometry mismatch between gt and pred: resampled pred "
+                "(shape %s) onto the gt grid (shape %s) using the NIfTI affines "
+                "with interpolation order %d.",
+                tuple(int(s) for s in pred_img.shape[:3]),
+                tuple(int(s) for s in gt_data.shape[:3]),
+                order,
+            )
+        elif tuple(gt_data.shape[:3]) != tuple(pred_data.shape[:3]):
+            raise ValueError(
+                f"Shape mismatch: gt {gt_data.shape} vs pred {pred_data.shape}. "
+                "Pass resample=True (CLI: drop --no-resample) to align pred to "
+                "the gt grid via the NIfTI affines."
+            )
+        else:
+            logger.warning(
+                "gt and pred affines differ but resampling is disabled: "
+                "comparing voxel-to-voxel and ignoring the NIfTI affines."
+            )
+    if gt_data.shape != pred_data.shape:
+        raise ValueError(f"Shape mismatch: gt {gt_data.shape} vs pred {pred_data.shape}")
+    return gt_data, pred_data
+
+
 def compute_dice_nifti(
     gt: NiftiLike,
     pred: NiftiLike,
@@ -180,17 +213,6 @@ def compute_dice_nifti(
         If the two images cannot be compared: shapes differ while
         ``resample=False``, or the non-spatial (channel) dimensions differ.
 
-    Notes
-    -----
-    - All **non-zero** integer labels present in the ground truth ``gt`` are
-        evaluated. The prediction ``pred`` does **not** control which labels are
-        included, so missing classes in ``pred`` are treated as Dice = 0 rather
-        than being silently ignored.
-    - The NIfTI affine (``sform``/``qform``, whichever nibabel selects) is
-        honoured, so images sharing a shape but carrying different rotations or
-        translations are aligned in world space before scoring instead of being
-        compared voxel-by-voxel.
-
     Returns
     -------
     confusion : np.ndarray
@@ -215,265 +237,80 @@ def compute_dice_nifti(
 
     Notes
     -----
+    - All **non-zero** integer labels present in the ground truth ``gt`` are
+        evaluated. The prediction ``pred`` does **not** control which labels are
+        included, so missing classes in ``pred`` are treated as Dice = 0 rather
+        than being silently ignored.
     - Dice-based metrics ignore true negatives (TN) by construction.
     - A brain mask is obtained from ``gt != 0`` (using raw values when
         ``round_labels`` is False); all voxels inside this mask contribute to
         the volumes, so a voxel that ``pred`` leaves out (0) is missing in its
         class.  What ``pred`` labels outside the mask does not count.
-    - In soft mode, per-class memberships are clipped to [0, 1] to keep Dice
-        values bounded.
+    - In soft mode, the memberships of a label map are clipped to [0, 1] to
+        keep Dice values bounded.
     - Handles degenerate cases by returning NaN when denominators are zero or
         when there are no valid voxels after masking.
     """
-    # Load both images, keeping their affines so the voxel grids can be aligned
-    gt_img = _as_image(gt)
-    pred_img = _as_image(pred)
-    gt_data = gt_img.get_fdata()
-    pred_data = pred_img.get_fdata()
-
-    if not _same_geometry(
-        gt_data.shape, gt_img.affine, pred_data.shape, pred_img.affine, affine_atol
-    ):
-        if resample:
-            # Nearest neighbour for discrete labels, trilinear for soft maps
-            order = 0 if round_labels else 1
-            pred_data = _resample_to_grid(
-                pred_data, pred_img.affine, gt_data.shape, gt_img.affine, order=order
-            )
-            logger.warning(
-                "Geometry mismatch between gt and pred: resampled pred "
-                "(shape %s) onto the gt grid (shape %s) using the NIfTI affines "
-                "with interpolation order %d.",
-                tuple(int(s) for s in pred_img.shape[:3]),
-                tuple(int(s) for s in gt_data.shape[:3]),
-                order,
-            )
-        elif tuple(gt_data.shape[:3]) != tuple(pred_data.shape[:3]):
-            raise ValueError(
-                f"Shape mismatch: gt {gt_data.shape} vs pred {pred_data.shape}. "
-                "Pass resample=True (CLI: drop --no-resample) to align pred to "
-                "the gt grid via the NIfTI affines."
-            )
-        else:
-            logger.warning(
-                "gt and pred affines differ but resampling is disabled: "
-                "comparing voxel-to-voxel and ignoring the NIfTI affines."
-            )
-
-    # Convert to labels (rounded or continuous depending on mode)
-    y_true = _to_labels(gt_data, round_labels)
-    y_pred = _to_labels(pred_data, round_labels)
-    if y_true.shape != y_pred.shape:
-        raise ValueError(f"Shape mismatch: gt {y_true.shape} vs pred {y_pred.shape}")
-
-    # Keep an unrounded copy when we need soft/continuous Dice
+    # Nearest neighbour for discrete labels, trilinear for soft maps
+    y_true, y_pred = _aligned_data(gt, pred, 0 if round_labels else 1, resample, affine_atol)
     if round_labels:
-        y_true_raw: Optional[np.ndarray] = None
-        y_pred_raw: Optional[np.ndarray] = None
+        y_true, y_pred = np.rint(y_true), np.rint(y_pred)
+    label_true = np.rint(y_true).astype(np.int64)
+    label_pred = np.rint(y_pred).astype(np.int64)
+
+    # The labels are those of gt without the background, and the voxels are
+    # those gt does not call background
+    channels = y_true.ndim > 3
+    if channels:  # probability maps, one channel per label
+        labels = np.arange(1, y_true.shape[-1] + 1)
+        inside = np.any(y_true != 0, axis=-1)
+        label_true = np.argmax(label_true, axis=-1) + 1
+        label_pred = np.argmax(label_pred, axis=-1) + 1
     else:
-        y_true_raw = y_true
-        y_pred_raw = y_pred
-        # For confusion/label discovery we still need integer views
-        y_true_round = np.rint(y_true_raw).astype(np.int64, copy=False)
-        y_pred_round = np.rint(y_pred_raw).astype(np.int64, copy=False)
-        # Reuse the rounded arrays for confusion while keeping raw for soft Dice
-        y_true_conf = y_true_round
-        y_pred_conf = y_pred_round
-    if round_labels:
-        y_true_conf = y_true
-        y_pred_conf = y_pred
-
-    # Determine labels to consider from ground truth only (exclude background 0)
-    if y_true_conf.ndim > 3:
-        # Multi-channel probability maps: infer labels from channel count
-        labels_arr = np.arange(1, y_true_conf.shape[-1] + 1)
-    else:
-        labels_arr = np.unique(y_true_conf)
-    labels_arr = labels_arr[labels_arr != 0]
-    if labels_arr.size == 0:
-        return (
-            np.zeros((0, 0), dtype=np.int64),
-            [],
-            np.zeros((0,), dtype=float),
-            float("nan"),
-            float("nan"),
-        )
-
-    # Build mapping from label value to contiguous index 0..K-1
-    label_to_idx = {int(v): i for i, v in enumerate(labels_arr.tolist())}
-    K = len(labels_arr)
-
-    # Build a brain mask from ground truth and select valid voxels
-    # All non-zero gt voxels contribute; disagreements in pred are preserved.
-    if not round_labels and y_true_raw is not None:
-        source_for_mask = y_true_raw
-    else:
-        source_for_mask = y_true_conf
-
-    if source_for_mask.ndim > 3:
-        brain_mask = np.any(source_for_mask != 0, axis=-1)
-    else:
-        brain_mask = source_for_mask != 0
-
-    if y_true_conf.ndim > 3:
-        yt_conf = np.argmax(y_true_conf, axis=-1) + 1
-        yp_conf = np.argmax(y_pred_conf, axis=-1) + 1
-    else:
-        yt_conf = y_true_conf
-        yp_conf = y_pred_conf
-
-    yt_conf = yt_conf[brain_mask]
-    yp_conf = yp_conf[brain_mask]
+        labels = np.unique(label_true)
+        labels = labels[labels != 0]
+        inside = label_true != 0
+    label_true, label_pred = label_true[inside], label_pred[inside]
+    y_true, y_pred = y_true[inside], y_pred[inside]
 
     # A voxel that pred gives no label of gt (0, or an unknown one) has no column
     # in the confusion matrix, but it is missing in its class all the same
-    in_gt = np.isin(yt_conf, labels_arr)
-    yt_idx = np.searchsorted(labels_arr, yt_conf[in_gt])
-    yp_conf = yp_conf[in_gt]
-    found = np.isin(yp_conf, labels_arr)
-    yp_idx = np.searchsorted(labels_arr, yp_conf[found])
-    conf = np.bincount(yt_idx[found] * K + yp_idx, minlength=K * K).reshape(K, K)
-    if yt_idx.size == 0:
-        return (
-            conf,
-            labels_arr.tolist(),
-            np.full((K,), np.nan, dtype=float),
-            float("nan"),
-            float("nan"),
+    n = labels.size
+    row, column = np.searchsorted(labels, label_true), np.searchsorted(labels, label_pred)
+    found = np.isin(label_pred, labels)
+    confusion = np.bincount(row[found] * n + column[found], minlength=n * n).reshape(n, n)
+
+    # Per label: the overlap, what it is divided by, and the volume in gt and pred
+    if round_labels:
+        overlap = np.diag(confusion).astype(float)
+        volume_true = np.bincount(row, minlength=n).astype(float)
+        volume_pred = confusion.sum(axis=0).astype(float)
+        size = volume_true + volume_pred
+    else:
+        if channels:
+            part_true, part_pred = y_true.T, y_pred.T
+        else:
+            part_true, part_pred = (
+                np.clip(np.where(label == labels[:, None], values, 0.0), 0.0, 1.0)
+                for label, values in ((label_true, y_true), (label_pred, y_pred))
+            )
+        overlap = np.sum(part_true * part_pred, axis=1)
+        volume_true, volume_pred = np.sum(part_true, axis=1), np.sum(part_pred, axis=1)
+        size = np.sum(part_true * part_true + part_pred * part_pred, axis=1)
+
+    with np.errstate(invalid="ignore"):  # 0 / 0 is NaN: the label is in neither
+        dice = 2.0 * overlap / size
+
+    dice_weighted = generalized_dice = float("nan")
+    present = volume_true > 0
+    if present.any():
+        weights = volume_true[present] / volume_true[present].sum()
+        dice_weighted = float(np.sum(weights * dice[present]))
+        weights = np.where(present, 1.0 / (volume_true**2 + np.finfo(float).eps), 0.0)
+        generalized_dice = float(
+            2.0 * np.sum(weights * overlap) / np.sum(weights * (volume_true + volume_pred))
         )
-
-    row = np.bincount(yt_idx, minlength=K).astype(float)  # gt counts per class
-    col = conf.sum(axis=0).astype(float)  # pred counts per class
-
-    # ------------------------------------------------------------------
-    # Dice per label
-    # ------------------------------------------------------------------
-    dice_per = np.full((K,), np.nan, dtype=float)
-
-    if round_labels:
-        tp = np.diag(conf).astype(float)
-        fn = row - tp
-        fp = col - tp
-        denom_dice = 2.0 * tp + fp + fn
-
-        valid_dice = denom_dice > 0
-        dice_per[valid_dice] = 2.0 * tp[valid_dice] / denom_dice[valid_dice]
-    else:
-        # Soft/continuous Dice: operate on raw arrays mapped to per-class weights
-        if y_true_raw is None or y_pred_raw is None:
-            raise RuntimeError("Soft Dice requires access to raw arrays.")
-
-        if y_true_raw.ndim > 3:
-            yt_flat = y_true_raw[brain_mask]
-            yp_flat = y_pred_raw[brain_mask]
-            if yt_flat.ndim != 2:
-                yt_flat = yt_flat.reshape(-1, yt_flat.shape[-1])
-            if yp_flat.shape != yt_flat.shape:
-                raise ValueError("Soft Dice expects matching channel dimensions.")
-            if yt_flat.shape[1] != K:
-                raise ValueError(
-                    "Soft Dice channel count mismatch: "
-                    f"expected {K}, got {yt_flat.shape[1]}"
-                )
-            gt_stack = yt_flat.T
-            pred_stack = yp_flat.T
-        else:
-            yt_flat = y_true_raw[brain_mask].reshape(-1)
-            yp_flat = y_pred_raw[brain_mask].reshape(-1)
-            assignments = np.fromiter(
-                (label_to_idx.get(int(v), -1) for v in np.rint(yt_flat)),
-                count=yt_flat.size,
-                dtype=np.int64,
-            )
-            pred_assign = np.fromiter(
-                (label_to_idx.get(int(v), -1) for v in np.rint(yp_flat)),
-                count=yp_flat.size,
-                dtype=np.int64,
-            )
-            valid_soft = assignments >= 0
-            yt_flat = yt_flat[valid_soft]
-            yp_flat = yp_flat[valid_soft]
-            assignments = assignments[valid_soft]
-            pred_assign = pred_assign[valid_soft]
-            gt_stack = np.zeros((K, yt_flat.size), dtype=float)
-            pred_stack = np.zeros_like(gt_stack)
-            for idx_label in range(K):
-                gt_sel = assignments == idx_label
-                pred_sel = pred_assign == idx_label
-                gt_stack[idx_label, gt_sel] = yt_flat[gt_sel]
-                pred_stack[idx_label, pred_sel] = yp_flat[pred_sel]
-
-            # Clamp membership weights to [0, 1] to keep Dice bounded
-            np.clip(gt_stack, 0.0, 1.0, out=gt_stack)
-            np.clip(pred_stack, 0.0, 1.0, out=pred_stack)
-
-        num = 2.0 * np.sum(gt_stack * pred_stack, axis=1)
-        den = np.sum(gt_stack * gt_stack + pred_stack * pred_stack, axis=1)
-        valid_dice = den > 0
-        dice_per[valid_dice] = num[valid_dice] / den[valid_dice]
-
-    # ------------------------------------------------------------------
-    # Volume-weighted Dice (weights based on gt volumes)
-    # ------------------------------------------------------------------
-    if round_labels:
-        valid_vol = row > 0
-        if np.any(valid_vol) and np.any(valid_dice):
-            valid_combined = valid_vol & valid_dice
-            if np.any(valid_combined):
-                weights = row[valid_combined]
-                weights = weights / weights.sum()
-                dice_weighted = float(np.sum(weights * dice_per[valid_combined]))
-            else:
-                dice_weighted = float("nan")
-        else:
-            dice_weighted = float("nan")
-    else:
-        vol_gt_soft = np.sum(gt_stack, axis=1)
-        valid_vol = vol_gt_soft > 0
-        valid_combined = valid_vol & valid_dice
-        if np.any(valid_combined):
-            weights = vol_gt_soft[valid_combined]
-            weights = weights / weights.sum()
-            dice_weighted = float(np.sum(weights * dice_per[valid_combined]))
-        else:
-            dice_weighted = float("nan")
-
-    # ------------------------------------------------------------------
-    # Generalized Dice (inverse-squared volume weights)
-    # ------------------------------------------------------------------
-    eps = np.finfo(float).eps
-    if round_labels:
-        valid_gd = row > 0
-        if np.any(valid_gd):
-            w = np.zeros_like(row)
-            w[valid_gd] = 1.0 / (row[valid_gd] ** 2 + eps)
-
-            num_gd = 2.0 * np.sum(w * tp)
-            den_gd = np.sum(w * (2.0 * tp + fp + fn))
-            generalized_dice = float(num_gd / den_gd) if den_gd > 0.0 else float("nan")
-        else:
-            generalized_dice = float("nan")
-    else:
-        vol_gt_soft = np.sum(gt_stack, axis=1)
-        vol_pred_soft = np.sum(pred_stack, axis=1)
-        tp_soft = np.sum(gt_stack * pred_stack, axis=1)
-        valid_gd = vol_gt_soft > 0
-        if np.any(valid_gd):
-            w = np.zeros_like(vol_gt_soft)
-            w[valid_gd] = 1.0 / (vol_gt_soft[valid_gd] ** 2 + eps)
-            num_gd = 2.0 * np.sum(w * tp_soft)
-            den_gd = np.sum(w * (vol_gt_soft + vol_pred_soft))
-            generalized_dice = float(num_gd / den_gd) if den_gd > 0.0 else float("nan")
-        else:
-            generalized_dice = float("nan")
-
-    return (
-        conf,
-        labels_arr.tolist(),
-        dice_per,
-        float(dice_weighted),
-        float(generalized_dice),
-    )
+    return confusion, labels.tolist(), dice, dice_weighted, generalized_dice
 
 
 # ---------------------------------------------------------------------------

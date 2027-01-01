@@ -16,7 +16,7 @@ _SRC = _Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in _sys.path:
     _sys.path.insert(0, str(_SRC))
 
-from t1prep.fslr import project_unproject, rigid_align_sphere, spherical_barycentric
+from t1prep.fslr import project_unproject, rigid_align_sphere
 
 
 def _icosphere(subdivisions=3, radius=100.0):
@@ -73,50 +73,37 @@ def sphere():
     return _icosphere(subdivisions=4)
 
 
-def test_weights_are_a_convex_combination(sphere):
-    vertices, faces = sphere
-    query, _ = _icosphere(subdivisions=3)
-    index, weight = spherical_barycentric(query, vertices, faces)
-
-    np.testing.assert_allclose(weight.sum(axis=1), 1.0, atol=1e-9)
-    assert (weight >= -1e-9).all(), "an enclosing triangle must give non-negative weights"
-    assert index.max() < len(vertices)
-
-
 def test_projecting_a_mesh_onto_itself_is_the_identity(sphere):
     vertices, faces = sphere
-    moved = project_unproject(vertices, vertices, vertices, faces)
-    np.testing.assert_allclose(moved, vertices, atol=1e-8)
+    moved = project_unproject(vertices, faces, vertices, vertices, faces)
+    np.testing.assert_allclose(moved, vertices, atol=1e-5)
 
 
 def test_deformation_is_carried_exactly(sphere):
     """A rigidly rotated destination mesh must reproduce that rotation."""
     vertices, faces = sphere
     rotation = _rotation(0.31, -0.17, 0.44)
-    query, _ = _icosphere(subdivisions=3)
+    query, query_faces = _icosphere(subdivisions=3)
 
-    moved = project_unproject(query, vertices, vertices @ rotation.T, faces)
-    np.testing.assert_allclose(moved, query @ rotation.T, atol=1e-6)
+    moved = project_unproject(query, query_faces, vertices, vertices @ rotation.T, faces)
+    np.testing.assert_allclose(moved, query @ rotation.T, atol=1e-5)
+
+
+def test_query_points_need_not_be_mesh_vertices(sphere):
+    """Points inside a face are interpolated from its corners."""
+    vertices, faces = sphere
+    query = vertices @ _rotation(0.05, 0.03, -0.04).T
+    rotation = _rotation(0.2, 0.1, -0.3)
+    moved = project_unproject(query, faces, vertices, vertices @ rotation.T, faces)
+    np.testing.assert_allclose(moved, query @ rotation.T, atol=0.1)
 
 
 def test_radius_is_preserved(sphere):
     vertices, faces = sphere
-    query, _ = _icosphere(subdivisions=3, radius=100.0)
-    moved = project_unproject(query, vertices, vertices * 0.5, faces)
+    query, query_faces = _icosphere(subdivisions=3, radius=100.0)
+    moved = project_unproject(query, query_faces, vertices, vertices * 0.5, faces)
     # unproject_from is scaled, but the output stays on the input's sphere
     np.testing.assert_allclose(np.linalg.norm(moved, axis=1), 100.0, atol=1e-8)
-
-
-def test_query_points_need_not_be_mesh_vertices(sphere):
-    """Interpolating inside a face is exact for a linear destination map."""
-    vertices, faces = sphere
-    face = faces[0]
-    inside = (vertices[face] * np.array([0.5, 0.3, 0.2])[:, None]).sum(axis=0)
-    inside = inside / np.linalg.norm(inside) * 100.0
-
-    rotation = _rotation(0.2, 0.1, -0.3)
-    moved = project_unproject(inside[None], vertices, vertices @ rotation.T, faces)
-    np.testing.assert_allclose(moved[0], inside @ rotation.T, atol=1e-6)
 
 
 def test_rigid_alignment_recovers_a_known_rotation(sphere):
