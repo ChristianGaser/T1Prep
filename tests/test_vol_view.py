@@ -1026,6 +1026,17 @@ class TestSurfaceColorReport(unittest.TestCase):
         self.assertEqual(self.viewer.surfaces[0]['name'], path)
         self.assertIn(path, self._report(self.viewer.surfaces))
 
+    def test_a_ply_surface_is_read(self):
+        """Its suffix was taken for a surface, but there was no reader for it."""
+        from vtkmodules.vtkIOPLY import vtkPLYWriter
+        path = str(Path(self._tmp.name) / "lh.central.ply")
+        writer = vtkPLYWriter()
+        writer.SetFileName(path)
+        writer.SetInputData(self.poly)
+        writer.Write()
+        self.viewer.add_surface(path, (1.0, 0.0, 0.0))
+        self.assertEqual(self.viewer.surfaces[0]['name'], path)
+
     def test_a_mesh_without_a_file_is_still_named(self):
         """CAT_SurfView hands over meshes, not paths; its names come with them."""
         from t1prep.gui.cat_vol_view import _surface_display
@@ -2900,6 +2911,19 @@ class TestUnreadableOnTheCommandLine(unittest.TestCase):
                                   side_effect=AssertionError("opened a window")):
             status = cat_vol_view.main(list(argv))
         return status, err.getvalue()
+
+    def test_every_surface_is_shown(self):
+        """The fourth and the following ones were dropped without a word."""
+        from unittest import mock
+        from t1prep.gui import cat_vol_view
+        names = [str(self.tmp / f"{hemi}.{kind}.gii")
+                 for kind in ("central", "pial", "white") for hemi in ("lh", "rh")]
+        for name in names:
+            Path(name).write_text("a surface")
+        with mock.patch.object(cat_vol_view, "_render_without_a_window",
+                               return_value=0) as render:
+            self._main(self.good, *names, "--headless")
+        self.assertEqual(render.call_args.args[3], names)
 
     def test_a_missing_volume(self):
         status, err = self._main(str(self.tmp / "T1.nii.gz.nii"))

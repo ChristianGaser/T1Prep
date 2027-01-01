@@ -56,7 +56,7 @@ and rows, as in ``cat_vol_slice_overlay``.  The keys are listed under
 them.
 
 Usage (CLI):
-    CAT_VolView <image> [more images…] [surf1] [surf2] [surf3] \
+    CAT_VolView <image> [more images…] [surfaces…] \
         --size 400 [--percentile 3 97]
 
     A montage can also be produced without opening a window, which is what
@@ -72,13 +72,13 @@ Usage (CLI):
     and what the context menu changes applies to all of them.
 
     # source checkout
-    python src/t1prep/gui/cat_vol_view.py <image> [surf1] [surf2] [surf3]
+    python src/t1prep/gui/cat_vol_view.py <image> [surfaces…]
 
 Notes:
 - Tries to use vtkNIFTIImageReader for NIfTI (also .hdr/.img pairs and
   Analyze 7.5), vtkMINCImageReader for MINC, and vtkImageReader2Factory
   otherwise.
-- Surfaces: supports .gii, .vtp, .vtk, .obj, .stl via appropriate VTK readers.
+- Surfaces: supports .gii, .vtp, .vtk, .obj, .stl, .ply via appropriate VTK readers.
 - The viewer works in the millimetre space of the NIfTI sform/qform, so images
   and surfaces line up without adjustment and each pane shows the anatomical
   plane it is named after, whatever voxel order the image is stored in.
@@ -124,6 +124,7 @@ except Exception:  # pragma: no cover - optional
     vtkMINCImageReader = None  # type: ignore
 from vtkmodules.vtkIOGeometry import vtkSTLReader, vtkOBJReader
 from vtkmodules.vtkIOLegacy import vtkPolyDataReader
+from vtkmodules.vtkIOPLY import vtkPLYReader
 from vtkmodules.vtkIOXML import vtkXMLPolyDataReader
 try:
     # Available in VTK 9+ when GIFTI IO is enabled
@@ -689,6 +690,12 @@ def _load_surface(surface_path: str) -> vtkPolyData:
 
     if ext == ".obj":
         r = vtkOBJReader()
+        r.SetFileName(surface_path)
+        r.Update()
+        return r.GetOutput()
+
+    if ext == ".ply":
+        r = vtkPLYReader()
         r.SetFileName(surface_path)
         r.Update()
         return r.GetOutput()
@@ -4638,9 +4645,10 @@ def _parse_args(argv: Optional[Sequence[str]] = None):
     )
     p.add_argument(
         "inputs", nargs="+",
-        help=("Volumes (.nii(.gz), .hdr/.img, .mnc, .mha/.mhd, .nrrd, …) and up "
-              "to three surfaces (.gii, .vtk, .vtp, .obj, .stl) drawn as "
-              "outlines, each in a colour that is named on the command line. "
+        help=("Volumes (.nii(.gz), .hdr/.img, .mnc, .mha/.mhd, .nrrd, …) and "
+              "surfaces (.gii, .vtk, .vtp, .obj, .stl, .ply) drawn as "
+              "outlines, each in a colour that is named on the command line "
+              "(after six surfaces they repeat). "
               "Every volume opens its own linked window.  A 4D image opens at "
               "its first volume and the status bar switches between them (keys "
               ", and .); 'T1.nii,2' opens the second, as in SPM, and works for "
@@ -5184,7 +5192,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               f"ignoring {', '.join(os.path.basename(v) for v in volumes[MAX_VOLUMES:])}",
               file=sys.stderr)
         volumes = volumes[:MAX_VOLUMES]
-    surfaces = surfaces[:3]
 
     # A typo ends the call with its name, before any window or picture
     problems = _unreadable_inputs(volumes, surfaces, args)
