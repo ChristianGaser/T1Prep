@@ -1,13 +1,13 @@
 {
- "pinned": "2026-12-30T10:05:26+01:00",
+ "pinned": "2027-01-01T09:31:44+01:00",
  "comment": "Characterization of T1Prep on the HR075 phantom; see evaluation/tools/eval_phantom.py. Re-pin after an intended change.",
  "model_hash": "3fdf5a43272a3515",
  "versions": {
   "t1prep": "0.10.1",
-  "cat_surf": "1.2.11"
+  "cat_surf": "1.2.12"
  },
  "git": {
-  "commit": "dd2d814",
+  "commit": "dfd2aa0",
   "dirty": false
  },
  "devices": [
@@ -336,33 +336,33 @@
    ]
   },
   "qa_NCR": {
-   "value": 0.0292,
-   "tol": 0.00146,
+   "value": 0.0225,
+   "tol": 0.001125,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    0.0292,
-    0.0292
+    0.0225,
+    0.0225
    ]
   },
   "qa_ICR": {
-   "value": 0.2064,
-   "tol": 0.01032,
+   "value": 0.1966,
+   "tol": 0.00983,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    0.2064,
-    0.2064
+    0.1966,
+    0.1966
    ]
   },
   "qa_IQR": {
-   "value": 1.41,
+   "value": 1.43,
    "tol": 0.05,
    "direction": "both",
    "spread": 0.0,
    "runs": [
-    1.41,
-    1.41
+    1.43,
+    1.43
    ]
   },
   "thick_diff_median_mm": {
