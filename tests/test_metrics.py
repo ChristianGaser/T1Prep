@@ -107,9 +107,9 @@ class TestComputeDiceNiftiGeometry(unittest.TestCase):
         pred = nib.Nifti1Image(coarse, _affine(zoom=2.0))
 
         _, _, dice_per, _, _ = compute_dice_nifti(gt, pred)
-        # Nearest-neighbour upsampling from 2 mm keeps the large class nearly
-        # perfect; the small nested class loses boundary detail by construction.
-        self.assertGreater(dice_per[0], 0.95)
+        # Nearest-neighbour upsampling from 2 mm loses voxels at the outer
+        # border of the large class and detail of the small one inside it.
+        self.assertGreater(dice_per[0], 0.85)
         self.assertGreater(dice_per[1], 0.7)
 
     def test_resampling_is_logged(self):
@@ -145,6 +145,37 @@ class TestComputeDiceNiftiGeometry(unittest.TestCase):
 
             _, _, dice_per, _, _ = compute_dice_nifti(str(gt_path), pred_path)
             np.testing.assert_allclose(dice_per, [1.0, 1.0])
+
+
+class TestVoxelsThePredictionLeavesOut(unittest.TestCase):
+    """A voxel with 0 in the prediction was dropped instead of missed: half a
+    label gone still gave a Dice coefficient of 1."""
+
+    def setUp(self):
+        self.gt = np.zeros((10, 10, 10), dtype=np.int16)
+        self.gt[:, :5], self.gt[:, 5:] = 1, 2
+
+    def dice(self, pred, **options):
+        images = [nib.Nifti1Image(a, np.eye(4)) for a in (self.gt, pred)]
+        _, _, per_label, weighted, generalized = compute_dice_nifti(*images, **options)
+        return [*per_label, weighted, generalized]
+
+    def test_half_a_label_is_missing(self):
+        pred = self.gt.copy()
+        pred[:5, :5] = 0
+        for options in ({}, {"round_labels": False}):
+            with self.subTest(**options):
+                first, second = self.dice(pred, **options)[:2]
+                self.assertAlmostEqual(first, 2 / 3)
+                self.assertAlmostEqual(second, 1)
+
+    def test_an_unknown_label_is_missing_too(self):
+        pred = self.gt.copy()
+        pred[:5, :5] = 7
+        self.assertAlmostEqual(self.dice(pred)[0], 2 / 3)
+
+    def test_an_empty_prediction(self):
+        self.assertEqual(self.dice(np.zeros_like(self.gt)), [0, 0, 0, 0])
 
 
 if __name__ == "__main__":

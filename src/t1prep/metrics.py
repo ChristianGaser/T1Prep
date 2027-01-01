@@ -218,8 +218,8 @@ def compute_dice_nifti(
     - Dice-based metrics ignore true negatives (TN) by construction.
     - A brain mask is obtained from ``gt != 0`` (using raw values when
         ``round_labels`` is False); all voxels inside this mask contribute to
-        the confusion matrix, so disagreements between ``gt`` and ``pred`` are
-        fully accounted for.
+        the volumes, so a voxel that ``pred`` leaves out (0) is missing in its
+        class.  What ``pred`` labels outside the mask does not count.
     - In soft mode, per-class memberships are clipped to [0, 1] to keep Dice
         values bounded.
     - Handles degenerate cases by returning NaN when denominators are zero or
@@ -325,30 +325,15 @@ def compute_dice_nifti(
     yt_conf = yt_conf[brain_mask]
     yp_conf = yp_conf[brain_mask]
 
-    # Ensure both yt and yp are within the label set (in case pred has
-    # unexpected labels); voxels with out-of-set labels are ignored.
-    valid = np.isin(yt_conf, labels_arr) & np.isin(yp_conf, labels_arr)
-    yt_conf = yt_conf[valid]
-    yp_conf = yp_conf[valid]
-    if yt_conf.size == 0:
-        return (
-            np.zeros((K, K), dtype=np.int64),
-            labels_arr.tolist(),
-            np.full((K,), np.nan, dtype=float),
-            float("nan"),
-            float("nan"),
-        )
-
-    # Map to indices
-    yt_idx = np.fromiter((label_to_idx[int(v)] for v in yt_conf), count=yt_conf.size, dtype=np.int64)
-    yp_idx = np.fromiter((label_to_idx[int(v)] for v in yp_conf), count=yp_conf.size, dtype=np.int64)
-
-    # Confusion matrix via bincount
-    idx = yt_idx * K + yp_idx
-    conf = np.bincount(idx, minlength=K * K).reshape(K, K)
-
-    N = conf.sum()
-    if N == 0:
+    # A voxel that pred gives no label of gt (0, or an unknown one) has no column
+    # in the confusion matrix, but it is missing in its class all the same
+    in_gt = np.isin(yt_conf, labels_arr)
+    yt_idx = np.searchsorted(labels_arr, yt_conf[in_gt])
+    yp_conf = yp_conf[in_gt]
+    found = np.isin(yp_conf, labels_arr)
+    yp_idx = np.searchsorted(labels_arr, yp_conf[found])
+    conf = np.bincount(yt_idx[found] * K + yp_idx, minlength=K * K).reshape(K, K)
+    if yt_idx.size == 0:
         return (
             conf,
             labels_arr.tolist(),
@@ -357,8 +342,7 @@ def compute_dice_nifti(
             float("nan"),
         )
 
-    # Row/col sums (gt / pred volumes per class) from confusion
-    row = conf.sum(axis=1).astype(float)  # gt counts per class
+    row = np.bincount(yt_idx, minlength=K).astype(float)  # gt counts per class
     col = conf.sum(axis=0).astype(float)  # pred counts per class
 
     # ------------------------------------------------------------------
@@ -406,7 +390,7 @@ def compute_dice_nifti(
                 count=yp_flat.size,
                 dtype=np.int64,
             )
-            valid_soft = (assignments >= 0) & (pred_assign >= 0)
+            valid_soft = assignments >= 0
             yt_flat = yt_flat[valid_soft]
             yp_flat = yp_flat[valid_soft]
             assignments = assignments[valid_soft]
