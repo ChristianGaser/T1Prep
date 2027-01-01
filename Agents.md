@@ -149,7 +149,6 @@ T1Prep/
 | `src/t1prep/t1prep.py` API | `docs/usage.md` -> Python API section, `README_python.md` -> Signature, `README_pypi.md` -> Key parameters |
 | Default values | `T1Prep_defaults.txt` |
 | Scripts in `scripts/` (add/remove/rename) | `scripts/README.md`, `Agents.md` -> Project Structure, `CLAUDE.md` |
-| Atlas files in `src/t1prep/data/` | Add the `.csv` ROI table (volume atlases) and the `.txt` description file |
 | Installation process | `docs/installation.md` (README keeps the one-line quick start) |
 | Installation process (bash bootstrapper) | `scripts/install.sh` |
 | Installation process (PyPI distribution) | `pyproject.toml`, `README_pypi.md` |
@@ -168,7 +167,7 @@ scripts/T1Prep (CLI)
 src/t1prep/segment.py, surface_estimation.py, utils.py, etc.
        |
        v loads
-src/t1prep/data/* (templates, atlases)
+templates and atlases of CAT-Templates (t1prep.templates; src/t1prep/data/templates.tsv pins the release)
        |
        v uses
 cat_surf (Python package — C-extension bindings to CAT-Surface algorithms)
@@ -235,7 +234,8 @@ links.  Everything else lives in `docs/`, so a change usually belongs there.
 8. Fixing important bugs that affect user workflow
 
 **Sections to check:**
-- **Options** (`docs/usage.md`): Must match `scripts/T1Prep --help` output
+- **Options** (`docs/usage.md`): `scripts/T1Prep --help` is the full list. `docs/usage.md`
+  explains the options that need more than its lines there; what it says must match
 - **Python API** (`docs/usage.md`): Must match `run_t1prep()` signature
 - **Installation** (`docs/installation.md`): PyPI path (`pip install T1Prep`)
   is primary; the bash bootstrapper (`scripts/install.sh`) is the secondary
@@ -390,7 +390,7 @@ pipeline knowledge.
 ## Coding Style
 - Follow [PEP 8](https://peps.python.org/pep-0008/) style.
 - If available in your environment, format with `black` and verify with `black --check src scripts`.
-- If available, lint with `flake8 --select=F src` (or `ruff check --select F src`): unused and undefined names. The style classes are not enforced; `black` decides the layout of new code.
+- If available, lint with `flake8 --select=F src` (or `ruff check --select F src`): unused and undefined names. CI checks `src`, `scripts` and `evaluation` with ruff. The style classes are not enforced; `black` decides the layout of new code.
 - Keep indentation at four spaces.
 - Provide docstrings for all public functions and classes.
 - Keep code clean and readable.

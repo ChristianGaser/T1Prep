@@ -119,11 +119,15 @@ Segmentation refinement:
   separated from the cortex by CSF, and lie on its outer side, are removed
   from the brain mask together with what lies outside them; the CSF
   underneath is kept. The label calls this tissue CSF, so grey matter and the
-  surfaces are not affected, but the CSF volume and TIV come out smaller:
+  surfaces are not affected by it, but the CSF volume and TIV come out smaller:
   by 1.0% of TIV on IXI199, with grey matter changing by 0.12 ml, and by
   about 3% on an atrophied brain with a heavy rim. The step is skipped when
   the CSF/GM contrast is too weak to set the threshold from:
   (GM - CSF) / (WM - CSF) below 0.35, against 0.48-0.54 on the test data.
+  Dura and the veins in it can also be as bright as white matter, at 7 T above
+  all. Strips of them at the surface of the cerebrum that the segmentation calls
+  white matter become CSF. This changes the label map and the surfaces, which
+  would follow the skull there.
 - Images without the usual contrast. If CSF, GM and WM do not get brighter in
   this order (infants, or a stripped scan whose CSF was set to zero), the local
   intensity normalisation and the removal of blood vessels are left out with a
@@ -357,7 +361,7 @@ SPM's. The report records the method and what every stage did under
 `software.segmentation`, as it does for the networks.
 
 It needs the six-class shooting templates
-`Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 44 MB, stored
+`Template_{0..4}_GS.nii.gz` (GM, WM, CSF, bone, soft tissue, air; 42 MB, stored
 as uint16). They are the same files the default registration reads, and are
 downloaded on first use (see above). Tools that need the unified segmentation
 without the rest of T1Prep call `cat_surf.vol_unified_seg`.
@@ -490,6 +494,8 @@ as `t1prep-run` merge them into the report once both hemispheres are done (up to
 | `thickness_skew_asym` | Left minus right of the above. |
 | `thickness_high_lh`, `thickness_high_rh` | Percentage of vertices thicker than 1.6x the median thickness of the hemisphere. |
 | `barrier_ref_lh`, `barrier_ref_rh`, `barrier_ref_shared` | Reference thickness (mm) the sulcal-barrier gate of PBT is derived from, per hemisphere and their mean, which gates both. |
+| `sphere_map_lh`, `sphere_map_rh` | Only where the spherical inflation failed: how often the sphere it produced covers itself (1 is right). Spherical registration, atlas labels and fsLR spheres of this hemisphere are then missing. |
+| `unified_shooting` | Only with `--unified-seg`: 1 when the deformation of its tissue priors may have run away (check the segmentation), 0 without a sign of it. |
 
 A glued (buried) sulcus is one whose two banks were never separated, so the
 surface touches itself. This is *contact*, not a self-intersection — the

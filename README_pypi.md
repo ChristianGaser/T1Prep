@@ -83,7 +83,7 @@ Models are stored in your user cache, in a folder named after the model release
 on Linux; `T1PREP_MODEL_DIR` overrides it) and are downloaded
 automatically on first pipeline use if this step is skipped.
 
-The same command fetches the templates and atlases (97 MB) from a release of
+The same command fetches the templates and atlases (98 MB) from a release of
 [CAT-Templates](https://github.com/ChristianGaser/CAT-Templates) into
 `templates/<release>` of the same cache
 (`T1PREP_TEMPLATE_DIR` overrides the folder, `T1PREP_TEMPLATE_URL` the download

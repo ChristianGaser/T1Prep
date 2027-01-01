@@ -34,7 +34,7 @@ Lukas Fisch et al., "deepmriprep: Voxel-based Morphometry (VBM) Preprocessing vi
 
 T1Prep runs DeepMriPrep's segmentation networks and the skull-stripping networks of [deepbet](https://github.com/wwu-mmll/deepbet), DeepMriPrep's brain extraction, and follows DeepMriPrep's sequence of processing steps. The networks are kept as safetensors files, converted from DeepMriPrep's, and the code around them is that of [CAT-Surface](https://github.com/ChristianGaser/CAT-Surface), so neither package has to be installed.
 
-An alternative approach (`--amap`) uses the DeepMriPrep segmentation to guide the bias field correction and the lesion detection, and as the initial estimate for the subsequent AMAP segmentation from CAT12.
+With `--amap` the segmentation of the networks is refined by the AMAP segmentation from CAT12, which takes it as its initial estimate.
 
 Experimental: `--unified-seg` replaces the networks, the skull-stripping and the affine registration by the unified segmentation of [CAT-Surface](https://github.com/ChristianGaser/CAT-Surface) (`CAT_VolUnifiedSeg`), SPM's model with six-class shooting templates as priors; with `--amap` it is the initial estimate of AMAP, as in CAT12. See [Usage](docs/usage.md#unified-segmentation-experimental).
 

@@ -30,7 +30,7 @@ If you have Python 3.9–3.14 available (3.10+ recommended), install directly fr
 python3 -m pip install T1Prep
 
 # Pin a specific version (any PEP 440 spec)
-python3 -m pip install "T1Prep==0.4.4"
+python3 -m pip install "T1Prep==0.11.0"
 
 # Optional: pipx keeps T1Prep isolated in its own venv
 pipx install T1Prep
@@ -163,7 +163,7 @@ curl -fsSL https://raw.githubusercontent.com/ChristianGaser/T1Prep/refs/heads/ma
 
 # Install specific version to custom directory
 curl -fsSL https://raw.githubusercontent.com/ChristianGaser/T1Prep/refs/heads/main/scripts/install.sh \
-  | T1PREP_VERSION=v1.0.0 T1PREP_INSTALL_DIR=/opt/T1Prep bash
+  | T1PREP_VERSION=v0.11.0 T1PREP_INSTALL_DIR=/opt/T1Prep bash
 
 # Pin the Python interpreter to install into (skips the Python prompt)
 curl -fsSL https://raw.githubusercontent.com/ChristianGaser/T1Prep/refs/heads/main/scripts/install.sh \
@@ -179,7 +179,7 @@ variables and installs nothing.
 
 | Environment Variable | Description |
 |---------------------|-------------|
-| `T1PREP_VERSION` | Release tag (e.g., `v1.0.0`) or `latest` |
+| `T1PREP_VERSION` | Release tag (e.g., `v0.11.0`) or `latest` |
 | `T1PREP_INSTALL_DIR` | Absolute path for installation |
 | `T1PREP_PYTHON` | Python interpreter to install into (e.g., `python3.12` or an absolute path); must be Python 3.9–3.14 |
 
@@ -287,8 +287,8 @@ curl -fsSL https://raw.githubusercontent.com/ChristianGaser/T1Prep/main/Dockerfi
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ChristianGaser/T1Prep/main/Dockerfile \
   | sudo docker build \
-  --build-arg T1PREP_VERSION=0.4.4 \
-  -t t1prep:0.4.4 -
+  --build-arg T1PREP_VERSION=0.11.0 \
+  -t t1prep:0.11.0 -
 ```
 
 The `T1PREP_VERSION` build-arg accepts any PEP 440 version string (no

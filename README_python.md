@@ -359,14 +359,18 @@ Full list of `cli` functions:
 | `vol2surf` | `CAT_Vol2Surf` |
 | `vol_amap` | `CAT_VolAmap` |
 | `vol_calc` | `CAT_VolCalc` |
+| `vol_las` | `CAT_VolLas` |
 | `vol_local_stat` | `CAT_VolLocalStat` |
 | `vol_marching_cubes` | `CAT_VolMarchingCubes` |
+| `vol_ornlm` | `CAT_VolOrnlm` |
+| `vol_partition` | `CAT_VolPartition` |
 | `vol_realign` | `CAT_VolRealign` |
 | `vol_sanlm` | `CAT_VolSanlm` |
 | `vol_sheetness` | `CAT_VolSheetness` |
 | `vol_shoot` | `CAT_VolShoot` |
 | `vol_smooth` | `CAT_VolSmooth` |
 | `vol_thickness_pbt` | `CAT_VolThicknessPbt` |
+| `vol_unified_seg` | `CAT_VolUnifiedSeg` |
 
 The names in the right column are those of the CAT-Surface command-line
 tools; T1Prep installs none of them, the functions are their equivalents.

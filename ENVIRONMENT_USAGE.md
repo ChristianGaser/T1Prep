@@ -219,7 +219,7 @@ python src/your_script.py "$@"
 The wrapper scripts set these environment variables:
 - `VIRTUAL_ENV`: Path to the virtual environment
 - `PATH`: Updated to include environment's bin directory
-- `PYTHONPATH`: only `scripts/T1Prep_gui`, `scripts/dice.sh` and the longitudinal wrappers put `src/` first; `run_with_env.sh` and `activate_env.sh` do not, so a script that imports `t1prep` gets the copy installed in `env/`
+- `PYTHONPATH`: `scripts/T1Prep`, `scripts/T1Prep_gui`, `scripts/dice.sh` and the longitudinal wrappers put `src/` first; `run_with_env.sh` and `activate_env.sh` do not, so a script that imports `t1prep` gets the copy installed in `env/`
 
 ### macOS Specifics
 

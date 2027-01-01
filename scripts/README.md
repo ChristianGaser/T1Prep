@@ -17,8 +17,8 @@ This directory contains the shell scripts behind the T1Prep command-line interfa
 
 The tools T1Prep ships answer the same way, with `CAT_VolView` as the template
 (the bootstrap helpers `install.sh`, `activate_env.sh` and `run_with_env.sh` and
-the dev scripts `qa_calibrate.py` and `mem_probe.py` do not; `install.sh` starts
-installing whatever its arguments are; the release check
+the dev scripts `qa_calibrate.py` and `mem_probe.py` do not; `install.sh` called
+bare asks its questions and installs, and takes no option but `--help`; the release check
 `check_release_assets.py` answers `--help` and `--version`, but called bare it
 checks, like `t1prep-download-models`, whose downloads it checks):
 
@@ -151,7 +151,7 @@ T1PREP_VERSION=latest T1PREP_INSTALL_DIR=/opt/T1Prep T1PREP_PYTHON=python3.12 ba
 - `REPO_OWNER` — GitHub owner (default: `ChristianGaser`)
 - `REPO_NAME` — Repository name (default: `T1Prep`)
 - `T1PREP_INSTALL_DIR` — Skip directory prompt
-- `T1PREP_VERSION` — Skip version prompt (e.g., `v1.0.0` or `latest`)
+- `T1PREP_VERSION` — Skip version prompt (e.g., `v0.11.0` or `latest`)
 - `T1PREP_PYTHON` — Skip the Python prompt (interpreter to install into, Python 3.9-3.14)
 
 ### `activate_env.sh`
@@ -344,7 +344,7 @@ Computes Dice-based similarity metrics between a ground truth and a predicted se
 ./scripts/dice.sh --python python3.12 --gt GT.nii.gz --pred PRED.nii.gz
 ```
 
-**Python discovery:** shared with the longitudinal wrappers (`activate_t1prep_env` in `T1Prep_utils.sh`) — `--python <FILE>` / `$T1PREP_PYTHON` override the auto-detected interpreter; in a source checkout the project venv (`env/`) is activated when it exists, otherwise the first interpreter with T1Prep's requirements is used. `t1prep.dice` is imported as part of the package in both layouts, and that import is the dependency check: `t1prep.dice` itself needs only numpy/nibabel/scipy, but the package `__init__` also needs `cat_surf` and torch, so an interpreter without them gets the missing module and the install command instead of a traceback.
+**Python discovery:** shared with the longitudinal wrappers (`activate_t1prep_env` in `T1Prep_utils.sh`) — `--python <FILE>` / `$T1PREP_PYTHON` override the auto-detected interpreter; in a source checkout the project venv (`env/`) is activated when it exists, otherwise the first interpreter with T1Prep's requirements is used. `t1prep.dice` is imported as part of the package in both layouts, and that import is the dependency check: it needs only numpy, nibabel and scipy (the package imports `cat_surf` and torch on first use), and an interpreter without them gets the missing module and the install command instead of a traceback.
 
 **Output (default):** `[dice_label_1, dice_label_2, ...] generalized_dice, dice_weighted`
 
