@@ -56,104 +56,16 @@ finally:
         _sys.path.insert(_idx, _entry)
     del _i, _popped, _our_parent, _loaded_as_top_level
 
-# Re-export every public symbol from the top-level cat_surf package.
-from cat_surf import (  # noqa: F401
-    bbreg,
-    bbreg_detect_contrast,
-    central_to_pial,
-    correct_thickness_folding,
-    count_intersections,
-    euler_characteristic,
-    get_area,
-    get_area_normalized,
-    hausdorff_distance,
-    point_distance,
-    point_distance_mean,
-    read_surface,
-    read_values,
-    reduce_mesh,
-    fix_self_intersect,
-    resample_annot,
-    resample_to_sphere,
-    smooth_heatkernel,
-    smooth_mesh,
-    smoothed_curvatures,
-    sphere_radius,
-    sulcus_depth,
-    surf_average,
-    surf_curvature,
-    surf_deform,
-    surf_to_pial_white,
-    surf_to_sphere,
-    vol2surf,
-    vol_amap,
-    vol_blood_vessel_correction,
-    vol_marching_cubes,
-    vol_sanlm,
-    vol_thickness_pbt,
-    volume_register_nmi,
-    volume_register_robust,
-    write_surface,
-    write_values,
-)
-
 __version__ = _cat_surf.__version__
 
-__all__ = [
-    # I/O
-    "read_surface",
-    "write_surface",
-    "read_values",
-    "write_values",
-    # surface metrics
-    "get_area",
-    "get_area_normalized",
-    "euler_characteristic",
-    "point_distance",
-    "point_distance_mean",
-    "hausdorff_distance",
-    "sphere_radius",
-    "sulcus_depth",
-    "smoothed_curvatures",
-    "surf_curvature",
-    "count_intersections",
-    # surface processing
-    "smooth_heatkernel",
-    "smooth_mesh",
-    "reduce_mesh",
-    "fix_self_intersect",
-    "surf_average",
-    "surf_deform",
-    "resample_to_sphere",
-    "resample_annot",
-    # surface topology
-    "surf_to_sphere",
-    "surf_to_pial_white",
-    "central_to_pial",
-    "correct_thickness_folding",
-    # volume operations
-    "vol_sanlm",
-    "vol_blood_vessel_correction",
-    "vol_thickness_pbt",
-    "vol_amap",
-    "vol_marching_cubes",
-    "vol2surf",
-    # registration
-    "bbreg",
-    "bbreg_detect_contrast",
-    "volume_register_nmi",
-    "volume_register_robust",
-    # sub-modules
-    "cli",
-]
-
-# The list above is kept for readers and static analysis, but it goes stale
-# whenever cat-surf adds a function (``vol_pbt_barrier_reference`` among
-# others was missing), which broke the promise that every public symbol is
-# available here.  Top it up from whatever the installed package exports.
-_name = None
-for _name in getattr(_cat_surf, "__all__", ()):
-    if _name not in globals():
-        globals()[_name] = getattr(_cat_surf, _name)
-        __all__.append(_name)
-del _name
+# Re-export every public name the installed package has.  Taken from what is
+# there and not from ``cat_surf.__all__``, nor from a list kept here: both went
+# stale whenever cat-surf added a function (``vol_segment`` and 11 others were
+# missing with 1.2.12).  Left out is only what cat_surf itself imports from
+# elsewhere, such as ``version`` of importlib.metadata.
+__all__ = sorted(
+    name for name in dir(_cat_surf)
+    if not name.startswith("_")
+    and (getattr(getattr(_cat_surf, name), "__module__", None) or "cat_surf").startswith("cat_surf")
+)
+globals().update({name: getattr(_cat_surf, name) for name in __all__})
