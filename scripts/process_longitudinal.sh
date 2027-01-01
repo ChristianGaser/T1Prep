@@ -474,7 +474,7 @@ process_subjects() {
             fi
 
             run_step "${t1prep_cmd[@]}"
-            ((i++))
+            i=$((i + 1))  # ((i++)) is a failure at i=0, which ends the script under set -e
         done
 
         # Modulation closes the model: each time point's own tissue map is

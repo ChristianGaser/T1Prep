@@ -213,6 +213,50 @@ class TestAnInstalledTree(unittest.TestCase):
         self.assertIn("--install/--re-install ignored", done.stdout)
 
 
+class TestEveryTimePointIsProcessed(unittest.TestCase):
+    """``((i++))`` is a failure at i=0, and process_longitudinal.sh runs with
+    ``set -e``: it ended without a word after the first time point.  The bash
+    3.2 of macOS goes on, so it only showed elsewhere."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for name in ("T1Prep", "T1Prep_utils.sh", "process_longitudinal.sh",
+                     "realign_longitudinal.sh", "warp_longitudinal.sh",
+                     "modulate_longitudinal.sh"):
+            shutil.copy(_ROOT / "scripts" / name, self.bin / name)
+        shutil.copy(_ROOT / "T1Prep_defaults.txt", self.bin)
+        self.scans = [self.tmp / f"tp{k}.nii" for k in (1, 2, 3)]
+        for scan in self.scans:
+            scan.write_bytes(b"")
+
+    def steps(self, model):
+        env = dict(os.environ, T1PREP_PYTHON=sys.executable,
+                   PYTHONPATH=os.pathsep.join([str(_ROOT / "src"),
+                                               os.environ.get("PYTHONPATH", "")]))
+        done = subprocess.run(
+            ["bash", str(self.bin / "process_longitudinal.sh"), "--long-model", model,
+             "--dry-run", "--out-dir", str(self.tmp / "out"), *map(str, self.scans)],
+            capture_output=True, text=True, timeout=120, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return [line.split()[1:] for line in done.stdout.splitlines()
+                if line.startswith("DRY-RUN:")]
+
+    def test_plasticity(self):
+        steps = self.steps("plasticity")
+        runs = [step for step in steps if step[0].endswith("/T1Prep")]
+        self.assertEqual([step[step.index("--long-data") + 2] for step in runs],
+                         [str(scan) for scan in self.scans])
+        self.assertEqual(["--initial-surf" in step for step in runs], [False, True, True])
+
+    def test_ageing_goes_on_to_the_modulation(self):
+        steps = self.steps("ageing")
+        self.assertEqual(sum(step[0].endswith("/T1Prep") for step in steps), 3)
+        self.assertTrue(any(step[0].endswith("/modulate_longitudinal.sh") for step in steps))
+
+
 # What the setuptools 58.1.0 of a Python 3.9 venv does to "import pip" when
 # SETUPTOOLS_USE_DISTUTILS=local: its finder reads __file__ of every caller,
 # and "python -c" has none.
