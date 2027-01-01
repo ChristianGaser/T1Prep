@@ -12,12 +12,8 @@
 # ----------------------------------------------------------------------
 
 time=$(date "+%Y%b%d_%H%M")
-JOB_ID="jobrun_$(date +%s%N)"  # Unique ID based on timestamp in nanoseconds
-if [ -n "${PROGRESS_DIR}" ]; then
-  PROGRESS_DIR="${PROGRESS_DIR}"
-else
-  PROGRESS_DIR="/tmp/progress_bars/$JOB_ID"
-fi
+PROGRESS_DIR="${PROGRESS_DIR:-}"  # a new folder of its own unless it is given
+progress_bar="$(dirname "$0")/progress_bar_multi.sh"
 MEM_LIMIT=0
 FG=1
 LOGDIR="/tmp"
@@ -162,94 +158,39 @@ check_files ()
 # ----------------------------------------------------------------------
 # get # of cpus
 # ----------------------------------------------------------------------
-# modified code from
-# PPSS, the Parallel Processing Shell Script
-# 
-# Copyright (c) 2009, Louwrentius
-# All rights reserved.
+# --processes is a number of jobs, or below 1 a share of the cores; without it
+# there is one job for every core
 
 get_no_of_cpus () {
 
-  CPUINFO=/proc/cpuinfo
-  ARCH=`uname`
+  local cores
+  cores=$(getconf _NPROCESSORS_ONLN)
 
-  # Check whether a floating number < 1.0 was used for NUM_JOBS
-  if [ -n "$NUM_JOBS" ]; then
-    percent=$(echo 100*"$NUM_JOBS" | bc | cut -f1 -d'.')
-    digit=$(echo 100*"$NUM_JOBS" | bc | cut -f2 -d'.')
-
-    if [[ $digit -eq 0 && $percent -gt 100 ]]; then
-      echo "ERROR: Argument -p is a floating number > 1.0"
-      exit 1
-    fi
-    
-    # Only recognize percent values if NUM_JOBS < 1.0
-    if [ $percent -lt 100 ]; then
-      PERCENT=$percent
-      NUM_JOBS=""
-    fi
-  fi
-
-  if [ -z "$NUM_JOBS" ]; then
-    if [ "$ARCH" == "Linux" ]; then
-      NUM_JOBS=`grep ^processor $CPUINFO | wc -l`
-  
-    elif [ "$ARCH" == "Darwin" ]; then
-      NUM_JOBS=`sysctl -a hw | grep -w "hw.logicalcpu" | awk '{ print $2 }'`
-  
-    elif [ "$ARCH" == "CYGWIN_NT" ] || [ "$ARCH" == "MSYS_NT" ] || [ "$ARCH" == "MINGW32_NT" ] || [ "$ARCH" == "MINGW64_NT" ]; then
-      NUM_JOBS=`wmic cpu get NumberOfLogicalProcessors | grep -v NumberOfLogicalProcessors`
-  
-    else
-      NUM_JOBS=`grep ^processor $CPUINFO | wc -l`
-    fi
-    
-    # Use percent value to relate NUM_JOBS
-    if [ -n "$PERCENT" ]; then
-      NUM_JOBS=$(echo "$PERCENT"*"$NUM_JOBS"/100 | bc)
-      NUM_JOBS=$(printf "%.0f" "$NUM_JOBS")  # rounds to 2 decimal places
-    fi
-  fi  
+  NUM_JOBS=$(awk -v n="${NUM_JOBS:-$cores}" -v cores="$cores" 'BEGIN {
+    if (n !~ /^([0-9]+\.?[0-9]*|\.[0-9]+)$/ || (n > 1 && n != int(n))) exit 1
+    print int(n < 1 ? n * cores + 1e-9 : n) }') || {
+    echo "${RED}ERROR: --processes is a whole number or a share of the cores below 1.${NC}" >&2
+    exit 1
+  }
 }
 
 # ----------------------------------------------------------------------
 # get # of processes w.r.t. available memory
 # ----------------------------------------------------------------------
+# --mem-limit GB of the installed memory for each of them, at least one
 
 get_no_processes () {
 
-  ARCH=`uname`
+  local mem_gb
 
-  if [ "$ARCH" == "Linux" ]; then
-    # Get total installed memory in MB
-    mem_total=$(grep MemTotal /proc/meminfo | awk '{print $2}')
-
-    # Convert KB to GB
-    mem_gb=$(echo "scale=2; $mem_total / 1024 / 1024" | bc)
-
-  elif [ "$ARCH" == "Darwin" ]; then
-    # Get total installed memory in bytes
-    mem_total=$(sysctl hw.memsize | awk '{print $2}')
-
-    # Convert bytes to GB
-    mem_gb=$(echo "scale=2; $mem_total / 1024 / 1024 / 1024" | bc)
-
-  elif [ "$ARCH" == "CYGWIN_NT" ] || [ "$ARCH" == "MSYS_NT" ] || [ "$ARCH" == "MINGW32_NT" ] || [ "$ARCH" == "MINGW64_NT" ]; then
-    # Get total installed memory in KB
-    mem_total=$(wmic ComputerSystem get TotalPhysicalMemory | grep -Eo '[0-9]+')
-
-    # Convert bytes to GB
-    mem_gb=$(echo "$mem_total / 1024 / 1024 / 1024" | bc)
+  if [ -r /proc/meminfo ]; then
+    mem_gb=$(awk '/^MemTotal/ { print $2 / 1024 ^ 2 }' /proc/meminfo)
   else
-    echo "${RED}System $ARCH not recognized${NC}"
-    exit 1
+    mem_gb=$(sysctl -n hw.memsize | awk '{ print $1 / 1024 ^ 3 }')
   fi
-    
-  # Number of processes (at least 1): --mem-limit GB of memory for each of them
-  NUM_JOBS=$(echo "$mem_gb / $MEM_LIMIT" | bc)
-  if [ "$NUM_JOBS" -lt 1 ]; then
-    NUM_JOBS=1
-  fi
+
+  NUM_JOBS=$(awk -v mem="$mem_gb" -v limit="$MEM_LIMIT" \
+    'BEGIN { n = int(mem / limit); print n < 1 ? 1 : n }')
 }
 
 # ----------------------------------------------------------------------
@@ -278,6 +219,24 @@ cleanup() {
 }
 
 # ----------------------------------------------------------------------
+# A job that was killed
+# ----------------------------------------------------------------------
+# A job that ends by itself has written what it did.  One that was killed (by
+# the system when the memory is full) stops in between: its unfinished items
+# have failed, and the progress bar must not wait for them.
+
+job_killed ()
+{
+  local job="$PROGRESS_DIR/job$1" done_items total
+
+  done_items=$(cut -d/ -f1 "${job}.progress" 2>/dev/null)
+  total=$(wc -l < "${job}.list" | tr -d ' ')
+  tail -n "+$((${done_items:-0} + 1))" "${job}.list" >> "${job}.failed"
+  echo 1 > "${job}.status"
+  echo "${total}/${total}" > "${job}.progress"
+}
+
+# ----------------------------------------------------------------------
 # run parallelize
 # ----------------------------------------------------------------------
  
@@ -294,29 +253,39 @@ do_parallelize ()
     NUM_JOBS=$SIZE_OF_ARRAY
   fi
 
+  # --test: what would run, and nothing else
+  if [ -n "${TEST}" ]; then
+    for file in "${ARRAY[@]}"; do
+      echo "$COMMAND $(printf '%q' "$file")"
+    done
+    return
+  fi
+
   # Initialize logging
   log="${LOGDIR}/parallelize_${HOSTNAME}_${time}.log"
 
-  if [ -z "${TEST}" ]; then
-    # Extract base command name (first token, basename, strip suffix after '-')
-    first_token=$(printf '%s\n' "$COMMAND" | awk '{print $1}')
-    base_name=$(basename "$first_token")
-    cmd_name="${base_name%%-*}"
+  # Extract base command name (first token, basename, strip suffix after '-')
+  first_token=$(printf '%s\n' "$COMMAND" | awk '{print $1}')
+  base_name=$(basename "$first_token")
+  cmd_name="${base_name%%-*}"
 
-    # Start multi progress monitor
-    if [ "$NUM_JOBS" -gt 1 ]; then      
+  # Start multi progress monitor
+  if [ "$NUM_JOBS" -gt 1 ]; then
+    if [ -n "$PROGRESS_DIR" ]; then
       mkdir -p "$PROGRESS_DIR"
       rm -f "$PROGRESS_DIR"/*.progress
-      
-      $(dirname "$0")/progress_bar_multi.sh "$NUM_JOBS" "$PROGRESS_DIR" 40 "$cmd_name" &
-      progress_pid=$!
     else
-      $(dirname "$0")/progress_bar_multi.sh "$NUM_JOBS" "" 0 $SIZE_OF_ARRAY "$cmd_name" 40      
+      PROGRESS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/t1prep_progress.XXXXXX") || exit 1
     fi
 
-    # Trap signals: Ctrl+C (INT), termination (TERM), or exit (EXIT)
-    trap cleanup INT TERM
+    "$progress_bar" "$NUM_JOBS" "$PROGRESS_DIR" 40 "$cmd_name" &
+    progress_pid=$!
+  else
+    "$progress_bar" "$NUM_JOBS" "" 0 $SIZE_OF_ARRAY "$cmd_name" 40
   fi
+
+  # Trap signals: Ctrl+C (INT), termination (TERM), or exit (EXIT)
+  trap cleanup INT TERM
     
   # If NUM_JOBS is 0, execute commands serially
   if [ "$NUM_JOBS" -lt 2 ]; then
@@ -336,11 +305,10 @@ do_parallelize ()
             ((errors++))
             error_list+="  $file"
             error_list+=$'\n'
-            $(dirname "$0")/progress_bar_multi.sh "$NUM_JOBS" "" $i $SIZE_OF_ARRAY "$cmd_name" 40 1
+            "$progress_bar" "$NUM_JOBS" "" $i $SIZE_OF_ARRAY "$cmd_name" 40 1
           else
-            $(dirname "$0")/progress_bar_multi.sh "$NUM_JOBS" "" $i $SIZE_OF_ARRAY "$cmd_name" 40
+            "$progress_bar" "$NUM_JOBS" "" $i $SIZE_OF_ARRAY "$cmd_name" 40
           fi
-          pids=($!)
       done
 
       # get overall processing time
@@ -354,9 +322,6 @@ do_parallelize ()
       if [ $min -gt 0 ]; then overall+="${min}min "; fi
       overall+="${s}s"
       
-      # wait until progress bar is finished
-      wait $progress_pid
-
       # Display the result depending on error status, as the parallel branch
       # below does.  A failed item used to show in the bar only and the status
       # was 0 whatever had happened, so "T1Prep --multi 1" reported success
@@ -376,17 +341,14 @@ do_parallelize ()
       return
   fi
 
-  if [ -z "${TEST}" ]; then
-    echo "${GREEN}Check $log for logging information${NC}"
-    echo > $log
-  fi
+  echo "${GREEN}Check $log for logging information${NC}"
+  echo > "$log"
 
   BLOCK=$((10000* $SIZE_OF_ARRAY / $NUM_JOBS ))
   i=0
   
   # Distribute files into N buckets and write per-job lists to PROGRESS_DIR.
   # Using files avoids word-splitting issues for paths with spaces.
-  mkdir -p "$PROGRESS_DIR"
   for ((j=0; j<NUM_JOBS; j++)); do
     : > "$PROGRESS_DIR/job${j}.list"
   done
@@ -409,44 +371,43 @@ do_parallelize ()
 
     j=$((i+1))
     total_k=$(wc -l < "$list_file" | tr -d ' ')
-    if [ -z "${TEST}" ]; then
-      echo "Job ${j}/${NUM_JOBS}: $COMMAND (items: $total_k)" >> "$log"
-      # Pass required variables to the subshell via environment to avoid empty expansions
-      nohup env PROGRESS_DIR="$PROGRESS_DIR" COMMAND="$COMMAND" LOG_FILE="$log" JOB_INDEX="$i" TOTAL_K="$total_k" LIST_FILE="$list_file" bash -c '
-        k_count=0
-        status=0   # 0 means success; 1 means at least one failure
-        # Initialize progress
-        echo "${k_count}/${TOTAL_K}" > "${PROGRESS_DIR}/job${JOB_INDEX}.progress"
-        : > "${PROGRESS_DIR}/job${JOB_INDEX}.failed"
+    echo "Job ${j}/${NUM_JOBS}: $COMMAND (items: $total_k)" >> "$log"
+    # Pass required variables to the subshell via environment to avoid empty expansions
+    nohup env PROGRESS_DIR="$PROGRESS_DIR" COMMAND="$COMMAND" LOG_FILE="$log" JOB_INDEX="$i" TOTAL_K="$total_k" LIST_FILE="$list_file" bash -c '
+      k_count=0
+      status=0   # 0 means success; 1 means at least one failure
+      # Initialize progress
+      echo "${k_count}/${TOTAL_K}" > "${PROGRESS_DIR}/job${JOB_INDEX}.progress"
+      : > "${PROGRESS_DIR}/job${JOB_INDEX}.failed"
 
-        # Read list file line-by-line to preserve spaces
-        while IFS= read -r k || [ -n "$k" ]; do
-          k_count=$((k_count+1))
-          # Log which file is being processed so errors can be traced
-          echo "--- Processing: $k ---" >> "${LOG_FILE}"
-          # Execute the command with the current item: eval splits the command
-          # string, the item is quoted with %q so that $(...) in it never runs
-          eval "$COMMAND $(printf "%q" "$k")" >> "${LOG_FILE}" 2>&1
-          exit_code=$?
-          if [ $exit_code -ne 0 ]; then
-            status=1
-            echo "$k" >> "${PROGRESS_DIR}/job${JOB_INDEX}.failed"
-            echo "--- FAILED (exit code $exit_code): $k ---" >> "${LOG_FILE}"
-          fi
-          # Update progress and status
-          echo "${k_count}/${TOTAL_K}" > "${PROGRESS_DIR}/job${JOB_INDEX}.progress"
-          echo "$status" > "${PROGRESS_DIR}/job${JOB_INDEX}.status"
-        done < "$LIST_FILE"
-      ' >> "$log" 2>&1 & pids+=($!)
-      sleep $delay
-    fi
+      # Read list file line-by-line to preserve spaces
+      while IFS= read -r k || [ -n "$k" ]; do
+        k_count=$((k_count+1))
+        # Log which file is being processed so errors can be traced
+        echo "--- Processing: $k ---" >> "${LOG_FILE}"
+        # Execute the command with the current item: eval splits the command
+        # string, the item is quoted with %q so that $(...) in it never runs
+        eval "$COMMAND $(printf "%q" "$k")" >> "${LOG_FILE}" 2>&1
+        exit_code=$?
+        if [ $exit_code -ne 0 ]; then
+          status=1
+          echo "$k" >> "${PROGRESS_DIR}/job${JOB_INDEX}.failed"
+          echo "--- FAILED (exit code $exit_code): $k ---" >> "${LOG_FILE}"
+        fi
+        # Update progress and status
+        echo "${k_count}/${TOTAL_K}" > "${PROGRESS_DIR}/job${JOB_INDEX}.progress"
+        echo "$status" > "${PROGRESS_DIR}/job${JOB_INDEX}.status"
+      done < "$LIST_FILE"
+    ' >> "$log" 2>&1 &
+    pids[$i]=$!
+    sleep $delay
   done
-        
+
   # keep all processes in foreground
   if [ "${FG}" -eq 1 ]; then
       #echo "Waiting for jobs to complete..."
-      for pid in "${pids[@]}"; do
-        wait "$pid"
+      for i in "${!pids[@]}"; do
+        wait "${pids[$i]}" || job_killed "$i"
       done
 
       errors=0
@@ -484,9 +445,7 @@ do_parallelize ()
       
       # wait until progress bar is finished
       wait $progress_pid
-      if [ -z "${TEST}" ]; then
-        rm -r "$PROGRESS_DIR"  
-      fi
+      rm -r "$PROGRESS_DIR"
 
       # Display the result depending on error status
       if [[ "$errors" -ne 0 ]]; then

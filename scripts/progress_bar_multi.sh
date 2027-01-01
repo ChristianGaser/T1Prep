@@ -78,7 +78,7 @@ single_job_bar() {
   fi
 
   # Track elapsed time across separate script invocations to estimate ETA.
-  local state_dir="/tmp/t1prep_progress_single"
+  local state_dir="${TMPDIR:-/tmp}/t1prep_progress_${UID}"  # not shared with other users
   mkdir -p "$state_dir"
   local state_file="$state_dir/${PPID}.state"
   local now start prev_total prev_current

@@ -33,6 +33,7 @@ ext="dat"
 res="32k"
 areal=0
 areal_str=""
+areal_wanted=0  # --areal: also for measures other than the area
 
 # defaults
 os_type=$(uname -s) # Determine OS type
@@ -44,8 +45,7 @@ root_dir=$(dirname "$script_dir")
 source "${script_dir}/T1Prep_utils.sh"
 surf_templates_dir=templates_surfaces_${res}
 
-JOB_ID="jobrun_$(date +%s%N)"  # Unique ID based on timestamp in nanoseconds
-PROGRESS_DIR="/tmp/progress_bars/$JOB_ID"
+PROGRESS_DIR="${TMPDIR:-/tmp}/t1prep_progress_$$"
 
 lh_fsavg_sphere=${surf_templates_dir}/lh.sphere.freesurfer.gii
 lh_fsavg_mask=${surf_templates_dir}/lh.mask
@@ -151,8 +151,7 @@ parse_args()
         parallel=0
         ;;
       --areal)
-        areal=1
-        areal_str="-areal"
+        areal_wanted=1
         ;;
       --jobs|--processes|-p)
         exit_if_empty "$optname" "$optarg"
@@ -249,7 +248,7 @@ process_file() {
   # only lh.* supported for now
   if [[ "$bname" == lh.* ]]; then
     measure=${bname#*.}; measure=${measure%%.*}
-    if [[ "$measure" == "area" ]]; then
+    if [[ "$measure" == "area" || "$areal_wanted" -eq 1 ]]; then
       areal_str="-areal"
       areal=1
     else

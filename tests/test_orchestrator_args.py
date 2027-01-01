@@ -391,6 +391,55 @@ class TestParallelizeReportsFailures(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertNotIn("Failed items", done.stdout)
 
+    def test_a_killed_job_fails_and_does_not_hang(self):
+        """Out of memory, the system kills the shell that works off a list:
+        the progress bar waited for it for ever."""
+        self.step.write_text('#!/bin/bash\n[[ "$1" == *bad* ]] && kill -9 $PPID\nexit 0\n')
+        done = subprocess.run(
+            [str(_PARALLELIZE), "--processes", "2", "--logdir", str(self.tmp),
+             "--command", str(self.step), *self.files],
+            capture_output=True, text=True, timeout=60, cwd=self.tmp)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(self.files[1], done.stdout.split("Failed items:", 1)[1])
+
+    def test_it_needs_no_bc(self):
+        """Without it there was no number of jobs; python:slim has none."""
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "bc").write_text("#!/bin/sh\nexit 127\n")
+        (bin_dir / "bc").chmod(0o755)
+        env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        good = [self.files[0], self.files[2]]
+        for options in (["--processes", "2"], ["--processes", "0.5"], ["--mem-limit", "1"]):
+            with self.subTest(options=options):
+                done = subprocess.run(
+                    [str(_PARALLELIZE), *options, "--logdir", str(self.tmp),
+                     "--command", str(self.step), *good],
+                    capture_output=True, text=True, timeout=60, cwd=self.tmp, env=env)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        done = subprocess.run(
+            ["bash", "-c", 'source "$1" >/dev/null 2>&1; get_no_processes 1; echo "$NUM_JOBS"',
+             "bash", str(_UTILS)], capture_output=True, text=True, timeout=60, env=env)
+        self.assertGreaterEqual(int(done.stdout), 1)
+
+    def test_a_number_of_jobs_or_a_share_of_the_cores(self):
+        for processes in ("1.5", "two"):
+            with self.subTest(processes=processes):
+                done = self.run_parallelize(processes, self.files)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("--processes is a whole number", done.stderr)
+
+    def test_the_test_option_runs_nothing(self):
+        for processes in (1, 2):
+            with self.subTest(processes=processes):
+                done = subprocess.run(
+                    [str(_PARALLELIZE), "--test", "--processes", str(processes),
+                     "--command", str(self.step), *self.files],
+                    capture_output=True, text=True, timeout=60, cwd=self.tmp)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(len(done.stdout.splitlines()), 3)
+                self.assertEqual(list(self.tmp.glob("*.done")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -360,55 +360,25 @@ check_files()
 # get # of processes w.r.t. available memory
 # ----------------------------------------------------------------------
 
+# $1 GB of the installed memory for each of them, at least one
+
 get_no_processes () {
 
-  ARCH=`uname`
-  MEM_LIMIT=$1
-  # Guard: ensure MEM_LIMIT is a positive integer to avoid division by zero
-  if ! [[ "$MEM_LIMIT" =~ ^[0-9]+$ ]]; then
-    MEM_LIMIT=12
+  local limit="$1" mem_gb
+
+  if ! [[ "$limit" =~ ^[0-9]+$ ]] || [ "$limit" -eq 0 ]; then
+    limit=12
   fi
-  if [ "$MEM_LIMIT" -le 0 ]; then
-    MEM_LIMIT=12
-  fi
-  
-  if [ "$ARCH" == "Linux" ]; then
-    # Get total installed memory in MB
-    mem_total=$(grep MemTotal /proc/meminfo | awk '{print $2}')
 
-    # Convert KB to GB
-    mem_gb=$(echo "scale=2; $mem_total / 1024 / 1024" | bc)
-
-  elif [ "$ARCH" == "Darwin" ]; then
-    # Get total installed memory in bytes
-    mem_total=$(sysctl hw.memsize | awk '{print $2}')
-
-    # Convert bytes to GB
-    mem_gb=$(echo "scale=2; $mem_total / 1024 / 1024 / 1024" | bc)
-
-  elif [ "$ARCH" == "CYGWIN_NT" ] || [ "$ARCH" == "MSYS_NT" ] || [ "$ARCH" == "MINGW32_NT" ] || [ "$ARCH" == "MINGW64_NT" ]; then
-    # Get total installed memory in KB
-    mem_total=$(wmic ComputerSystem get TotalPhysicalMemory | grep -Eo '[0-9]+')
-
-    # Convert bytes to GB
-    mem_gb=$(echo "$mem_total / 1024 / 1024 / 1024" | bc)
+  if [ -r /proc/meminfo ]; then
+    mem_gb=$(awk '/^MemTotal/ { print $2 / 1024 ^ 2 }' /proc/meminfo)
   else
-    echo "${RED}System $ARCH not recognized${NC}"
-    exit 1
+    mem_gb=$(sysctl -n hw.memsize | awk '{ print $1 / 1024 ^ 3 }')
   fi
-    
-  # Calculate number of processes (at least 1) w.r.t. to defined memory limit for each process
-  # Use bc for robust division and guard against any unexpected zero values
-  if [ "$MEM_LIMIT" -le 0 ]; then
-    NUM_JOBS=1
-  else
-    NUM_JOBS=$(echo "$mem_gb / $MEM_LIMIT" | bc)
-  fi
-  if [ "$NUM_JOBS" -lt 1 ]; then
-    NUM_JOBS=1
-  fi
+
+  NUM_JOBS=$(awk -v mem="$mem_gb" -v limit="$limit" \
+    'BEGIN { n = int(mem / limit); print n < 1 ? 1 : n }')
 }
-
 
 # ----------------------------------------------------------------------
 # Cleanup function
@@ -560,9 +530,9 @@ activate_t1prep_env()
     source "${T1prep_env}/bin/activate"
     python="${T1prep_env}/bin/python"
   elif ! "${python}" -c 'import cat_surf' >/dev/null 2>&1; then
-    # cat_surf is the first dependency t1prep/__init__.py imports; importing
-    # t1prep itself would add seconds (torch) to every call.  If no candidate
-    # has it, the pick stays so the module call reports the import error.
+    # cat_surf stands for the requirements: nothing but requirements.txt brings
+    # it.  If no candidate has it, the pick stays so the module call reports
+    # the import error.
     for _cand in python3.14 python3.13 python3.12 python3.11 python3.10 \
                  python3 python python3.9; do
       [ "${_cand}" != "${python}" ] || continue
@@ -852,7 +822,7 @@ aka as PyCat
 get_pattern() {
   local code="$1"
   local colnum="$2"
-  awk -v c="$code" -v n="$colnum" '$1 == c {print $n}' ${name_file}
+  awk -v c="$code" -v n="$colnum" '$1 == c {print $n}' "${name_file}"
 }
 
 # ----------------------------------------------------------------------
@@ -931,7 +901,7 @@ check_python_libraries()
 
   if [ ! -d ${T1prep_env} ]; then
     check_venv_prerequisites
-    if ! $python -m venv ${T1prep_env}; then
+    if ! $python -m venv "${T1prep_env}"; then
       echo "${RED}Failed to create Python virtual environment at ${T1prep_env}.${NC}" >&2
       exit 1
     fi
@@ -943,7 +913,7 @@ check_python_libraries()
     exit 1
   fi
 
-  source ${T1prep_env}/bin/activate
+  source "${T1prep_env}/bin/activate"
   echo "${YELLOW}source ${T1prep_env}/bin/activate${NC}"
   
   # Check that installation was successful and try it a 2nd time otherwise; this
@@ -977,10 +947,8 @@ merge_surface_measures(sys.argv[1], sys.argv[2])' "$1" "$2" || true
 # ----------------------------------------------------------------------
 # Whether the interpreter has the Python libraries of requirements.txt
 # ----------------------------------------------------------------------
-# cat_surf stands for them: it is the first dependency t1prep/__init__.py
-# imports and nothing but requirements.txt brings it, while importing t1prep
-# itself would add seconds (torch) to every call.  Given further modules,
-# those have to import as well.
+# cat_surf stands for them: nothing but requirements.txt brings it, and it
+# imports quickly.  Given further modules, those have to import as well.
 #
 # It also has to be as new as requirements.txt asks for: T1Prep calls functions
 # of the release it names.  After a "git pull" that raised it, an old
@@ -1065,7 +1033,7 @@ install_python_libraries()
 {
   echo "Install the Python libraries of T1Prep"
   check_venv_prerequisites
-  if ! $python -m venv ${T1prep_env}; then
+  if ! $python -m venv "${T1prep_env}"; then
     echo "${RED}Failed to create Python virtual environment at ${T1prep_env}.${NC}" >&2
     exit 1
   fi
@@ -1073,7 +1041,7 @@ install_python_libraries()
     echo "${RED}Virtual environment at ${T1prep_env} is missing the activate script.${NC}" >&2
     exit 1
   fi
-  source ${T1prep_env}/bin/activate
+  source "${T1prep_env}/bin/activate"
 
   # PYTHONIOENCODING=utf-8: guards against a crash when sys.stdout.encoding is
   # None (no locale set) inside pip's error handler; kept as cheap insurance.
@@ -1081,7 +1049,7 @@ install_python_libraries()
   # on template files (e.g. PySide6's __init__.tmpl.py) that contain Jinja2
   # syntax and are not valid Python.
   PYTHONIOENCODING=utf-8 $python -m pip install -U pip
-  PYTHONIOENCODING=utf-8 $python -m pip install --no-compile -r ${root_dir}/requirements.txt
+  PYTHONIOENCODING=utf-8 $python -m pip install --no-compile -r "${root_dir}/requirements.txt"
 
   # torch as well: the largest of them, and the one a platform is most
   # likely to have no wheel for
@@ -1249,7 +1217,7 @@ _send_sentry_event()
   local n_success="$6" n_errors="$7"
 
   local EVENT_ID
-  EVENT_ID=$(uuidgen | tr '[:upper:]' '[:lower:]' | tr -d '-')
+  EVENT_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   local SENT_AT
   SENT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   # The "system" tag, e.g. Darwin-arm64 (cpu_arch used to be unset, so empty)
