@@ -139,11 +139,12 @@ def _guess_image_reader(image_path: str):
         reader = vtkMINCImageReader()
         reader.SetFileName(image_path)
         return reader
-    # Fallback to factory (MHA/MHD/NRRD and others)
+    # Fallback to factory (MHA/MHD and others)
     factory = vtkImageReader2Factory()
     reader = factory.CreateImageReader2(image_path)
     if reader is None:
-        raise RuntimeError(f"Unsupported image type: {image_path}")
+        raise RuntimeError("this type of image is not supported (NIfTI, Analyze, MINC "
+                           "and MetaImage are)")
     reader.SetFileName(image_path)
     return reader
 

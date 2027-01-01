@@ -2844,6 +2844,12 @@ class TestUnreadableFiles(unittest.TestCase):
     def test_a_missing_suffix_too(self):
         self.assertIn("Did you mean T1.nii.gz?", self._load(self.tmp / "T1.nii"))
 
+    def test_a_type_that_is_not_read(self):
+        """NRRD was offered, and VTK has no reader for it here."""
+        other = self.tmp / "T1.nrrd"
+        other.write_bytes(b"NRRD0004\n")
+        self.assertIn("T1.nrrd: this type of image is not supported", self._load(other))
+
     def test_no_suggestion_without_a_similar_file(self):
         message = self._load(self.tmp / "other.nii.gz")
         self.assertIn("does not exist", message)

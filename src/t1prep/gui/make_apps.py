@@ -123,7 +123,7 @@ VIEWERS: Dict[str, dict] = {
             _document_type("Compressed volume", "Alternate",
                            ["org.gnu.gnu-zip-archive"], ["gz"]),
             _document_type("Volume", "Alternate",
-                           ["public.data"], ["mnc", "nrrd", "mha", "mhd"]),
+                           ["public.data"], ["mnc", "mha", "mhd"]),
         ],
         "exported_types": [],
         "imported_types": [

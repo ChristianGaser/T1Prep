@@ -3420,7 +3420,7 @@ def _parse_args(argv: Optional[Sequence[str]] = None):
     )
     p.add_argument(
         "inputs", nargs="+",
-        help=("Volumes (.nii(.gz), .hdr/.img, .mnc, .mha/.mhd, .nrrd, …) and "
+        help=("Volumes (.nii(.gz), .hdr/.img, .mnc, .mha/.mhd) and "
               "surfaces (.gii, .vtk, .vtp, .obj, .stl, .ply) drawn as "
               "outlines, each in a colour that is named on the command line "
               "(after six surfaces they repeat). "
@@ -3889,7 +3889,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         install_qt_message_filter()
         app = qt_application()
         chosen = ask_for_files(app, "Open volume",
-                               "Volumes (*.nii *.nii.gz *.mnc *.mha *.mhd *.nrrd);;"
+                               "Volumes (*.nii *.nii.gz *.mnc *.mha *.mhd);;"
                                "All files (*)")
         if not chosen:
             return 0

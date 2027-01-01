@@ -63,8 +63,7 @@ def is_logp_overlay(filename: Optional[str]) -> bool:
 SURFACE_SUFFIXES = ('.gii', '.annot', '.vtk', '.vtp', '.obj', '.stl', '.ply', '.txt')
 
 #: Files holding a volume
-VOLUME_SUFFIXES = ('.nii', '.nii.gz', '.mnc', '.mha', '.mhd', '.nrrd', '.nhdr',
-                   '.img', '.hdr')
+VOLUME_SUFFIXES = ('.nii', '.nii.gz', '.mnc', '.mha', '.mhd', '.img', '.hdr')
 
 
 def claim_event(interactor, event: str, keep_alive: List,
