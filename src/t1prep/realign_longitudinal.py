@@ -6,14 +6,11 @@ and then either resample volumes or only update headers.
 
 CLI usage
 ---------
-This module can be run directly (as the bash pipeline does):
+As a module, or through the wrapper ``realign_longitudinal.sh``, which finds
+the interpreter::
 
-    python src/t1prep/realign_longitudinal.py \
+    python -m t1prep.realign_longitudinal \
         --inputs tp1.nii.gz tp2.nii.gz --out-dir out --save-resampled
-
-For convenience, the repository also provides a wrapper:
-
-    scripts/realign_longitudinal.sh --help
 """
 from __future__ import annotations
 
@@ -21,7 +18,6 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 # Command-line behaviour shared by every T1Prep tool: no argument prints the
@@ -43,7 +39,6 @@ class RigidRealignOutputs:
 
     reference_img: nib.Nifti1Image
     transforms: List[np.ndarray]  # world transforms applied to original affines
-    resampled_in_reference: Optional[List[np.ndarray]] = None
 
 
 def _rigid_matrix(params: np.ndarray) -> np.ndarray:
@@ -534,6 +529,11 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = ArgumentParser(
         prog="realign_longitudinal.sh",
         description="Rigid realignment of a longitudinal series to the first input (SPM-like).",
+        epilog=(
+            "Example (more robust sampling):\n"
+            "  realign_longitudinal.sh --inputs scan1.nii.gz scan2.nii.gz \\\n"
+            "      --out-dir /path/to/output --sample-strategy gradient"
+        ),
     )
     p.add_argument("--inputs", nargs="+", required=True, help="Input NIfTI images")
     p.add_argument("--out-dir", required=True, help="Directory for outputs")
@@ -578,16 +578,9 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=0.80,
         help="Quantile threshold for gradient sampling",
     )
-    p.add_argument(
-        "--device",
-        default="cpu",
-        help="Reserved (currently unused).",
-    )
     p.add_argument("--save-template", action="store_true", help="Save the reference volume (for parity)")
     p.add_argument("--save-resampled", action="store_true", help="Write resampled copies in reference space")
     p.add_argument("--update-headers", action="store_true", help="Only update headers with new affines")
-    p.add_argument("--set-zooms-from-sform", action="store_true", help="Copy pixdim from updated sform")
-    p.add_argument("--force-template-zooms", action="store_true", help="Use reference zooms even when updating headers")
     p.add_argument(
         "--inverse-consistent",
         action="store_true",
@@ -639,14 +632,9 @@ def _skullstrip_for_realign(
     dependencies unless requested.
     """
 
-    if not __package__:
-        # Run as a bare script, so there is no parent package to be relative to
-        src_dir = str(Path(__file__).resolve().parent.parent)
-        if src_dir not in sys.path:
-            sys.path.insert(0, src_dir)
-    from t1prep._segmentation import strip_skull
-    from t1prep.nn.models import prepare_model_files
-    from t1prep.nn.networks import Networks
+    from ._segmentation import strip_skull
+    from .nn.models import prepare_model_files
+    from .nn.networks import Networks
 
     prepare_model_files()
     networks = Networks()
@@ -717,9 +705,6 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> int:
                     "--out-dir or pass --out-subfolders."
                 )
 
-        template_zooms = None
-        if args.force_template_zooms:
-            template_zooms = tuple(float(v) for v in _voxel_sizes(ref_img.affine))
         for idx, (path, T) in enumerate(zip(args.inputs, outputs.transforms)):
             img = nib.load(path)
             data = np.asarray(img.get_fdata(), dtype=np.float32)
@@ -727,16 +712,6 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> int:
             new_affine = T @ img.affine
             header.set_sform(new_affine, code=1)
             header.set_qform(new_affine, code=1)
-            if args.set_zooms_from_sform:
-                try:
-                    header.set_zooms(tuple(float(v) for v in _voxel_sizes(new_affine)))
-                except Exception:
-                    pass
-            if template_zooms is not None:
-                try:
-                    header.set_zooms(template_zooms)
-                except Exception:
-                    pass
             # Save original data with modified header into out-dir, preserving the
             # original input filename (no 'r' prefix and no suffix).
             dest_dir = _dest_dir(args.out_dir, args.out_subfolders, idx)

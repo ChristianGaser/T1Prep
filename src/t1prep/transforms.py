@@ -21,7 +21,6 @@ from scipy.ndimage import map_coordinates
 __all__ = [
     "save_affine_itk_txt",
     "save_affines_itk_txt",
-    "load_affine_itk_txt",
     "save_deformation_spm",
     "save_deformation_h5",
 ]
@@ -72,39 +71,6 @@ def save_affines_itk_txt(affines_ras, out_path: str) -> None:
             fh.write("Transform: AffineTransform_float_3_3\n")
             fh.write("Parameters: " + " ".join(f"{v:.10g}" for v in params) + "\n")
             fh.write("FixedParameters: 0 0 0\n")
-
-
-def load_affine_itk_txt(path: str) -> np.ndarray:
-    """Read an ITK plain-text affine back into a 4x4 RAS matrix.
-
-    Args:
-        path: An ``#Insight Transform File V1.0`` file holding a single
-            affine or rigid transform.
-
-    Returns:
-        The 4x4 transform in RAS coordinates.
-
-    Raises:
-        ValueError: If the file carries no ``Parameters:`` line.
-    """
-    parameters = center = None
-    with open(path) as fh:
-        for line in fh:
-            if line.startswith("Parameters:"):
-                parameters = np.array(line.split(":", 1)[1].split(), dtype=np.float64)
-            elif line.startswith("FixedParameters:"):
-                center = np.array(line.split(":", 1)[1].split(), dtype=np.float64)
-    if parameters is None:
-        raise ValueError(f"No 'Parameters:' line in {path}")
-
-    matrix, translation = parameters[:9].reshape(3, 3), parameters[9:12]
-    center = np.zeros(3) if center is None or center.size < 3 else center[:3]
-    ras2lps = np.diag([-1.0, -1.0, 1.0])
-    out = np.eye(4)
-    out[:3, :3] = ras2lps @ matrix @ ras2lps
-    # ITK rotates about `center`; fold that back into a plain translation.
-    out[:3, 3] = ras2lps @ (center + translation - matrix @ center)
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -274,16 +240,8 @@ def _write_itk_composite(out_path: str, transforms) -> None:
             order.  ITK applies the queue back to front, so the transform that
             acts *first* is written last.
 
-    Raises:
-        ImportError: If ``h5py`` is not installed.
     """
-    try:
-        import h5py
-    except ImportError as exc:
-        raise ImportError(
-            "h5py is required to save deformation fields as HDF5. "
-            "Install it with: pip install h5py"
-        ) from exc
+    import h5py
 
     string_dtype = h5py.string_dtype(encoding="ascii")
 

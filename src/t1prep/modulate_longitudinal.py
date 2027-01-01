@@ -97,6 +97,7 @@ from .utils import get_filenames
 
 __all__ = [
     "ModulationOutputs",
+    "average_space_tissue",
     "modulate_longitudinal",
     "output_name",
     "resolve_inputs",
@@ -111,8 +112,6 @@ class ModulationOutputs:
     Attributes:
         modulated: One modulated tissue map per time point, on the MNI grid the
             ``y_`` fields are defined on.
-        shared_tissue: The shared tissue map in average space, i.e. this
-            pipeline's stand-in for CAT12's segmentation of the average.
         mni_affine: Grid-to-RAS affine of the MNI grid.
         native_volumes_mm3: Per time point, the integral of the modulated map.
             Modulation is volume preserving, so with ``tissue_source='timepoint'``
@@ -122,7 +121,6 @@ class ModulationOutputs:
     """
 
     modulated: List[np.ndarray]
-    shared_tissue: np.ndarray
     mni_affine: np.ndarray
     native_volumes_mm3: List[float]
 
@@ -616,17 +614,6 @@ def modulate_longitudinal(
         warped_on_mni.append(_sample_world(img, shared_y + step))
     shared_on_mni = np.mean(np.stack(warped_on_mni, axis=0), axis=0)
 
-    # The average-space map is reported for inspection only; nothing above
-    # depends on it.
-    avg_world = _world_grid(work_shape, work_affine)
-    warped_tissue = []
-    for img, disp_img in zip(tissue_imgs, disp_imgs):
-        disp_mm = np.asarray(disp_img.dataobj, dtype=np.float64)
-        if disp_mm.ndim == 5:
-            disp_mm = disp_mm[:, :, :, 0, :]
-        warped_tissue.append(_sample_world(img, avg_world + disp_mm))
-    shared_tissue = np.mean(np.stack(warped_tissue, axis=0), axis=0)
-
     voxel_mm3 = float(abs(np.linalg.det(mni_affine[:3, :3])))
     modulated, volumes = [], []
     for idx in range(n_tp):
@@ -654,10 +641,28 @@ def modulate_longitudinal(
 
     return ModulationOutputs(
         modulated=modulated,
-        shared_tissue=shared_tissue.astype(np.float32),
         mni_affine=mni_affine,
         native_volumes_mm3=volumes,
     )
+
+
+def average_space_tissue(
+    tissue_paths: Sequence[str], displacement_paths: Sequence[str]
+) -> nib.Nifti1Image:
+    """The mean tissue map of all time points in average space.
+
+    This pipeline's stand-in for CAT12's segmentation of the average, for
+    inspection only: :func:`modulate_longitudinal` does not use it.
+
+    Args:
+        tissue_paths, displacement_paths: As for :func:`modulate_longitudinal`.
+    """
+    warped = []
+    for tissue, displacement in zip(tissue_paths, displacement_paths):
+        disp_mm, affine = _load_deformation(displacement)
+        world = _world_grid(disp_mm.shape[:3], affine) + disp_mm
+        warped.append(_sample_world(nib.load(tissue), world))
+    return nib.Nifti1Image(np.mean(warped, axis=0).astype(np.float32), affine)
 
 
 # --------------------------------------------------------------------------- #
@@ -669,8 +674,39 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = ArgumentParser(
         prog="modulate_longitudinal.sh",
         description=(
-            "Modulate longitudinal tissue maps by their Jacobian (CAT12's ageing "
-            "model, without segmenting the average)."
+            "Turn the deformations of warp_longitudinal.sh into the modulated tissue maps a\n"
+            "longitudinal VBM analysis is run on, following CAT12's longitudinal models.\n"
+            "\n"
+            "Each time point keeps its own segmentation, as in CAT12, so individual anatomy\n"
+            "stays visible.  Shared is the spatial normalisation: the mean of the y_ fields\n"
+            "of all time points, which stands in for the warp of the average image to MNI\n"
+            "(the average itself is not segmented, the one deviation from CAT12).\n"
+            "\n"
+            "Models (--model), with CAT12's own output names:\n"
+            "  ageing      (default) longitudinal Jacobian, then spatial normalisation\n"
+            "              -> mwmwp1r<name>.nii   (modulated twice)\n"
+            "  plasticity  spatial normalisation only, anatomy assumed unchanged\n"
+            "              -> mwp1r<name>.nii     (modulated once)\n"
+            "The 'r' marks the realigned input, and keeps both apart from T1Prep's\n"
+            "cross-sectional mwp1<name>.nii in the same folder.  BIDS names carry\n"
+            "'_desc-long' instead, with '-modulated' doubled for ageing.\n"
+            "\n"
+            "Needs the native segmentations (T1Prep --p) and the displacements\n"
+            "(warp_longitudinal.sh --save-displacement)."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  # Let it find the files.  --mri-dirs hold T1Prep's outputs, --long-dirs\n"
+            "  # those of warp_longitudinal.sh, which lie beside the realigned volumes\n"
+            "  modulate_longitudinal.sh --mri-dirs out/mri out/mri \\\n"
+            "      --long-dirs data/mri data/mri --names tp1 tp2 \\\n"
+            "      --out-dir out/mri [--model plasticity] [--tissue-class WM]\n"
+            "\n"
+            "  # Name them\n"
+            "  modulate_longitudinal.sh --tissue p1tp1.nii p1tp2.nii \\\n"
+            "      --displacement tp1_desc-longDisplacement.nii tp2_desc-longDisplacement.nii \\\n"
+            "      --log-jacobian tp1_desc-longLogJacobian.nii tp2_desc-longLogJacobian.nii \\\n"
+            "      --deformation y_tp1.nii y_tp2.nii --out-dir /path/to/output"
         ),
     )
     p.add_argument(
@@ -840,7 +876,7 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> int:
         os.makedirs(args.out_dir, exist_ok=True)
         _, ext = _split_nifti_name(args.tissue[0])
         nib.save(
-            nib.Nifti1Image(outputs.shared_tissue, nib.load(args.log_jacobian[0]).affine),
+            average_space_tissue(args.tissue, args.displacement),
             os.path.join(args.out_dir, f"longitudinal_shared_tissue{ext}"),
         )
 

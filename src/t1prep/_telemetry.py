@@ -7,7 +7,7 @@ Unless the user opts out, T1Prep reports two things to its developers
 * ``scripts/T1Prep`` sends one event per call (with ``--multi``, one per file
   and processing step) with the T1Prep version, the operating system and CPU
   architecture, and the number of files that succeeded and failed
-  (``send_sentry`` in ``scripts/T1Prep_utils.sh``).
+  (:func:`report_counts`; ``t1prep-run`` and ``run_t1prep()`` do not).
 * ``t1prep.segment`` reports an unhandled exception, reduced to its type and
   the module, function and line of each stack frame.
 
@@ -25,10 +25,14 @@ processes they start, so the segmentation follows the orchestrator's choice.
 
 from __future__ import annotations
 
+import json
 import os
+import platform
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
-__all__ = ["NO_TRACK_ENV", "init_crash_reporting", "telemetry_enabled"]
+__all__ = ["NO_TRACK_ENV", "init_crash_reporting", "report_counts", "telemetry_enabled"]
 
 NO_TRACK_ENV = "T1PREP_NO_TRACK"
 
@@ -158,3 +162,39 @@ def init_crash_reporting() -> bool:
     except Exception:
         return False
     return True
+
+
+def report_counts(succeeded: int, failed: int) -> None:
+    """Report how many images a call of ``scripts/T1Prep`` processed.
+
+    One event for the call, and a second one of level ``error`` if images
+    failed.  Nothing else is sent than the version, the system and the two
+    numbers; a failure here never stops the pipeline.
+    """
+    if not telemetry_enabled():
+        return
+    from . import __version__
+
+    events = [("info", f"T1Prep run: {succeeded} succeeded, {failed} failed")]
+    if failed:
+        events.append(("error", f"T1Prep: {failed} file(s) failed to process"))
+    host, project = SENTRY_DSN.split("@")[1].split("/")
+    for level, message in events:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        event = {
+            "event_id": uuid.uuid4().hex, "timestamp": now, "platform": "other",
+            "release": __version__, "level": level, "logger": "t1prep", "message": message,
+            "tags": [["version", __version__],
+                     ["system", f"{platform.system()}-{platform.machine()}"]],
+            "extra": {"n_success": succeeded, "n_errors": failed},
+        }
+        head = {"event_id": event["event_id"], "dsn": SENTRY_DSN, "sent_at": now}
+        try:
+            import requests
+
+            requests.post(f"https://{host}/api/{project}/envelope/", timeout=3,
+                          headers={"Content-Type": "application/x-sentry-envelope"},
+                          data="\n".join(json.dumps(part) for part in
+                                         (head, {"type": "event"}, event)))
+        except Exception:
+            return

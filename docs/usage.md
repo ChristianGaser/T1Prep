@@ -61,8 +61,10 @@ T1Prep --help     # every option, in full
 
 The built-in settings are those of the defaults file (`T1Prep_defaults.txt`;
 another one with `--defaults <FILE>`). The options on the command line are
-applied on top of it, in the order given. The two presets can be set there as
-well: `fast=1` and `fmriprep=1` mean what `--fast` and `--fmriprep` mean.
+applied on top of it. The two presets `--fast` and `--fmriprep` (in the file
+`fast=1` and `fmriprep=1`) change the defaults: any other option counts,
+before or after them. `T1Prep --fast --hemi` is fast and keeps the label maps
+of the hemispheres.
 
 With several images `T1Prep` exits with a non-zero status when any image
 failed, in the volume or in the surface phase.
@@ -76,7 +78,7 @@ Longitudinal / advanced flags:
 - `--long-data <FILE>`: process `<FILE>`, the longitudinally realigned copy of the input (as `process_longitudinal.sh` passes it), instead of the input, while output folders and names still follow the input file. Takes exactly one input file.
 - `--no-atlas`: skip the volume atlases, i.e. the ROI volumes (overrides the defaults file). The surface atlases are not affected.
 - `--no-atlas-surf`: skip the surface atlases (overrides the defaults file).
-  In `T1Prep` the options apply in the order given, so the last of `--atlas` and `--no-atlas` (or of `--atlas-surf` and `--no-atlas-surf`) counts; in `t1prep-run` the `--no-…` option always wins.
+  Given together with `--atlas` (or `--atlas-surf`), the last one counts in `T1Prep` and the `--no-…` option in `t1prep-run`.
 - `--hemi`: keep the hemispheric partitions of the label map (`mri/lh.seg.*`, `mri/rh.seg.*`; with `--bids` `*_hemi-L_seg.*`, `*_hemi-R_seg.*`). Surface estimation creates them as its input and removes them afterwards unless `--hemi` or `--debug` is given; after a failed surface estimation they stay. To run the surfaces later with `--no-seg`, write them with `--no-surf --hemi` first.
 
 Segmentation refinement:

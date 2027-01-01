@@ -350,7 +350,8 @@ class TestTheWrappersUseIt(unittest.TestCase):
         for name in WRAPPERS:
             with self.subTest(script=name):
                 text = (_ROOT / "scripts" / name).read_text()
-                self.assertIn("activate_t1prep_env", text)
+                # run_t1prep_module calls it
+                self.assertRegex(text, "activate_t1prep_env|run_t1prep_module")
                 self.assertNotIn('ENV_DIR="$PROJECT_DIR/env"', text)
 
     def test_every_wrapper_answers_version_with_the_release(self):

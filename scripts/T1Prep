@@ -12,8 +12,8 @@
 # FUNCTIONS: 
 # - main: The main function that executes the preprocessing steps.
 # - parse_args: Parses the command line arguments.
-# - surface_estimation: Create cortical surfaces
-# - process: Performs the preprocessing steps on each input file.
+# - process: Distributes the images over several jobs (--multi), or passes them
+#   and every setting on to t1prep.t1prep, which does the work.
 #
 # ______________________________________________________________________
 #
@@ -32,8 +32,6 @@
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 seed=0
-count=0
-end_count=1
 
 # Load additional defaults.  Source-tree layout keeps the file at the repo root
 # (scripts/../); an installed venv ships it next to the scripts in bin/ (via the
@@ -46,8 +44,6 @@ fi
 
 # Use some external functions
 source "${script_dir}/T1Prep_utils.sh"
-progress_bar="${script_dir}/progress_bar_multi.sh"
-
 
 # ----------------------------------------------------------------------
 # Run main
@@ -88,10 +84,8 @@ main()
   if ! [[ "${min_memory}" =~ ^[0-9]+$ ]]; then min_memory=10; fi
 
   # Telemetry is off after --no-track, track=0 (or none) in the defaults file,
-  # or T1PREP_NO_TRACK=1 / DO_NOT_TRACK=1; exporting the choice switches off
-  # the crash report of the Python processes started below as well
-  if ! [[ "${track}" =~ ^[0-9]+$ ]] || ! telemetry_allowed; then track=0; fi
-  if [ "${track}" -eq 0 ]; then export T1PREP_NO_TRACK=1; fi
+  # or T1PREP_NO_TRACK=1 / DO_NOT_TRACK=1: t1prep._telemetry asks for these two
+  if ! [[ "${track}" =~ ^[1-9]$ ]]; then export T1PREP_NO_TRACK=1; fi
 
   if [[ "$multi" -ne -2 ]]; then
     logo
@@ -163,7 +157,7 @@ apply_fmriprep_preset()
 parse_args()
 {
   local optname optarg
-  local _arg _args=() _k
+  local _arg _args=() _k _fast=0 _fmriprep=0
 
   # "--opt=value" means "--opt value"
   for _arg in "$@"; do
@@ -174,15 +168,18 @@ parse_args()
   done
   set -- ${_args[@]+"${_args[@]}"}
 
-  # Load the defaults file before any other option.  The values of the other
-  # options are skipped: a value that reads "--defaults" must not make us
-  # source the word after it (a front end passes form values through here).
+  # Load the defaults file and apply the presets before any other option.  The
+  # values of the other options are skipped: a value that reads "--defaults"
+  # must not make us source the word after it (a front end passes form values
+  # through here).
   for ((_k = 1; _k <= $#; _k++)); do
     case "${!_k}" in
       --defaults | --default)
         _k=$((_k + 1))
         cfg="${!_k}"
         ;;
+      --fast) _fast=1 ;;
+      --fmriprep) _fmriprep=1 ;;
       *)
         if takes_value "${!_k}"; then _k=$((_k + 1)); fi
         ;;
@@ -190,14 +187,11 @@ parse_args()
   done
   source "${cfg}"
 
-  # A preset asked for in the defaults file is applied as its option is.
-  # ("fast=1" was never read, and "fmriprep=1" only switched the fsLR
-  # registration on, without the names, outputs and compression --fmriprep
-  # stands for.)  Before the command line is read, so an option given there
-  # still has the last word; fast first, because --fmriprep needs the
-  # spherical registration --fast switches off.
-  if [ "${fast:-0}" = 1 ]; then apply_fast_preset; fi
-  if [ "${fmriprep:-0}" = 1 ]; then apply_fmriprep_preset; fi
+  # A preset changes the defaults, whether it comes from the file or the
+  # command line: any other option counts, before or after it.  fast first,
+  # because --fmriprep needs the spherical registration --fast switches off.
+  if [ "${fast:-0}" = 1 ] || [ ${_fast} -eq 1 ]; then apply_fast_preset; fi
+  if [ "${fmriprep:-0}" = 1 ] || [ ${_fmriprep} -eq 1 ]; then apply_fmriprep_preset; fi
 
   # Defaults for new skull-strip flags (may be absent in defaults file)
   skullstrip_only=${skullstrip_only:-0}
@@ -320,9 +314,8 @@ parse_args()
       --save-h5)
         save_h5=1
         ;;
-      --fmriprep)
-        apply_fmriprep_preset
-        ;;
+      --fast | --fmriprep)
+        ;;                      # applied above
       --gz)
         nii_ext='nii.gz'
         ;;
@@ -403,9 +396,6 @@ parse_args()
       --verbose)
         verbose=1
         ;;
-      --fast)
-        apply_fast_preset
-        ;;
       --help | -h | -help | --h)
         help
         exit 0
@@ -456,19 +446,9 @@ parse_args()
   fi
 
   if [[ "${skullstrip_only}" -eq 1 ]]; then
-    # Skull stripping only: run volume pipeline step to produce skullstrip outputs and stop.
+    # Skull stripping only: the volume stage writes its outputs and stops
     estimate_seg=1
     estimate_surf=0
-    estimate_spherereg=0
-    save_hemi=0
-  fi
-
-  # We always need hemispheric maps for surface estimation; keep_hemi
-  # remembers whether they were asked for (--hemi), as the surface pipeline
-  # removes them otherwise
-  keep_hemi=${save_hemi:-0}
-  if [ "$estimate_surf" -eq 1 ]; then
-    save_hemi=1
   fi
 
   # The Python steps read the backend from the environment, and so do the
@@ -478,61 +458,11 @@ parse_args()
 }
 
 # ----------------------------------------------------------------------
-# Surface estimation
-# ----------------------------------------------------------------------
-
-surface_estimation() 
-{  
-  local bname=$1
-  local side=$2
-  local mri_dir=$3
-  local surf_dir=$4
-  local estimate_spherereg=$5
-  local multi=$6
-  local nii_ext=$7
-
-  # Share the progress-bar count file between hemispheres
-  local _count_file="${report_log%.log}.count"
-  # File should already have been initialised by the outer loop before the
-  # hemisphere processes were launched; create it here only as a safety fallback.
-  [[ -f "${_count_file}" ]] || echo "${count}" > "${_count_file}"
-  ${python} -m t1prep.surface_estimation \
-      --bname "${bname}" --side "${side}" \
-      --mri-dir "${mri_dir}" --surf-dir "${surf_dir}" \
-      --estimate-spherereg "${estimate_spherereg}" \
-      --save-pial-white "${save_pial_white}" \
-      --pre-fwhm "${pre_fwhm}" \
-      --median-filter "${median_filter}" \
-      --vessel "${vessel}" \
-      --amap "${use_amap}" \
-      --correct-folding "${correct_folding}" \
-      --debug "${debug}" \
-      --multi "${multi}" \
-      --nii-ext "${nii_ext}" \
-      --names-tsv "${name_file}" \
-      --bids-naming "${use_bids_naming}" \
-      --report-log "${report_log}" \
-      --surf-templates-dir "${surf_templates_dir}" \
-      --atlas-templates-dir "${atlas_templates_dir}" \
-      --fslr-templates-dir "${fslr_templates_dir}" \
-      --atlas-surf "${atlas_surf}" \
-      --initial-surface "${initial_surface:-}" \
-      --fmriprep "${fmriprep:-0}" \
-      --progress-bar "${progress_bar}" \
-      --progress-count-file "${_count_file}" \
-      --progress-end-count "${end_count}" \
-      --progress-start-count "${count}" \
-      --verbose "${verbose:-0}"
-  return $?
-}
-
-# ----------------------------------------------------------------------
 # Process data
 # ----------------------------------------------------------------------
 
 process()
 {
-  errors=0
   SIZE_OF_ARRAY="${#ARRAY[@]}"
   if ! [[ "${multi}" =~ ^-?[0-9]+$ ]]; then multi=-1; fi
   if [[ "$SIZE_OF_ARRAY" -lt 2 && "$multi" -ne -2 ]]; then
@@ -620,481 +550,64 @@ process()
     exit $status
   fi
 
-  # Don't use colored text in parallelization (for clearer log-file)
-  if [[ "$multi" -eq -2 ]]; then
-    UNDERLINE=""
-    BOLD=""
-    NC=""
-    CYAN=""
-    PINK=""
-    RED=""
-    YELLOW=""
-    BLUE=""
-    WHITE=""
-    GREEN=""
-    BLACK=""
-  fi
-  
-  i=0
-  j=0
-  while [ "$i" -lt "$SIZE_OF_ARRAY" ]; do
-
-    # Check whether absolute or relative names were given
-    if [ ! -f "${ARRAY[$i]}" ]; then
-      if [ -f "${pwd}/${ARRAY[$i]}" ]; then
-        FILE="${pwd}/${ARRAY[$i]}"
-      fi
-    else
-      FILE="${ARRAY[$i]}"
-    fi
-
-  # Do not mangle spaces; always quote variables instead
-
-    # Check whether processed files exist if no-overwrite flag is used
-    processed=""
-    if [ -n "${no_overwrite}" ]; then
-
-      # Output folders are always derived from the original input file.
-      get_output_folder "$FILE"
-      if already_processed "${outdir0}" "${bname}" "${no_overwrite}" "${use_bids_naming}"; then
-        processed=1
-      fi
-    fi
-    
-    if [ -z "${processed}" ]; then
-      ARRAY2[$j]="$FILE"
-      ((j++))
-    else
-      echo Skip processing of "${FILE}"
-    fi
-    ((i++))
-  done
-  
-  
-  i=0
-  SIZE_OF_ARRAY="${#ARRAY2[@]}"
-  
-  # Exit if no files could be found for processing
-  if [ "$SIZE_OF_ARRAY" -eq 0 ]; then
-    exit 0
-  fi
-
-  # Set overall starting time
-  start0=$(date +%s)
-
-  # Source-tree mode: activate the project-managed venv.  Installed mode is
-  # already inside a venv (pip dropped this script there), so do nothing.
+  # One image after the other, here or as a job of parallelize (--multi -2):
+  # t1prep.t1prep does it, as t1prep-run.  Every setting of the defaults file
+  # and the command line is passed on; the interpreter is split into words
   if [ "${T1PREP_INSTALLED:-0}" -ne 1 ]; then
     if [ ! -f "${T1prep_env}/bin/activate" ]; then
-      echo "${RED}Virtual environment not found at ${T1prep_env}. Run the script once without --no-overwrite to set it up.${NC}" >&2
+      echo "${RED}Virtual environment not found at ${T1prep_env}. Run the script once to set it up.${NC}" >&2
       exit 1
     fi
     source "${T1prep_env}/bin/activate"
+    export PYTHONPATH="${root_dir}/src${PYTHONPATH:+:${PYTHONPATH}}"
   fi
+  local -a cmd
+  read -r -a cmd <<< "${python}"
+  cmd+=(-m t1prep.t1prep --count-images)
+  cmd+=(--seed "${seed}" --vessel "${vessel}" --pre-fwhm "${pre_fwhm}")
+  cmd+=(--median-filter "${median_filter}" --atlas "${atlas_vol}" --atlas-surf "${atlas_surf}")
+  [ -n "${outdir:-}" ] && cmd+=(--out-dir "${outdir}")
+  [ -n "${long_data:-}" ] && cmd+=(--long-data "${long_data}")
+  [ -n "${initial_surface:-}" ] && cmd+=(--initial-surface "${initial_surface}")
+  [ -n "${no_overwrite:-}" ] && cmd+=(--no-overwrite "${no_overwrite}")
+  [ "${nii_ext}" = "nii.gz" ] && cmd+=(--gz)
+  [ "${multi}" -eq -2 ] && cmd+=(--quiet)
 
-  # The templates and atlases of the surfaces, downloaded on the first run:
-  # before the minutes of segmentation rather than after them
-  local fslr_templates_dir=""
-  if [ "${estimate_surf}" -eq 1 ]; then
-    surf_templates_dir=$(template_folder templates_surfaces_32k) || exit 1
-    atlas_templates_dir=$(template_folder atlases_surfaces_32k) || exit 1
-    if [ "${fmriprep:-0}" -eq 1 ]; then
-      fslr_templates_dir=$(template_folder templates_surfaces_fsLR) || exit 1
-    fi
-  fi
-
-  while [ "$i" -lt "$SIZE_OF_ARRAY" ]; do
-    
-    # Set starting time
-    start=$(date +%s)
-
-    FILE="${ARRAY2[$i]}"
-
-    # Output folders are always derived from the original input file.
-    get_output_folder "$FILE" # sets outdir0/use_subfolder/bname
-
-    # Check again: another job may have finished this subject meanwhile
-    if [ -n "${no_overwrite}" ] &&
-       already_processed "${outdir0}" "${bname}" "${no_overwrite}" "${use_bids_naming}"; then
-      echo Skip processing of "${FILE}"
-      ((i++))
-      continue
-    fi
-    
-    # Get output folders for surfaces and volumes
-    if [[ "${use_bids_naming}" -eq 1 || "${use_subfolder}" -eq 0 ]]; then  
-      mri_dir=${outdir0}
-      surf_dir=${outdir0}
-      report_dir=${outdir0}
-      label_dir=${outdir0}
+  # <variable> <option for 1> <option for 0>
+  local variable on off
+  while read -r variable on off; do
+    if [ "${!variable:-0}" -eq 1 ]; then
+      [ "${on}" = - ] || cmd+=("${on}")
     else
-      mri_dir=${outdir0}/mri
-      surf_dir=${outdir0}/surf
-      report_dir=${outdir0}/report
-      label_dir=${outdir0}/label
+      [ "${off}" = - ] || cmd+=("${off}")
     fi
-              
-    # Create output folders    
-    mkdir -p "${mri_dir}" "${report_dir}" "${label_dir}"
-    if [ "${estimate_surf}" -eq 1 ]; then
-      mkdir -p "${surf_dir}"
-    fi
-    
-    # Get filename for log file
-    code="Log_file"
-    if [[ $use_bids_naming -eq 1 ]]; then
-      name_columns=3  # 3rd column in Names.tsv
-    else
-      name_columns=2  # 2nd column in Names.tsv
-    fi
-    pattern=$(get_pattern "$code" "$name_columns")
-    # Create dynamic variables for filenames
-    value=$(substitute_pattern "$pattern" "" "" "" "")
-    # Assign the result to a variable named after the code
-    printf -v "${code}" '%s' "${value}"
+  done <<'END'
+fmriprep          --fmriprep        -
+use_bids_naming   --bids            -
+estimate_seg      -                 --no-seg
+estimate_surf     -                 --no-surf
+skullstrip_only   --skullstrip-only -
+skip_skullstrip   --skip-skullstrip -
+use_amap          --amap            -
+use_unified_seg   --unified-seg     -
+estimate_spherereg -                --no-sphere-reg
+save_pial_white   --pial-white      --no-pial-white
+correct_folding   -                 --no-correct-folding
+save_mwp          -                 --no-mwp
+save_wp           --wp              -
+save_rp           --rp              -
+save_p            --p               -
+save_csf          --csf             -
+save_hemi         --hemi            -
+save_lesions      --lesions         -
+save_h5           --save-h5         -
+retry             --retry           -
+debug             --debug           -
+verbose           --verbose         -
+END
 
-    # Save all output in log-file.  A run for the surfaces alone goes on with
-    # the log of the segmentation: --multi makes them in two phases
-    report_log=${report_dir}/${Log_file}
-    [ "${estimate_seg}" -eq 1 ] && : > "${report_log}"
-    echo "T1Prep version ${T1PREP_VERSION}" >> "${report_log}"
-    date >> "${report_log}"
-    echo "${os_type}" >> "${report_log}"
-    # Ask the pipeline's own device policy, so that T1PREP_DEVICE=cpu is not
-    # reported as MPS just because MPS happens to be available.
-    device=$(${python} -c "from t1prep._device import resolve_device; print(resolve_device()[0].type)" 2>/dev/null)
-    if [ -z "${device}" ]; then
-      device=cpu
-      cuda=$(${python} -c "import torch; print(torch.cuda.is_available())" 2>/dev/null)
-      mps=$(${python} -c "import torch; print(torch.backends.mps.is_available())" 2>/dev/null)
-      if [ "${cuda}" == "True" ]; then
-        device=cuda
-      elif [ "${mps}" == "True" ]; then
-        device=mps
-      fi
-    fi
-    case "${device}" in
-      cuda) echo "Use Cuda in Python" >> "${report_log}" ;;
-      mps)  echo "Use MPS in Python" >> "${report_log}" ;;
-      *)    echo "Use CPU in Python" >> "${report_log}" ;;
-    esac
-    if [ -n "${T1PREP_DEVICE:-}" ]; then
-      echo "T1PREP_DEVICE=${T1PREP_DEVICE}" >> "${report_log}"
-    fi
-    
-    # Print progress and filename
-    j=$((i + 1))
-    if [ "${multi}" -ne -2 ]; then
-      echo "${BOLD}----------------------------------------------------------${NC}"
-      if [ "${SIZE_OF_ARRAY}" -gt 1 ]; then
-        echo "${GREEN}${j}/${SIZE_OF_ARRAY} ${BOLD}Processing ${FILE}${NC}"
-      else
-        echo "${BOLD}Processing ${FILE}${NC}"
-      fi
-    fi
-
-    if [ -n "${long_data}" ]; then
-      input="$long_data"
-    else
-      input="$FILE"
-    fi
-
-    # Reset progress counters for this file
-    count=0
-    end_count=1
-
-    # Change number of commands if spherical registration is disabled
-    if [ "${estimate_surf}" -eq 1 ]; then
-      if [ "${estimate_spherereg}" -eq 1 ]; then
-        ((end_count+=6))
-        # fsLR registration replaces MSMSulc and only runs with --fmriprep
-        if [ "${fmriprep}" -eq 1 ]; then
-          ((end_count++))
-        fi
-      else
-        ((end_count+=4))
-      fi
-      if [ "${save_pial_white}" -eq 1 ]; then
-        ((end_count++))
-      fi
-    fi
-
-    # Number of end counts for progress_bar for volume segmentation
-    if [ "${estimate_seg}" -eq 1 ]; then
-      # STEPS in _segmentation.py; the unified segmentation strips no skull,
-      # and its deformation is part of it
-      local seg_steps=7
-      [ "${use_unified_seg:-0}" -eq 1 ] && seg_steps=5
-      [ "${skullstrip_only:-0}" -eq 1 ] && seg_steps=1
-      ((end_count+=seg_steps))
-      ((count+=seg_steps))
-    fi
-
-    # A front end that reads this output (t1prep-gui; it sets T1PREP_WEBUI,
-    # named after the web UI that came first) follows each phase on its own:
-    # there a header names the phase and its steps count from zero (the
-    # terminal keeps one bar).
-    # A step is announced when it starts, so each phase gets one step more,
-    # taken when it has finished: its last step does not read 100 % yet
-    frontend_phases=0
-    seg_end_count=${end_count}
-    if [[ -n "${T1PREP_WEBUI:-}" && "$multi" -ne -2 ]]; then
-      frontend_phases=1
-      seg_end_count=$((count + 1))
-    fi
-
-    # 1. Volume pipeline (t1prep.segment): skull-strip, segmentation, registration
-    # ----------------------------------------------------------------------
-    # Check for outputs from previous step
-    if [ -f "${input}" ]; then
-
-      # Use the module form so it works in both source-tree and installed
-      # mode (segment.py uses package-relative imports, which require running
-      # under the t1prep package — `${python} ${src_dir}/segment.py` would
-      # fail with "attempted relative import with no known parent package").
-      if [ "${T1PREP_INSTALLED:-0}" -ne 1 ]; then
-        export PYTHONPATH="${root_dir}/src:${PYTHONPATH}"
-      fi
-      # An argument list, not a string for eval: a file name with $(...) or
-      # backticks in it has to stay a file name.  The interpreter is split
-      # into words as before.
-      read -r -a cmd <<< "${python}"
-      cmd+=(-m t1prep.segment)
-      
-      # Append options conditionally
-      [ "${use_amap}" -eq 1 ] && cmd+=(--amap)
-      [ "${use_unified_seg:-0}" -eq 1 ] && cmd+=(--unified-seg)
-      [ "${save_mwp}" -eq 1 ] && cmd+=(--mwp)
-      [ "${save_wp}" -eq 1 ] && cmd+=(--wp)
-      [ "${save_rp}" -eq 1 ] && cmd+=(--rp)
-      [ "${save_p}" -eq 1 ] && cmd+=(--p)
-      [ "${nii_ext}" == "nii.gz" ] && cmd+=(--gz)
-      [ "${fmriprep}" -eq 1 ] && cmd+=(--save-fmriprep)
-      [ "${save_h5:-0}" -eq 1 ] && cmd+=(--save-h5)
-      [ "${save_lesions}" -eq 1 ] && cmd+=(--lesions)
-      [ "${use_bids_naming}" -eq 1 ] && cmd+=(--bids)
-      [ "${multi}" -ne -2 ] && cmd+=(--verbose)
-      [ "${debug}" -eq 1 ] && cmd+=(--debug)
-      # --surf writes the hemisphere label maps, which only the surfaces and
-      # --hemi use; warped and atlas outputs come without it
-      { [ "${estimate_surf}" -eq 1 ] || [ "${save_hemi}" -eq 1 ]; } && cmd+=(--surf)
-      [ "${save_csf}" -eq 1 ] && cmd+=(--csf)
-      [ "${skullstrip_only}" -eq 1 ] && cmd+=(--skullstrip-only)
-      [ "${skip_skullstrip}" -eq 1 ] && cmd+=(--skip-skullstrip)
-
-      cmd+=(--seed "${seed}" --vessel "${vessel}" --label-dir "${label_dir}")
-      # the outputs are named after the input file, also when --long-data
-      # stands for it: the surfaces look for that name
-      cmd+=(--input "${input}" --name "${bname}" --mri-dir "${mri_dir}")
-      cmd+=(--report-dir "${report_dir}" --atlas "${atlas_vol}" --count "${seg_end_count}")
-
-      # Execute the command and capture exit code
-      if [ "${estimate_seg}" -eq 1 ]; then
-        [ "${frontend_phases}" -eq 1 ] && echo "Volume Segmentation"
-        printf '%q ' "${cmd[@]}" >> "${report_log}"
-        echo >> "${report_log}"
-        # --verbose: the command on the console as well.  The surface steps
-        # print theirs themselves (surface_estimation --verbose).
-        if [ "${verbose:-0}" -eq 1 ]; then
-          printf '%q ' "${cmd[@]}"
-          echo
-        fi
-        # Take the status inside each branch: after a pipeline `$?` is the
-        # status of `tee`, which practically never fails, so a segmentation
-        # that died (e.g. on a signal) was recorded as a success and the
-        # retry below never fired.
-        if [[ "$multi" -ne -2 ]]; then
-          "${cmd[@]}"
-          seg_status=$?
-        else
-          "${cmd[@]}" 2>&1 | tee -a "${report_log}"
-          seg_status=${PIPESTATUS[0]}
-        fi
-
-        # Retry once on failure if retry is enabled
-        if [[ "$seg_status" -ne 0 && "${retry}" -eq 1 ]]; then
-          echo "Retrying segmentation for ${input}..." >> "${report_log}"
-          if [[ "$multi" -ne -2 ]]; then
-            echo "${YELLOW}Segmentation failed — retrying ${input}...${NC}"
-            "${cmd[@]}"
-            seg_status=$?
-          else
-            echo "--- Retrying: ${input} ---" 2>&1 | tee -a "${report_log}"
-            "${cmd[@]}" 2>&1 | tee -a "${report_log}"
-            seg_status=${PIPESTATUS[0]}
-          fi
-        fi
-      else
-        seg_status=0
-      fi
-
-      if [ "$seg_status" -ne 0 ]; then
-        if [[ -n "${T1PREP_WEBUI:-}" && "$multi" -ne -2 ]]; then
-          # A plain line: a front end must not read a 100 % bar as progress
-          echo "Segmentation failed"
-        elif [[ "$multi" -ne -2 ]]; then
-          # Use 1/1 so the single job bar renders without relying on end_count
-          "${progress_bar}" 1 "" 1 1 "Segmentation failed"
-        fi
-        ((i++))
-        ((errors++))
-        echo "Error in ${input}"
-        continue
-      fi
-      if [[ "${frontend_phases}" -eq 1 && "${estimate_seg}" -eq 1 ]]; then
-        "${progress_bar}" 1 "" "${seg_end_count}" "${seg_end_count}" "Volume segmentation finished"
-      fi
-
-    else
-      echo "${RED}ERROR: ${input} could not be found.${NC}" >&2
-      ((i++))
-      ((errors++))
-      continue
-    fi
-    
-    # Optionally extract surface
-    surf_status=0
-    if [ "${estimate_surf}" -eq 1 ]; then
-
-      # Set starting time
-      start_surf=$(date +%s)
-
-      if [ "${frontend_phases}" -eq 1 ]; then
-        echo "Surface Estimation"
-        end_count=$((end_count - count))
-        count=0
-      fi
-
-      # Reset count file before launching hemisphere processes so stale values
-      # from previous runs do not corrupt the progress bar percentage.
-      _surf_count_file="${report_log%.log}.count"
-      echo "${count}" > "${_surf_count_file}"
-        
-      # 2. Estimate thickness and percentage position maps for each hemisphere
-      # and extract cortical surface and call it as background process to
-      # allow parallelization
-      # ----------------------------------------------------------------------
-      # Check for outputs from previous step
-      pids=()
-      for side in left right; do
-        surface_estimation "$bname" $side "${mri_dir}" "${surf_dir}" $estimate_spherereg $multi "${nii_ext}" &
-        pids+=("$!")
-      done
-
-      surf_status=0
-      for pid in "${pids[@]}"; do
-        wait "$pid" || surf_status=1
-      done
-
-      # Retry once on failure if retry is enabled
-      if [[ "$surf_status" -ne 0 && "${retry}" -eq 1 ]]; then
-        echo "Retrying surface estimation for ${bname}..." >> "${report_log}"
-        if [[ "$multi" -ne -2 ]]; then
-          echo "${YELLOW}Surface estimation failed — retrying ${bname}...${NC}"
-        else
-          echo "--- Retrying surface estimation: ${bname} ---" 2>&1 | tee -a "${report_log}"
-        fi
-        pids=()
-        # Reset count file before retry
-        echo "${count}" > "${report_log%.log}.count"
-        for side in left right; do
-          surface_estimation "$bname" $side "${mri_dir}" "${surf_dir}" $estimate_spherereg $multi "${nii_ext}" &
-          pids+=("$!")
-        done
-        surf_status=0
-        for pid in "${pids[@]}"; do
-          wait "$pid" || surf_status=1
-        done
-      fi
-
-      # Both hemispheres are done: their measures go into the report, as
-      # t1prep-run puts them there
-      if [ "$surf_status" -eq 0 ]; then
-        merge_surface_report "${report_dir}" "${bname}"
-      fi
-
-      # The progress counter is shared between the two hemisphere processes;
-      # both have finished by now, so the file has done its job.
-      [ "${debug}" -eq 1 ] || rm -f "${_surf_count_file}"
-
-      # The hemisphere label maps were only the input of the surfaces: keep
-      # them with --hemi or --debug.  Removed here, not by surface_estimation,
-      # because each hemisphere reads the other one's map and a retry needs
-      # both.  After a failure they stay for a --no-seg rerun.
-      if [[ "$surf_status" -eq 0 && "${keep_hemi}" -eq 0 && "${debug}" -eq 0 ]]; then
-        hemi_pattern=$(get_pattern "Hemi_volume" "$name_columns")
-        hemis=(lh rh)
-        [ "${use_bids_naming}" -eq 1 ] && hemis=(L R)
-        if [ -n "${hemi_pattern}" ]; then
-          for hemi in "${hemis[@]}"; do
-            rm -f "${mri_dir}/$(substitute_pattern "$hemi_pattern" "$hemi" "" "" "")"
-          done
-        fi
-      fi
-
-      if [ "$surf_status" -ne 0 ]; then
-        if [[ -n "${T1PREP_WEBUI:-}" && "$multi" -ne -2 ]]; then
-          echo "Surface estimation failed"
-        elif [[ "$multi" -ne -2 ]]; then
-          # Use 1/1 so the single job bar renders without relying on end_count
-          "${progress_bar}" 1 "" 1 1 "Surface estimation failed"
-        fi
-        ((errors++))
-        echo "Error in ${bname}"
-      fi
-
-      end_surf=$(date +%s)
-      runtime=$((end_surf - start_surf))
-      echo "" >> "${report_log}"
-      echo "Execution time surface pipeline: ${runtime}s" >> "${report_log}"
-
-    fi # estimate_surf
-
-    # The last step: not count + 1, because the hemisphere processes count
-    # their steps in the shared count file, not in this shell's count
-    if [[ "$multi" -ne -2 && "${surf_status:-0}" -eq 0 ]]; then
-      "${progress_bar}" 1 "" "$end_count" "$end_count" "                     "
-    fi
-
-    # Print execution time per data set
-    end=$(date +%s)
-    runtime=$((end - start))
-    hours=$(($runtime / 3600))
-    min=$((($runtime / 60) % 60))
-    s=$(($runtime % 60))
-    overall="Finished after "
-    if [ $hours -gt 0 ]; then overall+="${hours}hrs "; fi
-    if [ $min -gt 0 ]; then overall+="${min}min "; fi
-    overall+="${s}s"
-
-    if [ "${estimate_surf}" -eq 1 ]; then
-      echo "${overall}" >> "${report_log}"
-    fi
-    
-    if [[ "$multi" -ne -2 ]]; then
-      echo "${GREEN}----------------------------------------------------------                                   ${NC}"
-      echo "${GREEN}${overall}${NC}"
-    fi
-      
-    ((i++))
-  done
-  
-  # Collect telemetry data
-  if [ "$track" -eq 1 ]; then
-    send_sentry $((SIZE_OF_ARRAY - errors)) $errors
-  fi
-  
-  # Print overall execution time for more than one data set
-  if [ "$SIZE_OF_ARRAY" -gt 1 ]; then
-    end0=$(date +%s)
-    runtime=$((end0-start0))
-    runtime="T1Prep finished after $(($runtime / 3600))hrs $((($runtime / 60) % 60))min $(($runtime % 60))s"
-    echo "${GREEN}${runtime}${NC}"  
-  fi
-  
-  # not the number itself: 256 failures would be a status of 0
-  exit $((errors > 0))
-
+  "${cmd[@]}" "${ARRAY[@]}"
+  exit
 }
 
 # ----------------------------------------------------------------------
@@ -1476,7 +989,7 @@ ${BOLD}${GREEN}Expert Options:${NC}
 
   --fast                      
       Skip spherical registration, atlas estimation, estimation of pial and white
-      surface and warped segmentation steps.
+      surface and warped segmentation steps, unless one of them is asked for.
   
 ${BOLD}${GREEN}Examples:${NC}
 ${BLUE}T1Prep --out-dir test_folder sTRIO*.nii${NC}

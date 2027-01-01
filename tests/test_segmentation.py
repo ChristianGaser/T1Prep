@@ -193,9 +193,11 @@ class TestSegment(unittest.TestCase):
         self.assertEqual(seen, ["Skull-stripping", "Hemispheres"])
         self.assertEqual(nets.release.call_count, 3)
 
-    def test_the_shell_counts_the_steps(self):
-        script = (_SRC.parent / "scripts" / "T1Prep").read_text()
-        self.assertIn(f"seg_steps={len(segmentation.STEPS)}\n", script)
+    def test_the_orchestrator_counts_the_steps(self):
+        from t1prep import t1prep
+
+        volume, _ = t1prep._steps(t1prep.Options())
+        self.assertEqual(volume, len(segmentation.STEPS))
 
     def test_templates_with_three_classes_are_refused(self):
         with (
@@ -380,7 +382,7 @@ class TestNetworks(unittest.TestCase):
     def test_where_the_networks_compute(self):
         """It decides which device the GPU lock is taken for."""
         mps = torch.device("mps")
-        with mock.patch.object(networks, "resolve_device", lambda: (mps, False)):
+        with mock.patch.object(networks, "resolve_device", lambda: mps):
             for backend, expected in (("torch", "mps"), ("tinygrad", "mps"), ("onnx", "cpu")):
                 with (
                     self.subTest(backend=backend),

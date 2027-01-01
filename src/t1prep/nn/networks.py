@@ -28,7 +28,7 @@ class Networks:
         self._backend = backend_name()
         #: Where the networks compute.
         self.device = (
-            torch.device("cpu") if self._backend in CPU_ONLY else resolve_device()[0]
+            torch.device("cpu") if self._backend in CPU_ONLY else resolve_device()
         )
         self._networks: dict = {}
 

@@ -9,39 +9,12 @@ measures.  This module resolves the file names, reports the steps to the log
 and the progress bar, and adds what is T1Prep's own: the extra outputs of
 ``--fmriprep`` and the sidecar the report is completed from.
 
-Invocation
-----------
-This module is normally driven from the T1Prep bash script::
+``t1prep.t1prep`` runs it once for each hemisphere, both at the same time::
 
-    python -m t1prep.surface_estimation \
-        --bname SUB \
-        --side left \
-        --mri-dir mri \
-        --surf-dir surf \
-        --estimate-spherereg 1 \
-        --save-pial-white 1 \
-        --pre-fwhm 1.0 \
-        --median-filter 2 \
-        --vessel 1 \
-        --amap 0 \
-        --correct-folding 0 \
-        --debug 0 \
-        --multi 1 \
-        --nii-ext nii.gz \
-        --names-tsv /path/to/Names.tsv \
-        --bids-naming 0 \
-        --report-log /path/to/report.log \
-        --surf-templates-dir /path/to/templates_surfaces_32k \
-        --atlas-templates-dir /path/to/atlases_surfaces_32k \
-        --atlas-surf "aparc_DK40,aparc_a2009s" \
-        --initial-surface "" \
-        --progress-bar /path/to/progress_bar_multi.sh \
-        --progress-count-file /path/to/.count \
-        --progress-end-count 12
-
-The bash side updates a count file in lock-step with the progress
-bar; this module increments the same file, so the bar works across the
-two hemisphere processes.
+    python -m t1prep.surface_estimation --bname SUB --side left \
+        --mri-dir mri --surf-dir surf --names-tsv Names.tsv \
+        --surf-templates-dir templates_surfaces_32k \
+        --atlas-templates-dir atlases_surfaces_32k [options]
 """
 from __future__ import annotations
 
@@ -58,25 +31,14 @@ from typing import Optional
 
 import numpy as np
 
-# ---------------------------------------------------------------------------
-# cat_surf imports
-# ---------------------------------------------------------------------------
 import cat_surf
 from cat_surf import cli as cs_cli
 
 from . import fslr, templates
 from .bids_derivatives import write_sidecar
 from .report import HIGH_FACTOR
+from .utils import BIDS_COLUMN, NameTable, ProgressBar
 
-# ---------------------------------------------------------------------------
-# Shared utilities (NameTable and ProgressBar live in utils to avoid duplication)
-# ---------------------------------------------------------------------------
-from .utils import NameTable, ProgressBar
-
-
-# ===========================================================================
-# Names.tsv / ProgressBar: imported from utils — see utils.py
-# ===========================================================================
 
 # ===========================================================================
 # Logging / step timing (mirrors run_cmd_log in utils.sh)
@@ -269,105 +231,175 @@ def write_curv(surface_file: str, output_file: str, fwhm: float = 5.0) -> None:
     cat_surf.write_values(output_file, cat_surf.smooth_heatkernel(v, f, curv, fwhm))
 
 
-# ===========================================================================
-# The main port
-# ===========================================================================
-
-def surface_estimation(
-    *,
-    bname: str,
-    side: str,
-    mri_dir: str,
-    surf_dir: str,
-    estimate_spherereg: int = 1,
-    save_pial_white: int = 1,
-    pre_fwhm: float = 1.0,
-    median_filter: int = 0,
-    vessel: int = 1,
-    amap: int = 0,
-    correct_folding: int = 0,
-    debug: int = 0,
-    multi: int = -1,
-    nii_ext: str = "nii.gz",
-    names_tsv: str,
-    bids_naming: int = 0,
-    report_log: Optional[str] = None,
-    surf_templates_dir: str,
-    atlas_templates_dir: str,
-    fslr_templates_dir: str = "",
-    atlas_surf: str = "",
-    initial_surface: str = "",
-    fmriprep: int = 0,
-    progress_bar_script: Optional[str] = None,
-    progress_count_file: Optional[str] = None,
-    progress_end_count: int = 0,
-    progress_start_count: int = 0,
-    shared_barrier_ref: int = 1,
-    show_steps: int = 0,
-) -> int:
-    """Make the surfaces of one hemisphere from its label map.
-
-    With *show_steps* every step and its run time are printed on the console
-    as they are written to the report log (``T1Prep --verbose``); the output
-    of the C library stays with *debug*.
-
-    Returns 0 on success and 1 without a label map; a step that fails raises.
-    """
-    log = _setup_logger(report_log, show_steps=bool(show_steps),
-                        prefix="lh: " if side == "left" else "rh: ")
-
-    # If mri_dir == surf_dir, the bash code uses "." for both; we cd into
-    # that directory.  Otherwise both are relative paths under base_dir.
-    if os.path.realpath(mri_dir) == os.path.realpath(surf_dir):
-        base_dir = mri_dir
-        mri_rel = "."
-        surf_rel = "."
-    else:
-        base_dir = os.path.dirname(mri_dir)
-        mri_rel = "mri"
-        surf_rel = "surf"
-    # a relative path is meant from where T1Prep was called
-    if initial_surface:
-        initial_surface = os.path.abspath(initial_surface)
-    cwd_prev = os.getcwd()
-    os.chdir(base_dir or ".")
-    try:
-        return _run(
-            log=log, report_log=report_log,
-            bname=bname, side=side,
-            mri=mri_rel, surf=surf_rel,
-            estimate_spherereg=estimate_spherereg,
-            save_pial_white=save_pial_white,
-            pre_fwhm=pre_fwhm, median_filter=median_filter,
-            vessel=vessel, amap=amap,
-            correct_folding=correct_folding, debug=debug, multi=multi,
-            nii_ext=nii_ext, names_tsv=names_tsv,
-            bids_naming=bids_naming,
-            surf_templates_dir=surf_templates_dir,
-            atlas_templates_dir=atlas_templates_dir,
-            fslr_templates_dir=fslr_templates_dir,
-            atlas_surf=atlas_surf,
-            initial_surface=initial_surface,
-            fmriprep=fmriprep,
-            shared_barrier_ref=shared_barrier_ref,
-            bar=ProgressBar(progress_bar_script, progress_end_count,
-                            progress_count_file,
-                            show=(multi != -2 and side == "left"),
-                            start_count=progress_start_count),
+def _write_intensities(path, pial_white: bool) -> None:
+    """Map the normalised T1w onto the surfaces (``--debug``)."""
+    surfaces = {"Mid_surface": "Intensity_Mid"}
+    if pial_white:
+        surfaces.update(Pial_surface="Intensity_Pial", WM_surface="Intensity_WM")
+    for surface, output in surfaces.items():
+        v, f = cat_surf.read_surface(path(surface))
+        values, _ = cat_surf.vol2surf(
+            path("mT1_volume"), v, f,
+            grid_start=0.0, grid_end=0.0, grid_steps=1,
+            map_func="mean",
         )
-    finally:
-        try:
-            os.chdir(cwd_prev)
-        except OSError as exc:
-            # The starting directory need not be reachable for the current
-            # user — a container WORKDIR owned by another uid is entered by
-            # the runtime while still privileged, so the process starts there
-            # but cannot return to it.  Surface estimation is finished by this
-            # point; failing here would discard a completed result.
-            log.warning(
-                "Could not restore working directory %s: %s", cwd_prev, exc
-            )
+        cat_surf.write_values(path(output), values)
 
+
+# ===========================================================================
+# What --fmriprep adds
+# ===========================================================================
+
+def _write_fmriprep_shapes(log: logging.Logger, path, verbose: bool) -> None:
+    """Write ``sulc``, ``curv`` and the inflated surface as fMRIPrep has them."""
+    with _run_step(log, "CAT_SurfCurvature (curvtype=11)", verbose=verbose):
+        # fMRIPrep's ``sulc`` mirrors FreeSurfer's ?h.sulc: average
+        # convexity in mm, positive in sulci.  That is curvtype 11 as
+        # is (CAT_SurfCurvature <surf> <out> 11 0 0 0); before cat-surf
+        # 1.1.1 it did not measure depth at all.  Against FreeSurfer's
+        # own sulc for sub-01 this gives Spearman 0.94 on the central
+        # surface, and 0.99 on recon-all's midthickness.
+        cs_cli.surf_curvature(
+            surface_file=path("Mid_surface"),
+            output_values_file=path("Sulc_shape"),
+            curvtype=11,
+            fwhm=0.0,
+            use_abs_values=False,
+            invert_values=False,
+        )
+    with _run_step(log, "CAT_SurfCurvature (curvtype=4, invert)", verbose=verbose):
+        # fMRIPrep's ``curv`` mirrors FreeSurfer's ?h.curv, which is the
+        # curvature of the white surface (see write_curv); without one
+        # (--no-pial, --fast) the central surface stands in.  Against
+        # FreeSurfer's own curv for sub-01 (cortex, vertices matched in T1w
+        # space) the white surface gives Spearman 0.95/0.94 (lh/rh), the
+        # central one 0.94/0.92, and FreeSurfer's sulcal tail (95th
+        # percentile +0.20 vs +0.21/+0.22; central +0.33/+0.35).  The gyral
+        # tail is heavier (5th percentile -0.51 vs -0.32), as it is with
+        # FreeSurfer's own estimator on this white surface: its gyral
+        # crowns are sharper.
+        curv_surface = path("WM_surface")
+        if not os.path.isfile(curv_surface):
+            curv_surface = path("Mid_surface")
+        write_curv(curv_surface, path("Curv_shape"))
+    with _run_step(log, "CAT_Surf2Sphere stop_at=2", verbose=verbose):
+        # Stopping the inflation short of a sphere is how the inflated
+        # surface is made -- it is *not* a midthickness any more (every
+        # vertex moves ~42 mm), so it must not be written back over
+        # Mid_surface, which fMRIPrep and the fsLR registration below both
+        # need.  ``Inflated_surface`` is the output fMRIPrep expects.
+        cs_cli.surf2sphere(
+            surface_file=path("Mid_surface"),
+            output_file=path("Inflated_surface"),
+            stop_at=2,
+            verbose=verbose,
+        )
+
+
+def _write_through_registration(
+    log: logging.Logger, bar: ProgressBar, path, template, fslr_dir: str,
+    fshemi: str, verbose: bool,
+) -> None:
+    """Write the cortex mask and the fsLR spheres of a registered hemisphere.
+
+    Args:
+        log, bar: Where the steps are reported.
+        path: Gives the file of a code of the name table.
+        template: Gives the file of a template of this hemisphere.
+        fslr_dir: Folder of the fsLR templates; empty: T1Prep's own.
+        fshemi: ``"lh"`` or ``"rh"``.
+        verbose: Show the output of the C library.
+    """
+    with _run_step(log, "CAT_SurfResample -label Fsavgmask", verbose=verbose):
+        # The mask is a per-vertex label file (not .annot) -- routed
+        # through the values resampler with label_interpolation=True.
+        cs_cli.surf_resample(
+            surface_file_or_None=template("central.freesurfer.gii"),
+            sphere_file_or_None=template("sphere.freesurfer.gii"),
+            target_sphere_file=path("Spherereg_surface"),
+            output_surface_file_or_None="NULL",
+            input_values_file=template("mask"),
+            output_values_file=path("Mask_label"),
+            label=True,
+        )
+    write_sidecar(
+        path("Mask_label"),
+        Type="ROI",
+        Sources=[os.path.abspath(path("Mid_surface"))],
+    )
+
+    # fsLR spheres.  fMRIPrep skips both its own fsLR registration and
+    # MSMSulc when it finds these, so they have to carry the exact BIDS
+    # entities -- see t1prep.fslr for what each one is.
+    fslr_dir = fslr_dir or str(templates.folder("templates_surfaces_fsLR"))
+    with _run_step(log, "fsLR project-unproject", verbose=verbose):
+        fslr.write_reg_sphere(
+            sphere_reg_file=path("Spherereg_surface"),
+            out_file=path("SphereregFsLR_surface"),
+            fslr_templates_dir=fslr_dir,
+            fsaverage_sphere_file=template("sphere.freesurfer.gii"),
+            fshemi=fshemi,
+        )
+    bar.step("fsLR registration")
+    with _run_step(log, "CAT_SurfSphericalDemon -> fsLR", verbose=verbose):
+        fslr.write_msm_sphere(
+            mid_surface_file=path("Mid_surface"),
+            reg_sphere_file=path("SphereregFsLR_surface"),
+            out_file=path("SphereregMSM_surface"),
+            fslr_templates_dir=fslr_dir,
+            fshemi=fshemi,
+            sphere_file=path("Sphere_surface"),
+            verbose=verbose,
+        )
+
+
+# ===========================================================================
+# Surface QA: glued sulci and the shape of the thickness distribution
+# ===========================================================================
+
+def _write_qa(log: logging.Logger, info: dict, fshemi: str, report_file: str,
+              sidecar: str) -> None:
+    """Write the quality measures of a hemisphere to the file *sidecar*.
+
+    Not straight into the report *report_file*: the two hemispheres run at the
+    same time and share it (:func:`t1prep.report.merge_surface_measures`).  A
+    file that cannot be written is a warning, not a failed run.
+    """
+    record = {
+        "hemi": fshemi,
+        "report_file": report_file,
+        "barrier_reference": info["barrier_reference"],
+        "barrier_reference_shared": info["barrier_reference_shared"],
+    }
+    if info["sphere_failed"]:
+        record["sphere_map_degree"] = info["sphere_map"]["degree"]
+        record["sphere_map_folded"] = info["sphere_map"]["folded"]
+    glued = info["glued_sulci"]
+    if glued is not None:
+        for key in ("glued_vertices", "glued_fraction", "n_vertices", "area"):
+            record[key] = glued[key]
+        log.info("Glued sulci: %d of %d vertices (%.3f%%)",
+                 glued["glued_vertices"], glued["n_vertices"],
+                 100.0 * glued["glued_fraction"])
+    shape = info["thickness_shape"]
+    if shape is not None:
+        for key in ("median", "upper_skewness", "high_fraction"):
+            record[f"thickness_{key}"] = shape[key]
+        if shape["upper_skewness"] is not None:
+            log.info("Thickness: median %.3f mm, upper skewness %.3f, "
+                     "%.2f%% above %.1fx median",
+                     shape["median"], shape["upper_skewness"],
+                     100.0 * shape["high_fraction"], HIGH_FACTOR)
+    try:
+        with open(sidecar, "w") as fh:
+            json.dump(record, fh, indent=2)
+    except OSError as exc:
+        log.warning("Surface QA sidecar not written: %s", exc)
+
+
+# ===========================================================================
+# The surfaces of one hemisphere
+# ===========================================================================
 
 def _initial_surface_of(path: str, fshemi: str, hemi: str) -> str:
     """The initial surface of a hemisphere, from the name of the left one.
@@ -385,326 +417,214 @@ def _initial_surface_of(path: str, fshemi: str, hemi: str) -> str:
     return os.path.join(folder, name)
 
 
-def _run(*, log, report_log, bname, side, mri, surf, estimate_spherereg,
-         save_pial_white, pre_fwhm, median_filter,
-         vessel, amap, correct_folding, debug, multi, nii_ext,
-         names_tsv, bids_naming, surf_templates_dir, atlas_templates_dir,
-         fslr_templates_dir,
-         atlas_surf, initial_surface, fmriprep, shared_barrier_ref,
-         bar) -> int:
+@contextmanager
+def _working_in(folder: str, log: logging.Logger):
+    """Work in *folder*, and return to the folder before.
 
-    # Hemisphere coding
-    fshemi = "lh" if side == "left" else "rh"
-    hemi = ("L" if side == "left" else "R") if bids_naming else fshemi
-    name_columns = 2 if bids_naming else 1   # 0-indexed: row[1] CAT12, row[2] BIDS
-    if bids_naming:
-        name_columns = 2  # column index 2 == BIDS
-    else:
-        name_columns = 1  # column index 1 == CAT12
+    libCAT writes the name a surface is saved under into the file.  With names
+    relative to the output folder it holds none of the folders above it.
+    """
+    previous = os.getcwd()
+    os.chdir(folder or ".")
+    try:
+        yield
+    finally:
+        try:
+            os.chdir(previous)
+        except OSError as exc:
+            # The starting directory need not be reachable for the current
+            # user — a container WORKDIR owned by another uid is entered by
+            # the runtime while still privileged, so the process starts there
+            # but cannot return to it.  Surface estimation is finished by this
+            # point; failing here would discard a completed result.
+            log.warning(
+                "Could not restore working directory %s: %s", previous, exc
+            )
 
-    names = NameTable(names_tsv)
 
-    def f(code: str) -> str:
-        return names.substitute(code, name_columns,
-                                bname=bname, hemi=hemi,
-                                nii_ext=nii_ext)
+def surface_estimation(
+    *,
+    bname: str,
+    side: str,
+    mri_dir: str,
+    surf_dir: str,
+    estimate_spherereg: int = 1,
+    save_pial_white: int = 1,
+    pre_fwhm: float = 2.0,
+    median_filter: int = 1,
+    vessel: int = 1,
+    amap: int = 0,
+    correct_folding: int = 1,
+    debug: int = 0,
+    quiet: int = 0,
+    nii_ext: str = "nii.gz",
+    names_tsv: str,
+    bids_naming: int = 0,
+    report_log: Optional[str] = None,
+    surf_templates_dir: str,
+    atlas_templates_dir: str,
+    fslr_templates_dir: str = "",
+    atlas_surf: str = "",
+    initial_surface: str = "",
+    fmriprep: int = 0,
+    progress_end_count: int = 0,
+    progress_start_count: int = 0,
+    show_steps: int = 0,
+) -> int:
+    """Make the surfaces of one hemisphere from its label map.
 
-    # Symbolic filename codes used by the bash function
-    codes = ("PBT_shape Area_shape Sulc_shape Curv_shape GMT_shape Mask_label "
-             "Hemi_volume mT1_volume PPM_volume GMT_volume Mid_surface "
-             "Pial_surface WM_surface Sphere_surface Spherereg_surface "
-             "SphereregFsLR_surface SphereregMSM_surface "
-             "Inflated_surface Intensity_Mid Intensity_Pial "
-             "Intensity_WM").split()
-    paths = {code: f(code) for code in codes}
+    With *show_steps* every step and its run time are printed on the console
+    as they are written to the report log (``T1Prep --verbose``); the output
+    of the C library stays with *debug*.
 
-    p = lambda d, c: os.path.join(d, paths[c])
-    hemi_vol = p(mri, "Hemi_volume")
-    if not os.path.exists(hemi_vol):
-        log.warning("No hemisphere volume for %s — skipping (%s)",
-                    side, hemi_vol)
-        return 1
-
-    # Freesurfer templates
-    Fsavg = os.path.join(surf_templates_dir, f"{fshemi}.central.freesurfer.gii")
-    Fsavgsphere = os.path.join(surf_templates_dir,
-                               f"{fshemi}.sphere.freesurfer.gii")
-    Fsavgmask = os.path.join(surf_templates_dir, f"{fshemi}.mask")
-
+    Returns 0 on success and 1 without a label map; a step that fails raises.
+    """
+    # The templates are named lh/rh, the outputs of --bids L/R
+    fshemi, other = ("lh", "rh") if side == "left" else ("rh", "lh")
+    bids_hemi = {"lh": "L", "rh": "R"}
     verbose = bool(debug)
+    log = _setup_logger(report_log, show_steps=bool(show_steps), prefix=f"{fshemi}: ")
+    # both hemispheres take the same steps at the same time
+    bar = ProgressBar(progress_end_count, progress_start_count,
+                      show=side == "left" and not quiet)
+    names = NameTable(names_tsv)
+    report_dir = os.path.abspath(os.path.dirname(report_log) if report_log else surf_dir)
+    if initial_surface:
+        initial_surface = os.path.abspath(initial_surface)
+    if os.path.realpath(mri_dir) == os.path.realpath(surf_dir):
+        base_dir, mri, surf = mri_dir, ".", "."
+    else:
+        base_dir, mri, surf = os.path.dirname(mri_dir), "mri", "surf"
 
-    # ---- Initial-surface hemisphere adaptation ----------------------------
-    init_surf = _initial_surface_of(initial_surface, fshemi, hemi)
-    if init_surf and not os.path.isfile(init_surf):
-        message = (f"Initial surface {init_surf} of the {side} hemisphere not found: "
-                   "the surface is made without it.")
-        log.info(message)
-        print(f"WARNING: {message}", file=sys.stderr)
-        init_surf = ""
+    def path(code: str, hemisphere: str = fshemi, atlas: str = "") -> str:
+        """The file of a *code* of the name table, from *base_dir*."""
+        return os.path.join(
+            mri if code.endswith("_volume") else surf,
+            names.substitute(code, BIDS_COLUMN if bids_naming else 1, bname=bname,
+                             hemi=bids_hemi[hemisphere] if bids_naming else hemisphere,
+                             atlas=atlas, nii_ext=nii_ext))
 
-    # =====================================================================
-    # Surfaces, thickness, sphere and atlases (CAT_SurfEstimate)
-    # =====================================================================
-    # Both hemispheres are gated by the mean of their reference thickness in
-    # the sulcal barrier of PBT.  They run as concurrent processes, so each
-    # estimates the reference of the other one as well; the estimate is
-    # deterministic, which makes both arrive at the same mean.
-    contra_vol = None
-    if shared_barrier_ref:
-        other_hemi = (("R" if side == "left" else "L") if bids_naming
-                      else ("rh" if fshemi == "lh" else "lh"))
-        contra_vol = os.path.join(mri, names.substitute(
-            "Hemi_volume", name_columns, bname=bname, hemi=other_hemi,
-            nii_ext=nii_ext))
+    def template(name: str) -> str:
+        """The file of a surface template of this hemisphere."""
+        return os.path.join(surf_templates_dir, f"{fshemi}.{name}")
+
+    with _working_in(base_dir, log):
+        hemi_vol = path("Hemi_volume")
+        if not os.path.exists(hemi_vol):
+            log.warning("No hemisphere volume for %s — skipping (%s)",
+                        side, hemi_vol)
+            return 1
+
+        init_surf = _initial_surface_of(initial_surface, fshemi, bids_hemi[fshemi])
+        if init_surf and not os.path.isfile(init_surf):
+            message = (f"Initial surface {init_surf} of the {side} hemisphere not found: "
+                       "the surface is made without it.")
+            log.info(message)
+            print(f"WARNING: {message}", file=sys.stderr)
+            init_surf = ""
+
+        # Both hemispheres are gated by the mean of their reference thickness in
+        # the sulcal barrier of PBT.  They run as concurrent processes, so each
+        # estimates the reference of the other one as well; the estimate is
+        # deterministic, which makes both arrive at the same mean.
+        contra_vol = path("Hemi_volume", other)
         if not os.path.exists(contra_vol):
             log.info("No contralateral hemisphere: its barrier reference is "
                      "not shared")
             contra_vol = None
 
-    outputs = {
-        "central_file": p(surf, "Mid_surface"),
-        "thickness_file": p(surf, "GMT_shape"),
-        "pbt_file": p(surf, "PBT_shape"),
-        "area_file": p(surf, "Area_shape"),
-    }
-    if save_pial_white:
-        outputs.update(pial_file=p(surf, "Pial_surface"),
-                       white_file=p(surf, "WM_surface"))
-    if estimate_spherereg:
-        # The shipped annots are named lh./rh., so the template lookup uses
-        # ``fshemi``; ``hemi`` is L/R under --bids and only belongs in the
-        # output filename.
-        atlas_names = [a.strip().strip("'")
-                       for a in (atlas_surf or "").split(",") if a.strip()]
-        outputs.update(
-            sphere_file=p(surf, "Sphere_surface"),
-            sphere_reg_file=p(surf, "Spherereg_surface"),
-            template_files=(Fsavg, Fsavgsphere),
-            annots=[(os.path.join(atlas_templates_dir,
-                                  f"{fshemi}.{atl}.annot"),
-                     os.path.join(surf, names.substitute(
-                         "ATLAS_label", name_columns, bname=bname, hemi=hemi,
-                         atlas=atl, nii_ext=nii_ext)))
-                    for atl in atlas_names],
-        )
-    if debug:
-        outputs.update(gmt_file=p(mri, "GMT_volume"),
-                       ppm_file=p(mri, "PPM_volume"))
-
-    bar.step("Calculate thickness")
-    with _ChainSteps(log, bar, init_surf, verbose=verbose) as steps:
-        info = cs_cli.surf_estimate(
-            hemi_vol, **outputs,
-            contra_file=contra_vol,
-            initial_surf_file=init_surf or None,
-            pre_fwhm=pre_fwhm,
-            median_filter=median_filter,
-            # sets the thickness correction of PBT, which compensates the
-            # border shift of the segmentation that made the label map
-            amap=bool(amap),
-            vessel=bool(vessel),
-            pial_white=bool(save_pial_white),
-            correct_folding=bool(correct_folding),
-            step=steps,
-            verbose=verbose,
-        )
-
-    if info["barrier_reference_shared"] is not None:
-        log.info("Barrier reference %.3f mm, shared with the other hemisphere "
-                 "%.3f mm", info["barrier_reference"],
-                 info["barrier_reference_shared"])
-    elif contra_vol is not None:
-        log.warning("No barrier reference from %s: this hemisphere is gated "
-                    "by its own", contra_vol)
-    # Every later step keeps the handles, and the sphere folds around each.
-    if info["euler"] != 2:
-        log.warning("Central surface is not genus 0: Euler characteristic "
-                    "%d (%d handles)", info["euler"], (2 - info["euler"]) // 2)
-
-    registered = bool(estimate_spherereg) and not info["sphere_failed"]
-    if info["sphere_failed"]:
-        # The inflation can fail on a valid genus-0 surface that is no longer
-        # brain-shaped, with gaps from a failed segmentation: the "sphere"
-        # is folded back onto itself.  Such a sphere cannot be registered, and
-        # everything that maps through the registration is left out.
-        bar.step("Spherical registration (skipped)")
-        log.warning("Spherical inflation failed, no spherical registration "
-                    "for this hemisphere: the sphere covers itself %.2f times "
-                    "with %.1f%% of its triangles flipped",
-                    info["sphere_map"]["degree"],
-                    100.0 * info["sphere_map"]["folded"])
-        # files of an earlier run would not belong to this surface
-        for code in ("SphereregFsLR_surface", "SphereregMSM_surface",
-                     "Mask_label"):
-            if os.path.exists(p(surf, code)):
-                os.remove(p(surf, code))
-                info["removed"].append(p(surf, code))
-    elif info["sphere_folds_kept"]:
-        log.warning("The sphere keeps folds that could not be removed")
-    for stale in info["removed"]:
-        log.warning("Removed %s of an earlier run", stale)
-
-    # =====================================================================
-    # Debug intensity mapping
-    # =====================================================================
-    if debug and os.path.exists(p(mri, "mT1_volume")):
-        with _run_step(log, "CAT_Vol2Surf debug intensity mapping", verbose=verbose):
-            for surf_name, out_key in [
-                ("Mid_surface", "Intensity_Mid"),
-                ("Pial_surface", "Intensity_Pial"),
-                ("WM_surface", "Intensity_WM"),
-            ]:
-                if out_key != "Intensity_Mid" and not save_pial_white:
-                    continue
-                v, fcs = cat_surf.read_surface(p(surf, surf_name))
-                values, _ = cat_surf.vol2surf(
-                    p(mri, "mT1_volume"), v, fcs,
-                    grid_start=0.0, grid_end=0.0, grid_steps=1,
-                    map_func="mean",
-                )
-                cat_surf.write_values(p(surf, out_key), values)
-
-    # =====================================================================
-    # fMRIPrep additions (CAT_SurfCurvature + extra Surf2Sphere + mask
-    # resampling) — fully in-process via cs_cli.
-    # =====================================================================
-    if fmriprep:
-        with _run_step(log, "CAT_SurfCurvature (curvtype=11)", verbose=verbose):
-            # fMRIPrep's ``sulc`` mirrors FreeSurfer's ?h.sulc: average
-            # convexity in mm, positive in sulci.  That is curvtype 11 as
-            # is (CAT_SurfCurvature <surf> <out> 11 0 0 0); before cat-surf
-            # 1.1.1 it did not measure depth at all.  Against FreeSurfer's
-            # own sulc for sub-01 this gives Spearman 0.94 on the central
-            # surface, and 0.99 on recon-all's midthickness.
-            cs_cli.surf_curvature(
-                surface_file=p(surf, "Mid_surface"),
-                output_values_file=p(surf, "Sulc_shape"),
-                curvtype=11,
-                fwhm=0.0,
-                use_abs_values=False,
-                invert_values=False,
+        outputs = {
+            "central_file": path("Mid_surface"),
+            "thickness_file": path("GMT_shape"),
+            "pbt_file": path("PBT_shape"),
+            "area_file": path("Area_shape"),
+        }
+        if save_pial_white:
+            outputs.update(pial_file=path("Pial_surface"),
+                           white_file=path("WM_surface"))
+        if estimate_spherereg:
+            atlas_names = [a.strip().strip("'")
+                           for a in (atlas_surf or "").split(",") if a.strip()]
+            outputs.update(
+                sphere_file=path("Sphere_surface"),
+                sphere_reg_file=path("Spherereg_surface"),
+                template_files=(template("central.freesurfer.gii"),
+                                template("sphere.freesurfer.gii")),
+                annots=[(os.path.join(atlas_templates_dir, f"{fshemi}.{atlas}.annot"),
+                         path("ATLAS_label", atlas=atlas))
+                        for atlas in atlas_names],
             )
-        with _run_step(log, "CAT_SurfCurvature (curvtype=4, invert)", verbose=verbose):
-            # fMRIPrep's ``curv`` mirrors FreeSurfer's ?h.curv, which is the
-            # curvature of the white surface (see write_curv); without one
-            # (--no-pial, --fast) the central surface stands in.  Against
-            # FreeSurfer's own curv for sub-01 (cortex, vertices matched in T1w
-            # space) the white surface gives Spearman 0.95/0.94 (lh/rh), the
-            # central one 0.94/0.92, and FreeSurfer's sulcal tail (95th
-            # percentile +0.20 vs +0.21/+0.22; central +0.33/+0.35).  The gyral
-            # tail is heavier (5th percentile -0.51 vs -0.32), as it is with
-            # FreeSurfer's own estimator on this white surface: its gyral
-            # crowns are sharper.
-            curv_surface = p(surf, "WM_surface")
-            if not os.path.isfile(curv_surface):
-                curv_surface = p(surf, "Mid_surface")
-            write_curv(curv_surface, p(surf, "Curv_shape"))
-        with _run_step(log, "CAT_Surf2Sphere stop_at=2", verbose=verbose):
-            # Stopping the inflation short of a sphere is how the inflated
-            # surface is made -- it is *not* a midthickness any more (every
-            # vertex moves ~42 mm), so it must not be written back over
-            # Mid_surface, which fMRIPrep and the fsLR registration below both
-            # need.  ``Inflated_surface`` is the output fMRIPrep expects.
-            cs_cli.surf2sphere(
-                surface_file=p(surf, "Mid_surface"),
-                output_file=p(surf, "Inflated_surface"),
-                stop_at=2,
+        if debug:
+            outputs.update(gmt_file=path("GMT_volume"),
+                           ppm_file=path("PPM_volume"))
+
+        bar.step("Calculate thickness")
+        with _ChainSteps(log, bar, init_surf, verbose=verbose) as steps:
+            info = cs_cli.surf_estimate(
+                hemi_vol, **outputs,
+                contra_file=contra_vol,
+                initial_surf_file=init_surf or None,
+                pre_fwhm=pre_fwhm,
+                median_filter=median_filter,
+                # sets the thickness correction of PBT, which compensates the
+                # border shift of the segmentation that made the label map
+                amap=bool(amap),
+                vessel=bool(vessel),
+                pial_white=bool(save_pial_white),
+                correct_folding=bool(correct_folding),
+                step=steps,
                 verbose=verbose,
             )
-        # The cortex mask is resampled through the registration, so a
-        # hemisphere whose inflation failed has none.
-        if registered:
-            with _run_step(log, "CAT_SurfResample -label Fsavgmask",
-                           verbose=verbose):
-                # Fsavgmask is a per-vertex label file (not .annot) -- routed
-                # through the values resampler with label_interpolation=True.
-                cs_cli.surf_resample(
-                    surface_file_or_None=Fsavg,
-                    sphere_file_or_None=Fsavgsphere,
-                    target_sphere_file=p(surf, "Spherereg_surface"),
-                    output_surface_file_or_None="NULL",
-                    input_values_file=Fsavgmask,
-                    output_values_file=p(surf, "Mask_label"),
-                    label=True,
-                )
-            write_sidecar(
-                p(surf, "Mask_label"),
-                Type="ROI",
-                Sources=[os.path.abspath(p(surf, "Mid_surface"))],
-            )
 
-        # fsLR spheres.  fMRIPrep skips both its own fsLR registration and
-        # MSMSulc when it finds these, so they have to carry the exact BIDS
-        # entities -- see t1prep.fslr for what each one is.
-        if estimate_spherereg and not registered:
-            bar.step("fsLR registration (skipped)")
-        if registered:
-            fslr_dir = fslr_templates_dir or str(
-                templates.folder("templates_surfaces_fsLR")
-            )
-            with _run_step(log, "fsLR project-unproject", verbose=verbose):
-                fslr.write_reg_sphere(
-                    sphere_reg_file=p(surf, "Spherereg_surface"),
-                    out_file=p(surf, "SphereregFsLR_surface"),
-                    fslr_templates_dir=fslr_dir,
-                    fsaverage_sphere_file=Fsavgsphere,
-                    fshemi=fshemi,
-                )
-            bar.step("fsLR registration")
-            with _run_step(log, "CAT_SurfSphericalDemon -> fsLR", verbose=verbose):
-                fslr.write_msm_sphere(
-                    mid_surface_file=p(surf, "Mid_surface"),
-                    reg_sphere_file=p(surf, "SphereregFsLR_surface"),
-                    out_file=p(surf, "SphereregMSM_surface"),
-                    fslr_templates_dir=fslr_dir,
-                    fshemi=fshemi,
-                    sphere_file=p(surf, "Sphere_surface"),
-                    verbose=verbose,
-                )
+        if info["barrier_reference_shared"] is not None:
+            log.info("Barrier reference %.3f mm, shared with the other hemisphere "
+                     "%.3f mm", info["barrier_reference"],
+                     info["barrier_reference_shared"])
+        elif contra_vol is not None:
+            log.warning("No barrier reference from %s: this hemisphere is gated "
+                        "by its own", contra_vol)
+        # Every later step keeps the handles, and the sphere folds around each.
+        if info["euler"] != 2:
+            log.warning("Central surface is not genus 0: Euler characteristic "
+                        "%d (%d handles)", info["euler"], (2 - info["euler"]) // 2)
 
-    # =====================================================================
-    # Surface QA: glued sulci and the shape of the thickness distribution
-    # =====================================================================
-    # Measured on the surface and thickness as shipped.  Written to a
-    # per-hemisphere sidecar rather than straight into the report: the two
-    # hemispheres run as concurrent subprocesses, and both resolve the same
-    # ``Report_file`` (see t1prep.report.merge_surface_measures).  QA must
-    # never fail the run.
-    qa_record = {
-        "hemi": fshemi,
-        "report_file": f("Report_file"),
-        "barrier_reference": info["barrier_reference"],
-        "barrier_reference_shared": info["barrier_reference_shared"],
-    }
-    if info["sphere_failed"]:
-        qa_record["sphere_map_degree"] = info["sphere_map"]["degree"]
-        qa_record["sphere_map_folded"] = info["sphere_map"]["folded"]
-    glued = info["glued_sulci"]
-    if glued is not None:
-        for key in ("glued_vertices", "glued_fraction", "n_vertices", "area"):
-            qa_record[key] = glued[key]
-        log.info("Glued sulci: %d of %d vertices (%.3f%%)",
-                 glued["glued_vertices"], glued["n_vertices"],
-                 100.0 * glued["glued_fraction"])
-    shape = info["thickness_shape"]
-    if shape is not None:
-        for key in ("median", "upper_skewness", "high_fraction"):
-            qa_record[f"thickness_{key}"] = shape[key]
-        if shape["upper_skewness"] is not None:
-            log.info("Thickness: median %.3f mm, upper skewness %.3f, "
-                     "%.2f%% above %.1fx median",
-                     shape["median"], shape["upper_skewness"],
-                     100.0 * shape["high_fraction"], HIGH_FACTOR)
-    try:
-        report_dir = os.path.dirname(report_log) if report_log else surf
-        os.makedirs(report_dir, exist_ok=True)
-        sidecar = os.path.join(report_dir, f"{bname}_glued-{fshemi}.json")
-        with open(sidecar, "w") as fh:
-            json.dump(qa_record, fh, indent=2)
-    except OSError as exc:
-        log.warning("Surface QA sidecar not written: %s", exc)
+        if info["sphere_failed"]:
+            # The inflation can fail on a valid genus-0 surface that is no longer
+            # brain-shaped, with gaps from a failed segmentation: the "sphere"
+            # is folded back onto itself.  Such a sphere cannot be registered, and
+            # everything that maps through the registration is left out.
+            bar.step("Spherical registration (skipped)")
+            log.warning("Spherical inflation failed, no spherical registration "
+                        "for this hemisphere: the sphere covers itself %.2f times "
+                        "with %.1f%% of its triangles flipped",
+                        info["sphere_map"]["degree"],
+                        100.0 * info["sphere_map"]["folded"])
+            # files of an earlier run would not belong to this surface
+            for code in ("SphereregFsLR_surface", "SphereregMSM_surface",
+                         "Mask_label"):
+                if os.path.exists(path(code)):
+                    os.remove(path(code))
+                    info["removed"].append(path(code))
+        elif info["sphere_folds_kept"]:
+            log.warning("The sphere keeps folds that could not be removed")
+        for stale in info["removed"]:
+            log.warning("Removed %s of an earlier run", stale)
 
-    return 0
+        if debug and os.path.exists(path("mT1_volume")):
+            with _run_step(log, "CAT_Vol2Surf debug intensity mapping", verbose=verbose):
+                _write_intensities(path, bool(save_pial_white))
+
+        if fmriprep:
+            _write_fmriprep_shapes(log, path, verbose)
+            if estimate_spherereg and info["sphere_failed"]:
+                bar.step("fsLR registration (skipped)")
+            elif estimate_spherereg:
+                _write_through_registration(
+                    log, bar, path, template, fslr_templates_dir, fshemi, verbose)
+
+        _write_qa(log, info, fshemi, os.path.basename(path("Report_file")),
+                  os.path.join(report_dir, f"{bname}_glued-{fshemi}.json"))
+        return 0
 
 
 # ===========================================================================
@@ -719,13 +639,13 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--surf-dir", required=True)
     ap.add_argument("--estimate-spherereg", type=int, default=1)
     ap.add_argument("--save-pial-white", type=int, default=1)
-    ap.add_argument("--pre-fwhm", type=float, default=1.0)
-    ap.add_argument("--median-filter", type=int, default=2)
+    ap.add_argument("--pre-fwhm", type=float, default=2.0)
+    ap.add_argument("--median-filter", type=int, default=1)
     ap.add_argument("--vessel", type=int, default=1)
     ap.add_argument("--amap", type=int, default=0)
-    ap.add_argument("--correct-folding", type=int, default=0)
+    ap.add_argument("--correct-folding", type=int, default=1)
     ap.add_argument("--debug", type=int, default=0)
-    ap.add_argument("--multi", type=int, default=-1)
+    ap.add_argument("--quiet", type=int, default=0, help="1: no progress bar")
     ap.add_argument("--nii-ext", default="nii.gz")
     ap.add_argument("--names-tsv", required=True)
     ap.add_argument("--bids-naming", type=int, default=0)
@@ -736,23 +656,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--atlas-surf", default="")
     ap.add_argument("--initial-surface", default="")
     ap.add_argument("--fmriprep", type=int, default=0)
-    ap.add_argument("--progress-bar", default=None,
-                    dest="progress_bar_script")
-    ap.add_argument("--progress-count-file", default=None)
     ap.add_argument("--progress-end-count", type=int, default=0)
     ap.add_argument("--progress-start-count", type=int, default=0)
     ap.add_argument("--verbose", dest="show_steps", type=int, default=0,
                     help="1: print every step and its run time on the "
                          "console as well (T1Prep --verbose)")
-    ap.add_argument("--shared-barrier-ref", type=int, default=1,
-                    help="Gate the sulcal barrier of both hemispheres with "
-                         "their mean reference thickness (default 1)")
-    # PBT is the only method left; 3 is kept for callers that still pass it
-    ap.add_argument("--thickness-method", type=int, choices=(3,),
-                    help=argparse.SUPPRESS)
-    args = ap.parse_args(argv)
-    del args.thickness_method
-    return args
+    return ap.parse_args(argv)
 
 
 def main(argv: Optional[list[str]] = None) -> int:

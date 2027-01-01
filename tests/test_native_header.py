@@ -17,6 +17,7 @@ from pathlib import Path
 
 import nibabel as nib
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
@@ -67,6 +68,27 @@ class TestTheNativeHeader(unittest.TestCase):
                         nib.as_closest_canonical(out).get_fdata(),
                         nib.as_closest_canonical(img).get_fdata(),
                     )
+
+    def test_with_flips_the_affine_follows_the_data(self):
+        # It did not: the public function returned a mirrored brain by default
+        for codes in self.CASES:
+            with self.subTest(codes=codes):
+                img = _input(codes)
+                vol, aff, hdr, _ = align_brain(
+                    img.get_fdata(), img.affine, img.header.copy(), np.eye(4))
+                self.assertEqual(nib.aff2axcodes(aff), ("R", "A", "S"))
+                self.assertTrue(_consistent(hdr, aff))
+                np.testing.assert_allclose(aff, nib.as_closest_canonical(img).affine)
+                np.testing.assert_array_equal(vol, nib.as_closest_canonical(img).get_fdata())
+
+    def test_a_strongly_oblique_scan_is_taken(self):
+        # Two voxel axes closest to the same world axis raised an IndexError
+        oblique = np.eye(4)
+        oblique[:3, :3] = Rotation.from_euler("xyz", [45, 35, 45], degrees=True).as_matrix()
+        img = nib.Nifti1Image(np.random.default_rng(0).random((5, 6, 7), np.float32), oblique)
+        _, aff, hdr, _ = align_brain(
+            img.get_fdata(), img.affine, img.header.copy(), np.eye(4), do_flip=0)
+        self.assertTrue(_consistent(hdr, aff))
 
     def test_outputs_written_through_deepbet_stay_consistent(self):
         for codes in self.CASES:

@@ -27,13 +27,9 @@ from t1prep.launch import options as opt  # noqa: E402
 _T1PREP = _ROOT / "scripts" / "T1Prep"
 _DEFAULTS = opt.load_defaults(_ROOT / "T1Prep_defaults.txt")
 
-# The variable of scripts/T1Prep that holds an option after parse_args, where
-# it is not the one the defaults file sets: parse_args turns save_hemi on for
-# the surfaces and remembers the user's wish in keep_hemi
-_AFTER_PARSING = {"hemi": "keep_hemi"}
+# The variables of scripts/T1Prep that hold the options after parse_args
 _VARIABLES = sorted(
-    {_AFTER_PARSING.get(item.key, item.variable) for item in opt.OPTIONS
-     if item.variable}
+    {item.variable for item in opt.OPTIONS if item.variable}
     | {"skullstrip_only", "skip_skullstrip", "fmriprep"})
 
 # Sourcing T1Prep defines its functions; main only runs when it is executed
@@ -89,7 +85,7 @@ class TestTheTableAgainstTheOrchestrator(unittest.TestCase):
         for item in opt.OPTIONS:
             if not item.variable or item.key in unused:
                 continue
-            variable = _AFTER_PARSING.get(item.key, item.variable)
+            variable = item.variable
             with self.subTest(option=item.key, arguments=arguments):
                 value = expected[item.key]
                 if item.kind == "atlas":

@@ -16,8 +16,6 @@ set +u
 source "$SCRIPT_DIR/T1Prep_utils.sh"
 set -u
 
-USE_AMAP=0
-
 OUT_DIR=""
 DRY_RUN=0
 DEBUG=0
@@ -336,52 +334,28 @@ process_subjects() {
         local first_tp="${subject_tp_paths[0]}"
         [[ -f "$first_tp" ]] || die "Input file not found: $first_tp"
 
-        # Derive output folder like scripts/T1Prep.
-        t1prep_output_folder_from_input "$first_tp" "${OUT_DIR:-}" "${T1PREP_VERSION}" "${USE_AMAP}"
-
-        local subject_root="$outdir0"
-        local mri_dir
-        local surf_dir
-        if [[ "${use_subfolder}" -eq 0 ]]; then
-            mri_dir="$outdir0"
-            surf_dir="$outdir0"
-        else
-            mri_dir="$outdir0/mri"
-            surf_dir="$outdir0/surf"
-        fi
-
-        # A BIDS 'anat/' layout (use_subfolder=0) has never worked here: the
-        # realigned copies would be written on top of the inputs, T1Prep would
-        # be handed '.' as --long-data, and the seeded surface would use 'lh.'
-        # where BIDS derivatives use '-L'.  Refuse up front rather than after
-        # minutes of skull-stripping.
-        if [[ "${use_subfolder}" -eq 0 ]]; then
-            die "BIDS 'anat/' input layout is not yet supported by the longitudinal pipeline (input: $first_tp). Copy the time points into a plain folder and rerun."
-        fi
-
-        mkdir -p "$mri_dir"
-
-        echo "Processing -> $subject_root"
-
-        local -a realign_cmd=(
-            "$REALIGN_SCRIPT"
-            --use-skullstrip
-            --inverse-consistent
-            --update-headers
-            --sample-strategy gradient
-            --inputs
-        )
-        # Add per-timepoint subfolders to avoid collisions for non-BIDS inputs
-        # We use the auto-generated timepoint labels (tp01, tp02, ...) as subfolder names
-        #local -a realign_subfolders=("${TIMEPOINT_ORDER[@]}")
-        realign_cmd+=("${subject_tp_paths[@]}")
-
-        for tp_idx in "${!TIMEPOINT_ORDER[@]}"; do
-            if [[ "${use_subfolder}" -eq 1 ]]; then
-                realign_subfolders[$tp_idx]=$(dirname "${subject_tp_paths[$tp_idx]}")"/mri"
-            else
-                realign_subfolders[$tp_idx]=$(dirname "${subject_tp_paths[$tp_idx]}")
+        # A BIDS 'anat/' layout has no mri/ and surf/ folders and has never
+        # worked here.  Refuse up front rather than after minutes of
+        # skull-stripping.
+        local tp_path
+        for tp_path in "${subject_tp_paths[@]}"; do
+            if [[ "$(basename "$(cd "$(dirname "$tp_path")" && pwd)")" == "anat" ]]; then
+                die "BIDS 'anat/' input layout is not yet supported by the longitudinal pipeline (input: $tp_path). Copy the time points into a plain folder and rerun."
             fi
+        done
+
+        # Derive output folder like scripts/T1Prep.
+        t1prep_output_folder_from_input "$first_tp" "${OUT_DIR:-}" "${T1PREP_VERSION}"
+        mkdir -p "$outdir0/mri"
+        echo "Processing -> $outdir0"
+
+        # The central surface of the first time point starts those of the others
+        local initial_surface="$outdir0/surf/lh.central.${bname}.gii"
+
+        # The realigned copies go to the mri folder beside each time point
+        local -a realign_subfolders=()
+        for tp_path in "${subject_tp_paths[@]}"; do
+            realign_subfolders+=("$(dirname "$tp_path")/mri")
         done
         # Safety for --update-headers: the realigned copy keeps the input's
         # basename, so its destination must never be the input's own folder.
@@ -426,23 +400,8 @@ process_subjects() {
                 "${WARP_ARGS[@]+"${WARP_ARGS[@]}"}"
         fi
 
-        # Compute Mid_surface filename for the first timepoint to use as initial surface
-        local first_tp_path="${subject_tp_paths[0]}"
-        local first_bname=$(basename "$first_tp_path")
-        first_bname="${first_bname%.nii.gz}"
-        first_bname="${first_bname%.nii}"
-        
-        # Determine BIDS naming and hemisphere notation like T1Prep does
-        local first_hemi_lh="lh"
-        local first_hemi_rh="rh"
-        if [[ "${outdir0}" == *"/derivatives/"* ]]; then
-            first_hemi_lh="-L"
-            first_hemi_rh="-R"
-        fi
-        
-        i=0
         for tp_idx in "${!TIMEPOINT_ORDER[@]}"; do
-            local tp_path="${subject_tp_paths[$tp_idx]}"
+            tp_path="${subject_tp_paths[$tp_idx]}"
 
             # Build T1Prep command cleanly
             local -a t1prep_cmd=("$T1PREP_CMD")
@@ -458,23 +417,13 @@ process_subjects() {
                 t1prep_cmd+=("${T1PREP_ARGS[@]}")
             fi
 
-            # Derive per-timepoint long-data location
-            local tp_long_data
-            if [[ "${use_subfolder}" -eq 0 ]]; then
-                tp_long_data="."
-            else
-                tp_long_data=$(dirname "$tp_path")"/mri/"$(basename "$tp_path")
-            fi
-            t1prep_cmd+=(--long-data "$tp_long_data" "$tp_path")
+            t1prep_cmd+=(--long-data "${realign_subfolders[$tp_idx]}/$(basename "$tp_path")" "$tp_path")
 
-            # For subsequent timepoints, seed with initial surface from tp01 and skip segmentation
-            if [[ "${i}" -gt 0 ]]; then
-                local initial_surf_lh="${surf_dir}/lh.central.${first_bname}.gii"
-                t1prep_cmd+=(--initial-surf "$initial_surf_lh")
+            if [[ "${tp_idx}" -gt 0 ]]; then
+                t1prep_cmd+=(--initial-surf "$initial_surface")
             fi
 
             run_step "${t1prep_cmd[@]}"
-            i=$((i + 1))  # ((i++)) is a failure at i=0, which ends the script under set -e
         done
 
         # Modulation closes the model: each time point's own tissue map is
@@ -485,16 +434,11 @@ process_subjects() {
         if [[ "$LONG_MODEL" != "plasticity" ]]; then
             local -a modulate_dirs=()
             local -a modulate_names=()
-            for tp_idx in "${!TIMEPOINT_ORDER[@]}"; do
-                local tp_path="${subject_tp_paths[$tp_idx]}"
+            for tp_path in "${subject_tp_paths[@]}"; do
                 # Ask T1Prep's own helper where that time point's outputs went,
                 # rather than reimplementing the derivation here.
-                t1prep_output_folder_from_input "$tp_path" "${OUT_DIR:-}" "${T1PREP_VERSION}" "${USE_AMAP}"
-                if [[ "${use_subfolder}" -eq 0 ]]; then
-                    modulate_dirs+=("$outdir0")
-                else
-                    modulate_dirs+=("$outdir0/mri")
-                fi
+                t1prep_output_folder_from_input "$tp_path" "${OUT_DIR:-}" "${T1PREP_VERSION}"
+                modulate_dirs+=("$outdir0/mri")
                 modulate_names+=("$bname")
             done
             # The tissue maps and y_ fields are in T1Prep's output folders, but

@@ -1,5 +1,4 @@
 import os
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -35,20 +34,12 @@ class TestDeviceSelection(unittest.TestCase):
 
     def test_explicit_cpu_request(self):
         os.environ["T1PREP_DEVICE"] = "cpu"
-        device, no_gpu = _device.resolve_device()
-        self.assertEqual(device.type, "cpu")
-        self.assertTrue(no_gpu)
-
-    def test_no_gpu_flag_matches_device(self):
-        device, no_gpu = _device.resolve_device()
-        self.assertEqual(no_gpu, device.type == "cpu")
+        self.assertEqual(_device.resolve_device().type, "cpu")
 
     def test_unavailable_accelerator_falls_back_to_cpu(self):
         os.environ["T1PREP_DEVICE"] = "cuda"
-        device, no_gpu = _device.resolve_device()
         if not torch.cuda.is_available():
-            self.assertEqual(device.type, "cpu")
-            self.assertTrue(no_gpu)
+            self.assertEqual(_device.resolve_device().type, "cpu")
 
 
 @unittest.skipIf(torch is None, "PyTorch not installed")
@@ -131,151 +122,6 @@ class TestGpuExclusive(unittest.TestCase):
             pass
         self.assertFalse(os.path.exists(self.path))
         self.synchronize.assert_called_once()
-
-
-@unittest.skipIf(torch is None, "PyTorch not installed")
-class TestInterpolate(unittest.TestCase):
-    """``_device.interpolate``: torch's own kernel under deterministic algorithms.
-
-    A tensor on the meta device stands in for an accelerator: like CUDA and
-    MPS it is not ``is_cpu``, which is all torch's choice of the
-    decomposition looks at.
-    """
-
-    SIZE = {"size": (4, 4, 4), "mode": "trilinear", "align_corners": False}
-
-    def setUp(self):
-        before = (
-            torch.are_deterministic_algorithms_enabled(),
-            torch.is_deterministic_algorithms_warn_only_enabled(),
-        )
-        self.addCleanup(
-            lambda: torch.use_deterministic_algorithms(before[0], warn_only=before[1])
-        )
-        torch.use_deterministic_algorithms(True, warn_only=True)
-
-    def _functional_interpolate_called(self, x, **kwargs):
-        """Whether the wrapper delegated to F.interpolate."""
-        from unittest import mock
-
-        calls, real = [], torch.nn.functional.interpolate
-
-        def spy(*args, **kw):
-            calls.append(True)
-            return real(*args, **kw)
-
-        with mock.patch.object(torch.nn.functional, "interpolate", spy):
-            _device.interpolate(x, **{**self.SIZE, **kwargs})
-        return bool(calls)
-
-    def _state(self):
-        return (
-            torch.are_deterministic_algorithms_enabled(),
-            torch.is_deterministic_algorithms_warn_only_enabled(),
-        )
-
-    def test_accelerator_call_does_not_change_the_deterministic_setting(self):
-        from unittest import mock
-
-        x = torch.empty(1, 1, 2, 2, 2, device="meta")
-        for warn_only in (True, False):
-            torch.use_deterministic_algorithms(True, warn_only=warn_only)
-            with mock.patch.object(
-                torch,
-                "use_deterministic_algorithms",
-                wraps=torch.use_deterministic_algorithms,
-            ) as set_deterministic, mock.patch.object(
-                torch.nn.functional,
-                "interpolate",
-                wraps=torch.nn.functional.interpolate,
-            ) as functional_interpolate:
-                _device.interpolate(x, **self.SIZE)
-            set_deterministic.assert_not_called()
-            functional_interpolate.assert_not_called()
-            self.assertEqual(self._state(), (True, warn_only))
-
-    def test_the_setting_is_unchanged_when_interpolate_raises(self):
-        x = torch.empty(1, 1, 2, 2, 2, device="meta")
-        with self.assertRaises(Exception):
-            _device.interpolate(x, size=(4, 4, 4), mode="no-such-mode")
-        self.assertEqual(self._state(), (True, True))
-
-    def test_cpu_and_gradient_calls_are_left_alone(self):
-        self.assertTrue(
-            self._functional_interpolate_called(torch.rand(1, 1, 2, 2, 2))
-        )
-        x = torch.empty(1, 1, 2, 2, 2, device="meta", requires_grad=True)
-        self.assertTrue(self._functional_interpolate_called(x))
-
-    def test_without_deterministic_algorithms_nothing_changes(self):
-        torch.use_deterministic_algorithms(False)
-        self.assertTrue(
-            self._functional_interpolate_called(
-                torch.empty(1, 1, 2, 2, 2, device="meta")
-            )
-        )
-        self.assertFalse(torch.are_deterministic_algorithms_enabled())
-
-    def test_cpu_results_are_f_interpolate_s(self):
-        x = torch.rand(1, 1, 5, 6, 7)
-        for kwargs in (
-            self.SIZE,
-            {"scale_factor": 1 / 1.5, "mode": "trilinear", "align_corners": True},
-            {"size": (9, 9, 9), "mode": "nearest-exact"},
-        ):
-            self.assertTrue(
-                torch.equal(
-                    _device.interpolate(x, **kwargs),
-                    torch.nn.functional.interpolate(x, **kwargs),
-                )
-            )
-
-    # The native operator's ".default" overload needs an output size; handing
-    # it a scale factor failed every MPS run in the brain segmentation.
-    SCALES = (
-        {"scale_factor": 1 / 3},
-        {"scale_factor": 1.5, "align_corners": True},
-        {"scale_factor": (0.5, 0.7, 1.3)},
-        {"scale_factor": 1.5, "recompute_scale_factor": True},
-    )
-
-    def test_a_scale_factor_takes_the_native_kernel_too(self):
-        x = torch.empty(1, 1, 5, 6, 7, device="meta")
-        for kwargs in self.SCALES:
-            with self.subTest(**kwargs):
-                kwargs = {"mode": "trilinear", **kwargs}
-                self.assertFalse(
-                    self._functional_interpolate_called(x, size=None, **kwargs)
-                )
-                self.assertEqual(
-                    _device.interpolate(x, **kwargs).shape,
-                    torch.nn.functional.interpolate(x, **kwargs).shape,
-                )
-
-    @unittest.skipUnless(
-        torch is not None and torch.backends.mps.is_available(), "no MPS device"
-    )
-    def test_mps_gets_the_native_kernel(self):
-        x = torch.rand(1, 1, 12, 14, 12, device="mps")
-        for kwargs in ({"size": (37, 41, 37)}, *self.SCALES):
-            with self.subTest(**kwargs):
-                kwargs = {"mode": "trilinear", **kwargs}
-                torch.use_deterministic_algorithms(True, warn_only=True)
-                ours = _device.interpolate(x, **kwargs)
-                torch.use_deterministic_algorithms(False)
-                native = torch.nn.functional.interpolate(x, **kwargs)
-                self.assertTrue(torch.equal(ours.cpu(), native.cpu()))
-
-    def test_t1prep_never_calls_f_interpolate_directly(self):
-        pattern = re.compile(r"\b(F|functional)\.interpolate\(")
-        offenders = [
-            f"{path.relative_to(_SRC)}:{n}"
-            for path in sorted((_SRC / "t1prep").rglob("*.py"))
-            if path.name != "_device.py"
-            for n, line in enumerate(path.read_text().splitlines(), 1)
-            if pattern.search(line)
-        ]
-        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":

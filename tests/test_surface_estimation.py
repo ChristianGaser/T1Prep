@@ -153,12 +153,12 @@ def test_bids_names_and_template_names(subject):
 
 def test_settings_are_passed_on(subject):
     subject.run(pre_fwhm=2.0, median_filter=1, amap=1, vessel=0,
-                correct_folding=1, shared_barrier_ref=0, debug=1)
+                correct_folding=0, debug=1)
     kw = subject.kwargs
     assert kw["pre_fwhm"] == 2.0 and kw["median_filter"] == 1
     assert kw["amap"] is True and kw["vessel"] is False
-    assert kw["correct_folding"] is True and kw["pial_white"] is True
-    assert kw["contra_file"] is None and kw["verbose"] is True
+    assert kw["correct_folding"] is False and kw["pial_white"] is True
+    assert kw["verbose"] is True
     assert kw["gmt_file"] and kw["ppm_file"]          # kept with --debug
 
 
@@ -299,17 +299,6 @@ def test_failed_inflation(subject):
     assert len(subject.labels) == 7
     assert subject.sidecar()["sphere_map_degree"] == 0.0
     assert subject.sidecar()["sphere_map_folded"] == 0.4887
-
-
-def test_thickness_method_is_accepted_as_the_only_one(capsys):
-    required = ["--bname", "a", "--side", "left", "--mri-dir", "m",
-                "--surf-dir", "s", "--names-tsv", "n",
-                "--surf-templates-dir", "t", "--atlas-templates-dir", "a"]
-    args = se._parse_args(required + ["--thickness-method", "3"])
-    assert not hasattr(args, "thickness_method")
-    with pytest.raises(SystemExit):
-        se._parse_args(required + ["--thickness-method", "1"])
-    assert "--thickness-method" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not hasattr(se.cat_surf, "surf_estimate"),

@@ -10,7 +10,7 @@ checks of ``--no-overwrite`` were wrong as well (one had the patterns
 swapped, the other a stray ``/``).
 """
 
-import json
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -27,10 +27,8 @@ if str(_SRC) not in sys.path:
 
 from t1prep import t1prep as orchestrator  # noqa: E402
 from t1prep._names import NameTable, name_file  # noqa: E402
-from t1prep.report import merge_surface_measures  # noqa: E402
 from t1prep.utils import get_filenames  # noqa: E402
 
-_UTILS = _ROOT / "scripts" / "T1Prep_utils.sh"
 
 
 class _InATempDir(unittest.TestCase):
@@ -87,6 +85,8 @@ class TestNoAtlasIsAboutTheVolumes(_InATempDir):
         with mock.patch.object(orchestrator.subprocess, "call", call), \
                 mock.patch.object(orchestrator.subprocess, "Popen", Process), \
                 mock.patch("t1prep.report.merge_surface_measures"), \
+                mock.patch("t1prep.templates.prepare_template_files"), \
+                mock.patch.object(orchestrator, "_device", return_value="cpu"), \
                 mock.patch.object(orchestrator, "_remove_hemi_volumes"):
             status = orchestrator.main(
                 [str(image), "--out-dir", str(self.tmp / "out"), *argv])
@@ -135,80 +135,9 @@ class TestNoAtlasIsAboutTheVolumes(_InATempDir):
                 self.assertEqual(bool(held_surface), surfaces)
 
 
-class TestTheReportGetsTheSurfaceMeasures(_InATempDir):
-    """Both orchestrators fold the surface measures into the report.
-
-    Each hemisphere leaves its measures (glued sulci, thickness distribution,
-    barrier reference) in a file of its own.  ``t1prep-run`` merged them into
-    the report; ``scripts/T1Prep`` did not, so the canonical command wrote
-    reports without them and left ``<name>_glued-lh.json`` and ``-rh.json``
-    behind.
-    """
-
-    def lay_out(self, folder):
-        folder.mkdir(parents=True, exist_ok=True)
-        report = folder / "log_SUB01.json"
-        report.write_text(json.dumps({"qualitymeasures": {"euler_lh": {"value": 2}}}))
-        for hemi, glued, skew in (("lh", 0.005, 0.25), ("rh", 0.001, 0.10)):
-            (folder / f"SUB01_glued-{hemi}.json").write_text(json.dumps({
-                "hemi": hemi, "report_file": "log_SUB01.json",
-                "glued_fraction": glued, "thickness_upper_skewness": skew,
-                "thickness_high_fraction": 0.0003, "barrier_reference": 2.4,
-                "barrier_reference_shared": 2.45,
-            }))
-        return report
-
-    def bash_merge(self, folder, name="SUB01"):
-        snippet = (f'source "{_UTILS}" >/dev/null 2>&1; python="$PY"; '
-                   'merge_surface_report "$1" "$2"; echo "returned $?"')
-        return subprocess.run(
-            ["bash", "-c", snippet, "bash", str(folder), name],
-            capture_output=True, text=True, timeout=120,
-            env=dict(os.environ, PY=sys.executable, PYTHONPATH=os.pathsep.join(
-                [str(_SRC)] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])))
-
-    def test_the_bash_orchestrator_merges_as_the_python_one_does(self):
-        by_bash = self.lay_out(self.tmp / "a folder with 'quotes'")
-        done = self.bash_merge(by_bash.parent)
-        self.assertIn("returned 0", done.stdout, done.stderr)
-        by_python = self.lay_out(self.tmp / "python")
-        merge_surface_measures(str(by_python.parent), "SUB01")
-
-        merged = json.loads(by_bash.read_text())["qualitymeasures"]
-        self.assertEqual(merged, json.loads(by_python.read_text())["qualitymeasures"])
-        self.assertEqual(merged["glued_lh"]["value"], 0.5)
-        self.assertEqual(merged["thickness_skew_asym"]["value"], 0.15)
-        self.assertEqual(merged["euler_lh"], {"value": 2})        # kept
-        self.assertEqual(list(by_bash.parent.glob("*_glued-*.json")), [])
-
-    def test_nothing_to_merge_is_not_an_error(self):
-        empty = self.tmp / "empty"
-        empty.mkdir()
-        done = self.bash_merge(empty)
-        self.assertIn("returned 0", done.stdout, done.stderr)
-
-    def test_t1prep_merges_after_the_surfaces(self):
-        text = (_ROOT / "scripts" / "T1Prep").read_text()
-        surfaces = text.index('wait "$pid" || surf_status=1')
-        self.assertIn('merge_surface_report "${report_dir}" "${bname}"', text[surfaces:])
-
-
 class TestNoOverwriteLooksForThisSubject(_InATempDir):
-    def bash(self, outdir0, bname, pattern, bids):
-        snippet = f'source "{_UTILS}"; already_processed "$@" && echo yes || echo no'
-        done = subprocess.run(
-            ["bash", "-c", snippet, "bash", str(outdir0), bname, pattern, str(int(bids))],
-            capture_output=True, text=True, timeout=120,
-        )
-        return done.stdout.strip() == "yes"
-
     def check(self, outdir0, bname, pattern, bids, expected):
-        for how, found in (
-            ("python", orchestrator._already_processed(outdir0, bname, pattern, bids)),
-            ("bash", self.bash(outdir0, bname, pattern, bids)),
-        ):
-            with self.subTest(how=how, bname=bname):
-                self.assertIs(found, expected)
+        self.assertIs(orchestrator._already_processed(outdir0, bname, pattern, bids), expected)
 
     def test_cat12_names(self):
         (self.tmp / "surf").mkdir()
@@ -235,48 +164,43 @@ class TestNoOverwriteLooksForThisSubject(_InATempDir):
 
 
 class TestOutputNames(unittest.TestCase):
-    """bash, the surfaces (NameTable) and the volumes (get_filenames) name a
-    file alike, and only BIDS names drop the ``_T1w`` of the image."""
+    """The surfaces (NameTable) and the volumes (get_filenames) name a file
+    alike, and only BIDS names drop the ``_T1w`` of the image."""
 
     def test_every_name_of_the_table(self):
         table = NameTable(name_file)
-        codes = [code for code in table.codes() if code != "Name"]
         for bids in (False, True):
-            hemi = "L" if bids else "lh"
-            done = subprocess.run(
-                ["bash", "-c",
-                 f'source "{_UTILS}"; name_file="$1"; use_bids_naming=$2; hemi=$3; '
-                 'bname=sub-01_T1w; nii_ext=nii; shift 3; for code in "$@"; do '
-                 'substitute_pattern "$(get_pattern "$code" $((use_bids_naming + 2)))" '
-                 '"$hemi" "" "" ""; done',
-                 "bash", str(name_file), str(int(bids)), hemi, *codes],
-                capture_output=True, text=True, timeout=120)
-            names = done.stdout.splitlines()
-            self.assertEqual(len(names), len(codes), done.stderr)
             volumes = get_filenames(bids, "sub-01_T1w", "left", "", "", "nii")
-            for code, by_bash in zip(codes, names):
+            for code in table.codes():
+                if code == "Name":
+                    continue
                 with self.subTest(bids=bids, code=code):
-                    expected = table.substitute(code, 2 if bids else 1, bname="sub-01_T1w",
-                                                hemi=hemi, nii_ext="nii")
-                    self.assertEqual(by_bash, expected)
-                    self.assertEqual(volumes.get(code, expected).replace("{atlas}", ""), expected)
+                    name = table.substitute(code, 2 if bids else 1, bname="sub-01_T1w",
+                                            hemi="L" if bids else "lh", nii_ext="nii")
+                    self.assertEqual(volumes.get(code, name).replace("{atlas}", ""), name)
                     if "{bname}" in table.pattern(code, 1):
-                        self.assertEqual("sub-01_T1w" in by_bash, not bids)
+                        self.assertEqual("sub-01_T1w" in name, not bids)
 
 
 class TestPresets(_InATempDir):
     def run_main(self, *argv):
         (self.tmp / "x.nii").write_bytes(b"")
-        with mock.patch.object(orchestrator, "_process_single", return_value=0) as single:
+        with mock.patch.object(orchestrator, "_process_single", return_value=True) as single, \
+                mock.patch("t1prep.templates.prepare_template_files"):
             orchestrator.main([str(self.tmp / "x.nii"), *argv])
-        return single.call_args.kwargs
+        return dataclasses.asdict(single.call_args.args[1])
 
     def test_fmriprep_switches_on_what_fmriprep_reads(self):
         kw = self.run_main("--fmriprep")
         self.assertTrue(kw["bids"] and kw["gz"] and kw["csf"] and kw["p"])
-        self.assertFalse(kw["save_mwp"])
+        self.assertTrue(kw["no_mwp"])
         self.assertFalse(kw["hemisphere"])
         self.assertEqual(kw["atlas"], "")
+
+    def test_pial_and_white_are_on_unless_switched_off(self):
+        self.assertTrue(self.run_main()["pial_white"])
+        self.assertFalse(self.run_main("--no-pial-white")["pial_white"])
+        self.assertFalse(self.run_main("--fast")["pial_white"])
 
     def test_fast_switches_the_atlases_off(self):
         kw = self.run_main("--fast")
@@ -305,9 +229,15 @@ class TestPresets(_InATempDir):
         kw = self.run_main("--bids")
         self.assertTrue(kw["bids"] and kw["gz"])
 
-    def test_an_explicit_atlas_survives_fast(self):
-        kw = self.run_main("--fast", "--atlas", "'cobra'")
-        self.assertEqual(kw["atlas"], "'cobra'")
+    def test_what_is_asked_for_survives_a_preset(self):
+        """Wherever it stands: an order of options is easily overlooked."""
+        for argv in (["--fast", "--atlas", "'cobra'", "--hemi", "--pial-white"],
+                     ["--pial-white", "--hemi", "--atlas", "'cobra'", "--fast"]):
+            kw = self.run_main(*argv)
+            self.assertEqual((kw["atlas"], kw["hemisphere"], kw["pial_white"]),
+                             ("'cobra'", True, True))
+            self.assertTrue(kw["no_sphere_reg"] and kw["no_mwp"])
+        self.assertTrue(self.run_main("--fmriprep", "--no-sphere-reg")["no_sphere_reg"])
 
 
 class TestNetworkBackend(_InATempDir):
@@ -316,15 +246,17 @@ class TestNetworkBackend(_InATempDir):
 
     def test_the_option_reaches_the_segmentation(self):
         (self.tmp / "x.nii").write_bytes(b"")
-        with mock.patch.object(orchestrator, "_process_single", return_value=0) as single:
+        with mock.patch.object(orchestrator, "_process_single", return_value=True) as single, \
+                mock.patch("t1prep.templates.prepare_template_files"):
             orchestrator.main([str(self.tmp / "x.nii"), "--nn-backend", "tinygrad"])
-        self.assertEqual(single.call_args.kwargs["nn_backend"], "tinygrad")
-        env = orchestrator._segment_env(nn_backend="tinygrad")
+        opts = single.call_args.args[1]
+        self.assertEqual(opts.nn_backend, "tinygrad")
+        env = orchestrator._environment(opts)
         self.assertEqual(env[orchestrator.BACKEND_ENV], "tinygrad")
 
     def test_without_it_the_environment_decides(self):
         with mock.patch.dict(os.environ, {orchestrator.BACKEND_ENV: "tinygrad"}):
-            env = orchestrator._segment_env()
+            env = orchestrator._environment(orchestrator.Options())
         self.assertEqual(env[orchestrator.BACKEND_ENV], "tinygrad")
 
     def test_an_unknown_backend_is_refused(self):
@@ -358,12 +290,12 @@ class TestLongData(_InATempDir):
             (self.tmp / name).write_bytes(b"")
 
     def test_the_file_is_what_gets_segmented(self):
-        with mock.patch.object(orchestrator.subprocess, "call", return_value=0) as call:
-            rc = orchestrator._process_single(
-                str(self.tmp / "a.nii"), out_dir=str(self.tmp / "out"),
-                long_data=str(self.tmp / "ra.nii"), skullstrip_only=True,
-            )
-        self.assertEqual(rc, 0)
+        with mock.patch.object(orchestrator.subprocess, "call", return_value=0) as call, \
+                mock.patch.object(orchestrator, "_device", return_value="cpu"):
+            done = orchestrator._process_single(str(self.tmp / "a.nii"), orchestrator.Options(
+                out_dir=str(self.tmp / "out"), long_data=str(self.tmp / "ra.nii"),
+                skullstrip_only=True, no_surf=True))
+        self.assertTrue(done)
         cmd = call.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--input") + 1], str(self.tmp / "ra.nii"))
         # ... under the name of the input, which the surfaces look for
@@ -389,10 +321,11 @@ class TestNothingToDo(_InATempDir):
 
     def test_the_skull_stripping_alone_makes_no_surfaces(self):
         (self.tmp / "a.nii").write_bytes(b"")
-        with mock.patch.object(orchestrator, "_process_single", return_value=0) as run:
+        with mock.patch.object(orchestrator, "_process_single", return_value=True) as run:
             orchestrator.run_t1prep(str(self.tmp / "a.nii"), skullstrip_only=True, no_seg=True)
-        self.assertTrue(run.call_args.kwargs["estimate_seg"])
-        self.assertFalse(run.call_args.kwargs["estimate_surf"])
+        opts = run.call_args.args[1]
+        self.assertFalse(opts.no_seg)
+        self.assertTrue(opts.no_surf)
 
 
 class TestHemisphereMapsAfterTheSurfaces(_InATempDir):
@@ -418,10 +351,8 @@ class TestHemisphereMapsAfterTheSurfaces(_InATempDir):
         proc = mock.Mock()
         proc.wait.return_value = surf_status
         with mock.patch.object(orchestrator.subprocess, "Popen", return_value=proc):
-            orchestrator._process_single(
-                str(t1), out_dir=str(out), estimate_seg=False,
-                estimate_surf=True, bids=bids, verbose=False, **kw,
-            )
+            orchestrator._process_single(str(t1), orchestrator.Options(
+                out_dir=str(out), no_seg=True, bids=bids, verbose=False, **kw))
         return [name for name in names if (mri / name).exists()]
 
     def test_removed_by_default(self):

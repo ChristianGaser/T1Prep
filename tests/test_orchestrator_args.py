@@ -9,14 +9,21 @@ jobs, and ran the segmentation and every ``parallelize`` job through ``eval``,
 so a file name with ``$(...)`` in it was executed.
 """
 
+import contextlib
+import dataclasses
+import io
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "src"))
 _T1PREP = _ROOT / "scripts" / "T1Prep"
 _UTILS = _ROOT / "scripts" / "T1Prep_utils.sh"
 _PARALLELIZE = _ROOT / "scripts" / "parallelize"
@@ -24,7 +31,7 @@ _PARALLELIZE = _ROOT / "scripts" / "parallelize"
 # Sourcing T1Prep defines its functions; main only runs when it is executed
 _SHOW = (
     'source "$T1PREP" && parse_args "$@" && '
-    'for v in save_p save_pial_white outdir multi python save_hemi keep_hemi '
+    'for v in save_p save_pial_white outdir multi python save_hemi '
     'save_lesions min_memory initial_surface atlas_surf seed long_data nn_backend; do '
     'printf "%s=%s\\n" "$v" "${!v}"; done && '
     'printf "file=%s\\n" "${ARRAY[@]}"'
@@ -88,19 +95,6 @@ class TestOptionsMatchExactly(_InATempDir):
             (v["save_hemi"], v["save_lesions"], v["min_memory"], v["initial_surface"]),
             ("1", "1", "8", "s.gii"),
         )
-
-
-class TestHemisphereMaps(_InATempDir):
-    """Surfaces always need the hemisphere maps (save_hemi); only --hemi
-    keeps them afterwards (keep_hemi)."""
-
-    def test_surfaces_write_but_do_not_keep_them(self):
-        _, v, _ = self.parse("f.nii")
-        self.assertEqual((v["save_hemi"], v["keep_hemi"]), ("1", "0"))
-
-    def test_hemi_keeps_them(self):
-        _, v, _ = self.parse("--hemi", "f.nii")
-        self.assertEqual((v["save_hemi"], v["keep_hemi"]), ("1", "1"))
 
 
 class TestTheDefaultsFile(_InATempDir):
@@ -179,18 +173,6 @@ class TestMultiKeepsTheArguments(unittest.TestCase):
                          ["<--atlas>", "<'a', 'b'>", "<--out-dir>", "</x y>"])
 
 
-class TestT1PrepRunParser(unittest.TestCase):
-    def test_pial_white_is_on_unless_switched_off(self):
-        import sys
-        sys.path.insert(0, str(_ROOT / "src"))
-        from t1prep.t1prep import _build_parser
-
-        parser = _build_parser()
-        self.assertTrue(parser.parse_args(["x.nii"]).pial_white)
-        self.assertTrue(parser.parse_args(["x.nii", "--pial-white"]).pial_white)
-        self.assertFalse(parser.parse_args(["x.nii", "--no-pial-white"]).pial_white)
-
-
 class TestPresetsInTheDefaultsFile(_InATempDir):
     """``fast=1`` in the defaults file was never read, and ``fmriprep=1`` only
     switched the fsLR registration on.  Both now mean what the option means."""
@@ -230,6 +212,9 @@ class TestPresetsInTheDefaultsFile(_InATempDir):
     def test_the_command_line_has_the_last_word(self):
         values = self.settings("--pial-white", fast=1)
         self.assertEqual((values["save_pial_white"], values["save_mwp"]), ("1", "0"))
+        # ... also before the preset
+        self.assertEqual(self.settings("--pial-white", "--fast"),
+                         self.settings("--fast", "--pial-white"))
 
     def test_both_presets_keep_the_registration_fmriprep_needs(self):
         values = self.settings(fast=1, fmriprep=1)
@@ -279,11 +264,6 @@ class TestVerbosePrintsTheSteps(_InATempDir):
         self.assertEqual(v["verbose"], "0")
         _, v, _ = self.parse("--verbose", "f.nii", show=show)
         self.assertEqual(v["verbose"], "1")
-
-    def test_the_surface_step_is_told(self):
-        text = _T1PREP.read_text()
-        function = text[text.index("surface_estimation() "):text.index("# Process data")]
-        self.assertIn('--verbose "${verbose:-0}"', function)
 
     def test_the_surface_step_prints_its_steps_with_the_hemisphere(self):
         import contextlib
@@ -441,53 +421,130 @@ class TestParallelizeReportsFailures(unittest.TestCase):
                 self.assertEqual(list(self.tmp.glob("*.done")), [])
 
 
-class TestTheStepsGetTheNameOfTheImage(_InATempDir):
-    """What the segmentation and the surfaces are called with."""
+class TestT1PrepPassesEverySettingOn(_InATempDir):
+    """``scripts/T1Prep`` and ``t1prep-run`` do the same with the same options."""
 
-    def run_steps(self, *args):
-        """Process with a stand-in for the Python steps; their arguments."""
-        calls = self.tmp / "calls"
-        calls.write_text("")
+    def by_t1prep(self, *args, files=("f.nii",)):
+        """The arguments T1Prep gives to ``t1prep.t1prep``, the files last."""
         python = self.tmp / "python"
-        python.write_text('#!/bin/bash\n[ "$1" = -m ] || exit 0\n'
-                          '(IFS="|"; echo "$*") >> "$CALLS"\n'
-                          '[ "$2" = t1prep.segment ] && echo "a line of the segmentation"\nexit 0\n')
+        python.write_text('#!/bin/bash\nprintf "%s\\0" "${@:3}"; exit 1\n')
         python.chmod(0o755)
         run = ('source "$T1PREP" && parse_args "$@" && T1PREP_INSTALLED=1 && python="$STUB" && '
-               'template_folder() { echo /templates; } && (process "$@") >/dev/null 2>&1; '
-               'echo "status=$?"')
-        done, values, _ = self.parse("--out-dir", "out", "--no-track", *args, show=run,
-                                     env={"STUB": str(python), "CALLS": str(calls)})
-        self.assertEqual(values.get("status"), "0", done.stdout + done.stderr)
-        steps = [line.split("|") for line in calls.read_text().splitlines()]
-        return [(step[1], dict(zip(step[2:], step[3:]))) for step in steps]
+               'multi=0 && (process "$@"); echo "status=$?"')
+        environment = dict(os.environ, T1PREP=str(_T1PREP), STUB=str(python))
+        done = subprocess.run(["bash", "-c", run, "bash", *args, *files], capture_output=True,
+                              text=True, timeout=120, cwd=self.tmp, env=environment)
+        *passed, status = done.stdout.split("\0")
+        self.assertEqual(status.strip(), "status=1", done.stdout + done.stderr)
+        return passed
+
+    def settings(self, args):
+        """What ``t1prep-run`` makes of *args*, but for the backend, which
+        T1Prep hands on in the environment."""
+        from t1prep import t1prep as orchestrator
+
+        given = vars(orchestrator._build_parser().parse_args(args))
+        for name in ("inputs", "count_images", "thickness_method"):
+            del given[name]
+        return dataclasses.replace(orchestrator._decide(**given), nn_backend=None)
+
+    def test_the_same_settings(self):
+        (self.tmp / "s.gii").write_bytes(b"")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        for args in ([], ["--bids"], ["--gz"], ["--fast"], ["--fmriprep"], ["--fast", "--fmriprep"],
+                     ["--fast", "--hemi"], ["--hemi", "--fast"], ["--fast", "--atlas", "'suit'"],
+                     ["--fmriprep", "--no-sphere-reg"], ["--no-atlas"], ["--no-atlas-surf"],
+                     ["--atlas", "'suit'", "--atlas-surf", "'aparc_HCP_MMP1'"],
+                     ["--no-surf"], ["--no-seg"], ["--skullstrip-only"],
+                     ["--skullstrip-only", "--no-seg"], ["--skip-skullstrip"],
+                     ["--no-sphere-reg"], ["--no-pial-white"], ["--no-correct-folding"],
+                     ["--no-mwp", "--wp", "--rp", "--p", "--csf", "--hemi", "--lesions"],
+                     ["--amap"], ["--unified-seg"], ["--save-h5"], ["--retry"], ["--debug"],
+                     ["--verbose"], ["--no-vessel"], ["--pre-fwhm", "3", "--median-filter", "2"],
+                     ["--seed", "7"], ["--out-dir", "a folder"], ["--no-overwrite", "surf/lh."],
+                     ["--long-data", "f.nii", "--initial-surface", "s.gii"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.settings(self.by_t1prep(*args)), self.settings([*args, "f.nii"]))
+
+    def test_the_files(self):
+        (self.tmp / "my scan.nii").write_bytes(b"")
+        passed = self.by_t1prep(files=("f.nii", "my scan.nii"))
+        self.assertEqual(passed[-2:], ["f.nii", "my scan.nii"])
+
+
+class TestOneImage(unittest.TestCase):
+    """What the two stages are called with, and the log of an image."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.log = self.tmp / "out" / "report" / "T1Preplog_my scan.txt"
+
+    def process(self, failures=(), **settings):
+        """Process ``my scan.nii``; whether it succeeded, the calls and the output."""
+        from t1prep import t1prep as orchestrator
+
+        image = self.tmp / "my scan.nii"
+        image.write_bytes(b"")
+        calls, failures = [], list(failures)
+        popen = subprocess.Popen
+
+        def start(cmd, **kwargs):
+            calls.append(dict(zip(cmd[2:], cmd[3:])))
+            stage = cmd[2]
+            failed = stage in failures and not failures.remove(stage)
+            return popen(["bash", "-c", f"echo a line of {stage}; exit {int(failed)}"], **kwargs)
+
+        printed = io.StringIO()
+        with mock.patch.object(orchestrator.subprocess, "Popen", start), \
+                mock.patch.object(orchestrator, "_device", return_value="cpu"), \
+                mock.patch("t1prep.report.merge_surface_measures"), \
+                contextlib.redirect_stdout(printed):
+            done = orchestrator._process_single(str(image), orchestrator.Options(
+                out_dir=str(self.tmp / "out"), **{"verbose": False, **settings}))
+        return done, calls, printed.getvalue()
 
     def test_a_name_with_a_space(self):
-        (self.tmp / "my scan.nii").write_bytes(b"")
-        steps = self.run_steps("my scan.nii")
-        self.assertEqual([name for name, _ in steps],
-                         ["t1prep.segment"] + 2 * ["t1prep.surface_estimation"])
-        self.assertEqual(steps[0][1]["--name"], "my scan")
-        for _, options in steps[1:]:
-            self.assertEqual(options["--bname"], "my scan")
-        self.assertEqual({options["--side"] for _, options in steps[1:]}, {"left", "right"})
-
-    def test_long_data_goes_by_the_name_of_the_input(self):
-        (self.tmp / "r.nii").write_bytes(b"")
-        steps = self.run_steps("--long-data", "r.nii", "f.nii")
-        self.assertEqual(steps[0][1]["--input"], "r.nii")
-        self.assertEqual(steps[0][1]["--name"], "f")
-        self.assertEqual(steps[1][1]["--bname"], "f")
+        done, (volume, *surfaces), _ = self.process()
+        self.assertTrue(done)
+        self.assertEqual(volume["--name"], "my scan")
+        self.assertEqual([s["--bname"] for s in surfaces], ["my scan", "my scan"])
+        self.assertEqual([s["--side"] for s in surfaces], ["left", "right"])
+        self.assertEqual({s["--report-log"] for s in surfaces}, {str(self.log)})
 
     def test_the_surfaces_go_on_with_the_log_of_the_segmentation(self):
-        self.run_steps("--multi", "-2", "--no-surf", "f.nii")
-        self.run_steps("--multi", "-2", "--no-seg", "f.nii")
-        log = (self.tmp / "out" / "report" / "T1Preplog_f.txt").read_text()
-        self.assertIn("a line of the segmentation", log)
+        self.process(no_surf=True)
+        self.process(no_seg=True)
+        self.assertIn("a line of t1prep.segment", self.log.read_text())
         # ... and a new segmentation begins a new one
-        self.run_steps("--multi", "-2", "--no-surf", "f.nii")
-        log = (self.tmp / "out" / "report" / "T1Preplog_f.txt").read_text()
-        self.assertEqual(log.count("T1Prep version"), 1)
+        self.process(no_surf=True)
+        self.assertEqual(self.log.read_text().count("T1Prep version"), 1)
+
+    def test_a_failure_and_a_second_attempt(self):
+        done, calls, printed = self.process(["t1prep.segment"])
+        self.assertFalse(done)
+        self.assertEqual(len(calls), 1)                 # no surfaces
+        self.assertIn(f"Error in {self.tmp / 'my scan.nii'}", printed)
+        done, calls, printed = self.process(["t1prep.segment", "t1prep.surface_estimation"],
+                                            retry=True)
+        self.assertTrue(done)
+        self.assertEqual(len(calls), 2 + 4)
+        self.assertNotIn("Error in", printed)
+        self.assertEqual(self.log.read_text().count("Retrying"), 2)
+
+    def test_what_the_launcher_follows(self):
+        """A header for each stage, whose steps count from zero."""
+        with mock.patch.dict(os.environ, {"T1PREP_WEBUI": "1"}):
+            _, (volume, left, _), printed = self.process(verbose=True)
+        self.assertEqual(volume["--count"], "8")
+        self.assertEqual((left["--progress-start-count"], left["--progress-end-count"]), ("0", "8"))
+        self.assertLess(printed.index("Volume Segmentation"), printed.index("Surface Estimation"))
+        with mock.patch.dict(os.environ, {"T1PREP_WEBUI": ""}):
+            _, (volume, left, _), printed = self.process(verbose=True)
+        self.assertEqual(volume["--count"], "15")       # one bar for both
+        self.assertEqual((left["--progress-start-count"], left["--progress-end-count"]), ("7", "15"))
+        self.assertNotIn("Surface Estimation", printed)
 
 
 if __name__ == "__main__":

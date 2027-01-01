@@ -313,13 +313,11 @@ class TestTheEntryPointsPassTheChoiceOn(unittest.TestCase):
         self.assertFalse(parser.parse_args(["x.nii", "--no-track"]).track)
 
     def test_the_segmentation_subprocess_gets_the_choice(self):
-        from t1prep.t1prep import _segment_env
+        from t1prep.t1prep import Options, _environment
 
         with mock.patch.dict(os.environ, _without_opt_out(), clear=True):
-            self.assertEqual(
-                _segment_env(track=False)[_telemetry.NO_TRACK_ENV], "1"
-            )
-            self.assertNotIn(_telemetry.NO_TRACK_ENV, _segment_env(track=True))
+            self.assertEqual(_environment(Options(track=False))[_telemetry.NO_TRACK_ENV], "1")
+            self.assertNotIn(_telemetry.NO_TRACK_ENV, _environment(Options()))
 
     def test_the_launcher_forwards_the_switch(self):
         from t1prep.launch.options import build_arguments
@@ -329,26 +327,38 @@ class TestTheEntryPointsPassTheChoiceOn(unittest.TestCase):
         # Switched off in the defaults file: nothing left for the form to say
         self.assertNotIn("--no-track", build_arguments({"track": False}, {"track": "0"}))
 
-    def test_the_bash_side_reads_the_same_variables(self):
-        utils = _ROOT / "scripts" / "T1Prep_utils.sh"
-        snippet = f'source "{utils}"; telemetry_allowed && echo on || echo off'
-        cases = [({}, "on"), ({"T1PREP_NO_TRACK": "1"}, "off"),
-                 ({"DO_NOT_TRACK": "true"}, "off"), ({"DO_NOT_TRACK": "0"}, "on")]
-        for extra, expected in cases:
-            with self.subTest(env=extra):
-                env = _without_opt_out()
-                env.update(extra)
-                done = subprocess.run(
-                    ["bash", "-c", snippet],
-                    capture_output=True, text=True, timeout=120, env=env,
-                )
-                self.assertEqual(done.stdout.strip(), expected, done.stderr)
-
     def test_the_orchestrator_exports_the_choice(self):
-        # The Python crash report only sees what T1Prep exports
+        # The Python processes only see what T1Prep exports
         text = (_ROOT / "scripts" / "T1Prep").read_text()
-        self.assertIn("! telemetry_allowed; then track=0; fi", text)
-        self.assertIn("export T1PREP_NO_TRACK=1", text)
+        self.assertIn("then export T1PREP_NO_TRACK=1; fi", text)
+
+
+class TestTheCounts(unittest.TestCase):
+    """``scripts/T1Prep`` reports how many images it processed, and no more."""
+
+    def sent(self, *counts, **env):
+        environment = {**_without_opt_out(), **env}
+        with mock.patch.dict(os.environ, environment, clear=True), \
+                mock.patch("requests.post") as post:
+            _telemetry.report_counts(*counts)
+        return [[json.loads(part) for part in call.kwargs["data"].split("\n")]
+                for call in post.call_args_list]
+
+    def test_one_event_and_one_more_for_failures(self):
+        (head, kind, event), = self.sent(3, 0)
+        self.assertEqual((kind["type"], event["level"]), ("event", "info"))
+        self.assertEqual(event["extra"], {"n_success": 3, "n_errors": 0})
+        self.assertEqual(head["event_id"], event["event_id"])
+        self.assertEqual({key for key, _ in event["tags"]}, {"version", "system"})
+        self.assertEqual([event["level"] for _, _, event in self.sent(1, 2)], ["info", "error"])
+
+    def test_nothing_after_an_opt_out(self):
+        self.assertEqual(self.sent(3, 1, T1PREP_NO_TRACK="1"), [])
+
+    def test_no_connection_is_no_failure(self):
+        with mock.patch.dict(os.environ, _without_opt_out(), clear=True), \
+                mock.patch("requests.post", side_effect=OSError):
+            _telemetry.report_counts(1, 0)
 
 
 if __name__ == "__main__":

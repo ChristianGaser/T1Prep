@@ -57,17 +57,21 @@ class TestTemplates(unittest.TestCase):
 class TestCommandLines(unittest.TestCase):
     """--unified-seg goes from t1prep-run and the Python API to segment.py."""
 
+    def command(self, **settings):
+        folders = orchestrator.Folders("m", "s", "r", "l")
+        return orchestrator._segment_cmd("in.nii", "in", folders, orchestrator.Options(**settings))
+
     def test_the_segmentation_gets_the_flag(self):
-        cmd = orchestrator._build_segment_cmd("in.nii", "m", "r", "l", use_unified_seg=True)
+        cmd = self.command(unified_seg=True)
         self.assertIn("--unified-seg", cmd)
-        self.assertNotIn("--unified-seg", orchestrator._build_segment_cmd("in.nii", "m", "r", "l"))
+        self.assertNotIn("--unified-seg", self.command())
 
     def test_t1prep_run_passes_it_on(self):
-        with mock.patch.object(orchestrator, "_process_single", return_value=0) as single, \
+        with mock.patch.object(orchestrator, "_process_single", return_value=True) as single, \
              mock.patch.object(orchestrator.os.path, "isfile", return_value=True):
-            orchestrator.main(["x.nii", "--unified-seg", "--amap"])
-        self.assertTrue(single.call_args.kwargs["unified_seg"])
-        self.assertTrue(single.call_args.kwargs["amap"])
+            orchestrator.main(["x.nii", "--unified-seg", "--amap", "--no-surf"])
+        opts = single.call_args.args[1]
+        self.assertTrue(opts.unified_seg and opts.amap)
 
     def test_segment_understands_it(self):
         from t1prep import segment

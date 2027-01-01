@@ -31,11 +31,8 @@ import argparse
 import json
 import random
 import re
-import shutil
-import subprocess
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import NamedTuple
 
 import cat_surf
@@ -55,44 +52,6 @@ from .templates import MNI_FOLDER, prepare_template_files
 from .transforms import save_affine_itk_txt, save_deformation_h5, save_deformation_spm
 from .utils import align_brain, get_filenames, progress_bar, smart_round
 
-ROOT_PATH = Path(__file__).resolve().parents[2]
-
-
-def _progress_bar_script():
-    """Locate ``progress_bar_multi.sh`` in both source-tree and installed layouts.
-
-    Source-tree / editable installs keep it at ``<repo>/scripts/``; an installed
-    venv ships it into ``<venv>/bin/`` via setuptools ``script-files`` (so
-    ``parents[2]`` points into ``site-packages`` and the old ``ROOT_PATH/scripts``
-    path does not exist).  Returns ``None`` when it cannot be found, so callers
-    fall back to the pure-Python progress renderer rather than crashing.
-    """
-    candidates = (
-        ROOT_PATH / "scripts" / "progress_bar_multi.sh",   # source tree / editable
-        Path(sys.prefix) / "bin" / "progress_bar_multi.sh",  # installed venv bin
-    )
-    for c in candidates:
-        if c.is_file():
-            return c
-    found = shutil.which("progress_bar_multi.sh")
-    return Path(found) if found else None
-
-
-def shell_progress(count, end_count, label, failed=0):
-    # When invoked from the pure-Python API (t1prep.run_t1prep), end_count is
-    # 0 because the bash orchestrator's pre-scan that computes the step total
-    # was bypassed.  Skip the shell renderer in that case to avoid a divide
-    # by zero in progress_bar_multi.sh and stay free of bash dependencies.
-    if end_count <= 0:
-        return progress_bar(count, end_count, label, failed=bool(failed))
-    script = _progress_bar_script()
-    if script is None:
-        # Shell renderer unavailable — fall back to the Python progress bar.
-        return progress_bar(count, end_count, label, failed=bool(failed))
-    subprocess.run(
-        [str(script), "1", "", str(count), str(end_count), label, "40", str(failed)],
-        check=False)
-    return count + 1
 
 def parse_arguments() -> argparse.Namespace:
     """Parse command-line arguments for the segmentation pipeline."""
@@ -567,12 +526,10 @@ def setup_determinism(seed: int) -> None:
 
     On the CPU, and on MPS with the atlases placed on the CPU (the default),
     the setting changes no output: IXI199 runs with and without it are
-    byte-identical (torch 2.15).  It does cost time in two places, both
-    undone here.  Linear interpolation on an accelerator goes through a slow
-    decomposition, which :func:`_device.interpolate` avoids.  And
-    every ``torch.empty`` is first filled with NaN, which made the CPU
-    segmentation ~15 s slower.  T1Prep reads no uninitialized memory -- the
-    NaN would have reached the outputs -- so that fill is switched off.
+    byte-identical (torch 2.15).  But it fills every ``torch.empty`` with NaN
+    first, which made the CPU segmentation ~15 s slower.  T1Prep reads no
+    uninitialized memory -- the NaN would have reached the outputs -- so that
+    fill is switched off.
     """
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     random.seed(seed)
@@ -619,7 +576,7 @@ def run_segment():
     def on_step(text):
         nonlocal count
         if args.verbose:
-            count = shell_progress(count, args.count, text.ljust(29))
+            count = progress_bar(count, args.count, text)
 
     t1 = load_scan(opts.t1_name)
     if args.skullstrip_only:

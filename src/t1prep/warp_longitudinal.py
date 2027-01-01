@@ -35,14 +35,12 @@ which is the map longitudinal VBM runs statistics on.
 
 CLI usage
 ---------
-Run on the *realigned* volumes produced by ``realign_longitudinal``::
+Run on the *realigned* volumes produced by ``realign_longitudinal``, as a
+module or through the wrapper ``warp_longitudinal.sh``, which finds the
+interpreter::
 
     python -m t1prep.warp_longitudinal \\
         --inputs tp1.nii.gz tp2.nii.gz --out-dir out
-
-For convenience, the repository also provides a wrapper::
-
-    scripts/warp_longitudinal.sh --help
 
 References
 ----------
@@ -71,7 +69,6 @@ import torch
 import torch.nn.functional as F
 from nibabel.processing import resample_from_to
 
-from ._device import interpolate
 from .realign_longitudinal import _split_nifti_name
 
 __all__ = [
@@ -325,7 +322,7 @@ def _resize(volume: torch.Tensor, shape: Sequence[int]) -> torch.Tensor:
     """Trilinearly resample ``(N, C, *)`` onto ``shape``."""
     if tuple(volume.shape[2:]) == tuple(shape):
         return volume
-    return interpolate(volume, size=tuple(int(s) for s in shape), mode="trilinear", align_corners=True)
+    return F.interpolate(volume, size=tuple(int(s) for s in shape), mode="trilinear", align_corners=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -650,8 +647,20 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = ArgumentParser(
         prog="warp_longitudinal.sh",
         description=(
-            "Low-dimensional groupwise diffeomorphic registration of a "
-            "longitudinal series (CAT12-style ageing model)."
+            "Estimate one small, smooth, diffeomorphic deformation per time point towards\n"
+            "an unbiased subject average: the non-linear half of CAT12's ageing\n"
+            "longitudinal model.  Run it on volumes that realign_longitudinal.sh has\n"
+            "already realigned rigidly."
+        ),
+        epilog=(
+            "Outputs per time point:\n"
+            "  <stem>_desc-longLogJacobian.nii[.gz]   log volume ratio vs the average\n"
+            "  <stem>_desc-longDisplacement.nii[.gz]  RAS displacement in mm (--save-displacement)\n"
+            "  <stem>_desc-longWarped.nii[.gz]        time point on the average (--apply)\n"
+            "\n"
+            "Example (volume-change maps and the subject average):\n"
+            "  warp_longitudinal.sh --inputs tp1.nii.gz tp2.nii.gz \\\n"
+            "      --out-dir /path/to/output --save-template"
         ),
     )
     p.add_argument(

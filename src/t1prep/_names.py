@@ -2,9 +2,9 @@
 
 The data folder and ``Names.tsv`` are needed by every part of T1Prep: the
 pipeline, and the launcher and the viewers as well.  They live here, apart
-from ``t1prep.utils``, because ``utils`` imports libCAT and nibabel: a window
-that only shows results should not wait for them.
-``t1prep.utils`` re-exports every name of this module.
+from ``t1prep.utils``, because ``utils`` imports nibabel: a window that only
+shows results should not wait for it.
+``t1prep.utils`` re-exports the data folder and the name table.
 """
 
 from __future__ import annotations
@@ -19,9 +19,6 @@ except Exception:
     _res_files = None
 
 
-# We are inside src/t1prep; repo root is two levels up (dev fallback)
-ROOT_PATH = Path(__file__).resolve().parents[2]
-
 def _package_data_root() -> Optional[Path]:
     if _res_files is not None:
         try:
@@ -34,9 +31,7 @@ def _package_data_root() -> Optional[Path]:
 # Resolve T1Prep's data directory.  Prefer importlib.resources (correct
 # for installed wheels, where __file__'s parent points into site-packages),
 # then fall back to the directory adjacent to this file — which works for
-# both editable installs and direct source-tree imports.  The legacy
-# ``ROOT_PATH / "src" / "t1prep" / "data"`` form was broken for non-editable
-# installs because it spliced ``src/`` under site-packages.
+# both editable installs and direct source-tree imports.
 DATA_PATH_T1PREP: Path = (
     _package_data_root()
     or (Path(__file__).resolve().parent / "data")

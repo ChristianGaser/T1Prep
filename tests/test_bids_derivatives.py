@@ -19,7 +19,7 @@ from t1prep.bids_derivatives import (
     write_sidecar,
 )
 from t1prep.bbreg import save_boldref_to_t1w_xfm
-from t1prep.transforms import load_affine_itk_txt, save_affine_itk_txt
+from t1prep.transforms import save_affine_itk_txt
 
 
 # ---------------------------------------------------------------------------
@@ -131,9 +131,10 @@ def test_boldref_xfm_stores_the_inverse_mapping(tmp_path):
     out = tmp_path / "xfm.txt"
     save_boldref_to_t1w_xfm(matrix, str(out))
 
-    stored = load_affine_itk_txt(str(out))
-    np.testing.assert_allclose(stored, np.linalg.inv(matrix), atol=1e-9)
-    np.testing.assert_allclose(stored[:3, 3], [-0.5, -1.75, 0.25], atol=1e-9)
+    stored = np.array(out.read_text().splitlines()[3].split(":")[1].split(), dtype=float)
+    np.testing.assert_allclose(stored[:9], np.eye(3).ravel(), atol=1e-9)
+    # [-0.5, -1.75, 0.25] mm in RAS; the file is in LPS
+    np.testing.assert_allclose(stored[9:], [0.5, 1.75, 0.25], atol=1e-9)
 
 
 def test_itk_text_format_matches_ants(tmp_path):
@@ -145,17 +146,3 @@ def test_itk_text_format_matches_ants(tmp_path):
     assert lines[3].split(":")[1].split() == ["1", "0", "0", "0", "1", "0", "0", "0", "1",
                                               "0", "0", "0"]
     assert lines[4] == "FixedParameters: 0 0 0"
-
-
-def test_itk_text_round_trip_handles_a_rotation_centre(tmp_path):
-    """``FixedParameters`` is folded into the translation on read."""
-    out = tmp_path / "centred.txt"
-    out.write_text(
-        "#Insight Transform File V1.0\n#Transform 0\n"
-        "Transform: AffineTransform_float_3_3\n"
-        "Parameters: 0 -1 0 1 0 0 0 0 1 0 0 0\n"
-        "FixedParameters: 10 0 0\n"
-    )
-    got = load_affine_itk_txt(str(out))
-    # LPS rotation about (10, 0, 0) maps that point to itself.
-    np.testing.assert_allclose(got[:3, :3] @ [-10, 0, 0] + got[:3, 3], [-10, 0, 0], atol=1e-9)

@@ -654,12 +654,11 @@ Shared bash utility functions sourced by most other scripts. Provides:
 - `exit_if_empty` — Argument validation
 - `check_python_cmd` / `check_python_module` / `check_python_libraries` — Python environment checks
 - `activate_t1prep_env` — Interpreter and `PYTHONPATH` for the wrappers of a source checkout
-- `merge_surface_report` — Folds the surface measures of both hemispheres into the report
+- `run_t1prep_module` — What `realign_`, `warp_` and `modulate_longitudinal.sh` do: the synopsis, or the Python module with all arguments
 - `has_python_libraries` / `install_python_libraries` — The source-tree environment `env/`: whether it has the libraries of `requirements.txt`, with a cat-surf as new as it asks for, and installing them and T1Prep into it
-- `t1prep_output_folder_from_input` / `already_processed` — Output folder and `--no-overwrite` logic, shared with `process_longitudinal.sh`
+- `t1prep_output_folder_from_input` — Where the results of an input go, shared with `process_longitudinal.sh`
 - `get_no_processes` — Number of jobs the memory allows
 - `logo` — The banner (T1Prep or PyCAT)
-- `telemetry_allowed` / `send_sentry` — Telemetry
 - `check_files` — Input file validation
 - `filter_arguments` — Argument filtering
 - Text formatting constants (`BOLD`, `RED`, `GREEN`, etc.)

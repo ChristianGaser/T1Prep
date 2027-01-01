@@ -75,8 +75,9 @@ t1prep/
 `run_t1prep()` is the main Python entry point.  It drives the pipeline
 entirely from Python: segmentation runs in a child process via
 `python -m t1prep.segment`, surface estimation runs in parallel child
-processes via `python -m t1prep.surface_estimation`, and the two
-hemispheres are joined in-process.  No bash interpreter is required.
+processes via `python -m t1prep.surface_estimation`, and the measures of the
+two hemispheres are joined in-process.  No bash interpreter is required.
+The bash script `T1Prep` ends here as well, so both do the same.
 Several files are processed one after another; for a parallel batch use the
 bash orchestrator (`T1Prep --multi N`) or call `run_t1prep()` from several
 processes.  The function returns the number of files that failed (`0` when
@@ -122,23 +123,23 @@ run_t1prep(
     # processing control
     no_surf=False,
     no_seg=False,
-    no_sphere_reg=False,
+    no_sphere_reg=None,      # None: as the presets fast and fmriprep say, else False
     skullstrip_only=False,
     skip_skullstrip=False,
-    pial_white=True,         # estimate the pial and white surfaces as well
+    pial_white=None,         # the pial and white surfaces as well; None: not with fast
     lesions=False,
     amap=False,              # refine the network segmentation with AMAP
     unified_seg=False,       # cat-surf's unified segmentation instead of the networks
     fmriprep=False,          # fMRIPrep-compatible results
     save_h5=False,           # deformations also as ANTs/ITK .h5
-    fast=False,
+    fast=False,              # a preset changes the defaults (None): what is given counts
     # tissue maps
-    no_mwp=False,            # suppress modulated warped tissue maps
+    no_mwp=None,             # no modulated warped tissue maps; None: with the presets
     wp=False,                # warped tissue maps (unmodulated)
     rp=False,                # affine-registered tissue maps
     p=False,                 # native-space tissue maps
     csf=False,               # include CSF in the p and rp maps
-    hemisphere=False,        # keep the hemispheric label maps
+    hemisphere=None,         # keep the hemispheric label maps
     # atlas labeling
     atlas=None,              # str | list[str]; default 'neuromorphometrics', 'cobra'
     atlas_surf=None,         # str | list[str]; default DK40 and Destrieux
@@ -159,7 +160,8 @@ run_t1prep(
     no_retry=False,          # kept for compatibility; retry is off by default
     # misc
     debug=False,
-    verbose=True,
+    verbose=True,            # progress messages
+    show_steps=False,        # every step of the surfaces and its run time
     track=True,              # report a crash (no paths); False switches it off
     nn_backend=None,         # "torch" | "tinygrad" | "onnx"; default T1PREP_NN_BACKEND, else torch
 ) -> int                     # number of files that failed (0 = all succeeded)

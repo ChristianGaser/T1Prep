@@ -22,7 +22,7 @@ _SRC = _ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from t1prep.utils import progress_bar  # noqa: E402
+from t1prep.utils import ProgressBar, progress_bar  # noqa: E402
 
 try:
     import pty
@@ -63,6 +63,25 @@ class TestPythonBar(unittest.TestCase):
         self.assertEqual(len({len(f) for f in frames}), 1, frames)
         self.assertEqual(frames[1].index("ETA"), frames[2].index("ETA"))
         self.assertEqual(out.getvalue().count("\x1b[K\r"), 3)
+
+    def test_a_bar_that_starts_in_the_middle(self):
+        """The surfaces go on at step 8 of 15: 10 s a step, and 5 to go."""
+        out = io.StringIO()
+        bar = ProgressBar(15, 7)
+        with (
+            mock.patch("sys.stdout", out),
+            mock.patch("time.time", side_effect=[100.0, 110.0, 120.0]),
+            mock.patch.object(progress_bar, "_start", None, create=True),
+        ):
+            del progress_bar._start
+            for label in LABELS:
+                bar.step(label)
+        self.assertEqual(re.findall(r"(\d+)%", out.getvalue()), ["53", "60", "66"])
+        self.assertIn("ETA 00:00:50", out.getvalue().splitlines()[-1])
+        quiet = ProgressBar(15, 7, show=False)
+        with mock.patch("sys.stdout", io.StringIO()) as nothing:
+            quiet.step("a step")
+        self.assertEqual(nothing.getvalue(), "")
 
     def test_a_log_gets_no_padding(self):
         out = io.StringIO()

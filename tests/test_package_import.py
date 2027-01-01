@@ -118,7 +118,7 @@ class TestTheExportsAreStillThere(unittest.TestCase):
             from t1prep import _names, utils
         except Exception as exc:  # pragma: no cover - optional heavy deps
             self.skipTest(f"t1prep.utils unavailable: {exc}")
-        for name in ("NameTable", "name_file", "DATA_PATH_T1PREP", "_resolve_names_tsv"):
+        for name in ("NameTable", "name_file", "DATA_PATH_T1PREP"):
             with self.subTest(name=name):
                 self.assertIs(getattr(utils, name), getattr(_names, name))
         self.assertTrue(Path(_names.name_file).is_file())

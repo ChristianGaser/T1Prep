@@ -1,9 +1,8 @@
-"""T1Prep – pure-Python single-subject pipeline.
+"""The run of T1Prep: every image through segmentation and surfaces.
 
-Replaces the former bash-subprocess wrapper with a direct Python implementation.
-Accepts the options of ``scripts/T1Prep`` (without the bash-only parallelisation
-options ``--multi`` and ``--min-memory``) and drives the two pipeline stages
-itself, each as child processes::
+``scripts/T1Prep`` and ``t1prep-run`` both end here.  The bash script adds the
+environment of a source checkout, the defaults file and ``--multi``, which
+distributes the images over several processes::
 
     python -m t1prep.t1prep [options] file.nii.gz
 
@@ -12,32 +11,35 @@ API::
     from t1prep import run_t1prep
     run_t1prep("sub-01_T1w.nii.gz", out_dir="/results", bids=True)
 
-The pipeline executes two stages in sequence:
+An image goes through two stages, each in processes of its own:
 
-1. ``t1prep.segment``            – skull-stripping, segmentation, atlas ROI export
-2. ``t1prep.surface_estimation`` – cortical surface extraction (both hemispheres)
-
-Multi-subject parallelisation is left to the caller (e.g. via
-``concurrent.futures`` or the original ``scripts/T1Prep`` bash pipeline).
+1. ``t1prep.segment``: skull-stripping, segmentation, registration, volumes of
+   regions
+2. ``t1prep.surface_estimation``: surfaces, both hemispheres at once
 """
 from __future__ import annotations
 
 import argparse
 import glob
 import os
+import platform
+import shlex
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Union
+from typing import List, NamedTuple, Optional, Sequence, Union
 
 # Command-line behaviour shared by every T1Prep tool: no argument prints the
 # synopsis, --help the full description, and only "--" options are advertised.
 from .cli_help import ArgumentParser
-# Kept under its old name here: the surface measures of the two hemispheres
-# are merged into the report, as scripts/T1Prep does through T1Prep_utils.sh
-from ._telemetry import NO_TRACK_ENV
+from ._telemetry import NO_TRACK_ENV, report_counts
+from .launch.progress import format_duration
 from .nn.backends import BACKEND_ENV, backend_names
+
+VOLUME_ATLASES = "'neuromorphometrics', 'cobra'"
+SURFACE_ATLASES = "'aparc_DK40.freesurfer','aparc_a2009s.freesurfer'"
 
 
 # ---------------------------------------------------------------------------
@@ -147,440 +149,381 @@ def _already_processed(outdir0, bname: str, pattern: str, bids: bool) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Segmentation subprocess helper
+# Settings of a run
 # ---------------------------------------------------------------------------
 
-def _build_segment_cmd(
-    input_file: str,
-    mri_dir: str,
-    report_dir: str,
-    label_dir: str,
-    *,
-    atlas: str = "",
-    name: str = "",
-    need_surf_outputs: bool = True,
-    save_mwp: bool = True,
-    save_wp: bool = False,
-    save_rp: bool = False,
-    save_p: bool = False,
-    save_csf: bool = False,
-    save_lesions: bool = False,
-    save_fmriprep: bool = False,
-    save_h5: bool = False,
-    use_amap: bool = False,
-    use_unified_seg: bool = False,
-    use_bids: bool = False,
-    gz: bool = False,
-    verbose: bool = True,
-    debug: bool = False,
-    vessel: float = 1.0,
-    skullstrip_only: bool = False,
-    skip_skullstrip: bool = False,
-    seed: int = 0,
-    end_count: int = 0,
-) -> List[str]:
-    """Return the argument list for invoking ``segment.py``."""
-    # Run segment.py via ``-m t1prep.segment``.  segment.py uses package-
-    # relative imports (``from .utils import ...``) which only resolve when
-    # loaded as a package module, so the older "run by absolute path" form
-    # fails with ``ImportError: attempted relative import with no known
-    # parent package``.  The historical concern with ``-m`` (picking up
-    # ``t1prep.py`` when ``src/t1prep/`` is on PYTHONPATH) is handled in
-    # _process_single by injecting the *parent* of the package directory
-    # (``src/``), not the package directory itself.
-    cmd = [sys.executable, "-m", "t1prep.segment"]
+@dataclass(frozen=True)
+class Options:
+    """How the images are processed: the arguments of :func:`run_t1prep` of the
+    same name, with presets and defaults applied (:func:`_decide`)."""
 
-    def flag(f: str, cond: bool) -> None:
-        if cond:
-            cmd.append(f)
-
-    flag("--amap",            use_amap)
-    flag("--unified-seg",     use_unified_seg)
-    flag("--mwp",             save_mwp)
-    flag("--wp",              save_wp)
-    flag("--rp",              save_rp)
-    flag("--p",               save_p)
-    flag("--gz",              gz)
-    flag("--save-fmriprep",   save_fmriprep)
-    flag("--save-h5",         save_h5)
-    flag("--lesions",         save_lesions)
-    flag("--bids",            use_bids)
-    flag("--verbose",         verbose)
-    flag("--debug",           debug)
-    flag("--csf",             save_csf)
-    flag("--skullstrip-only", skullstrip_only)
-    flag("--skip-skullstrip", skip_skullstrip)
-    # --surf tells segment.py to emit the hemisphere partition maps consumed
-    # by surface_estimation and saved by --hemi.
-    flag("--surf",            need_surf_outputs)
-
-    cmd += ["--seed",       str(seed)]
-    cmd += ["--vessel",     str(vessel)]
-    cmd += ["--label-dir",  label_dir]
-    cmd += ["--input",      input_file]
-    if name:
-        cmd += ["--name",   name]
-    cmd += ["--mri-dir",    mri_dir]
-    cmd += ["--report-dir", report_dir]
-    cmd += ["--atlas",      atlas]
-    cmd += ["--count",      str(end_count)]
-
-    return cmd
+    out_dir: Optional[str] = None
+    long_data: Optional[str] = None
+    initial_surf: str = ""
+    no_overwrite: Optional[str] = None
+    pre_fwhm: float = 2.0
+    median_filter: int = 1
+    vessel: float = 1.0
+    seed: int = 0
+    atlas: str = ""
+    atlas_surf: str = ""
+    bids: bool = False
+    gz: bool = False
+    no_surf: bool = False
+    no_seg: bool = False
+    skullstrip_only: bool = False
+    skip_skullstrip: bool = False
+    no_sphere_reg: bool = False
+    pial_white: bool = True
+    no_correct_folding: bool = False
+    no_mwp: bool = False
+    wp: bool = False
+    rp: bool = False
+    p: bool = False
+    csf: bool = False
+    hemisphere: bool = False
+    lesions: bool = False
+    amap: bool = False
+    unified_seg: bool = False
+    fmriprep: bool = False
+    save_h5: bool = False
+    debug: bool = False
+    verbose: bool = True
+    show_steps: bool = False
+    retry: bool = False
+    track: bool = True
+    nn_backend: Optional[str] = None
 
 
-def _segment_env(track: bool = True, nn_backend: Optional[str] = None) -> dict:
-    """Return the environment for the ``segment.py`` subprocess.
+def _decide(*, fast: bool, no_retry: bool, no_atlas: bool, no_atlas_surf: bool,
+            **given) -> Options:
+    """Apply presets and defaults to the arguments of :func:`run_t1prep`.
 
-    *nn_backend* replaces an inherited ``T1PREP_NN_BACKEND``; ``None`` keeps it.
+    A preset changes the defaults.  What was given (not ``None``) counts.
     """
-    # When invoked via ``python -m t1prep.segment``, the subprocess must
-    # be able to locate the ``t1prep`` package.  If we are running from a
-    # source checkout (not installed into site-packages), the parent
-    # directory of this file (``src/``) is what carries ``t1prep`` — make
-    # sure it is on PYTHONPATH for the child.  Prepend so it wins over a
-    # stale installed copy.
-    env = os.environ.copy()
-    pkg_parent = str(Path(__file__).resolve().parent.parent)
-    env["PYTHONPATH"] = (
-        pkg_parent + os.pathsep + env["PYTHONPATH"]
-        if env.get("PYTHONPATH")
-        else pkg_parent
-    )
-    # segment.py reports a crash unless this is set (see _telemetry)
-    if not track:
-        env[NO_TRACK_ENV] = "1"
-    # The stages read the backend from the environment (t1prep.nn.backends)
-    if nn_backend:
-        env[BACKEND_ENV] = nn_backend
-    return env
+    long_data = given["long_data"]
+    if long_data is not None and not os.path.isfile(long_data):
+        raise ValueError(f"long_data {long_data} is not a file.")
+    if given["nn_backend"] and given["nn_backend"] not in backend_names():
+        raise ValueError(f"nn_backend {given['nn_backend']!r}: expected one of "
+                         f"{', '.join(backend_names())}")
+
+    default = dict(no_sphere_reg=False, pial_white=True, no_mwp=False, hemisphere=False,
+                   atlas=VOLUME_ATLASES, atlas_surf=SURFACE_ATLASES)
+    if fast:
+        default.update(no_sphere_reg=True, pial_white=False, no_mwp=True,
+                       atlas="", atlas_surf="")
+    # After fast: fMRIPrep needs the spherical registration
+    if given["fmriprep"]:
+        default.update(no_sphere_reg=False, no_mwp=True, atlas="")
+        given.update(bids=True, csf=True, p=True)
+    given.update({name: value for name, value in default.items() if given[name] is None})
+    if given["bids"]:
+        given["gz"] = True              # BIDS derivatives are compressed
+
+    if given["skullstrip_only"]:
+        given.update(no_seg=False, no_surf=True)
+    if given["no_seg"] and given["no_surf"]:
+        raise ValueError("no_surf and no_seg cannot be used together.")
+
+    for name, off in (("atlas", no_atlas), ("atlas_surf", no_atlas_surf)):
+        given[name] = "" if off else _as_atlas_str(given[name])
+    for name in ("out_dir", "long_data", "initial_surf"):
+        given[name] = str(given[name]) if given[name] else ""
+    given["retry"] = given["retry"] and not no_retry
+    return Options(**given)
+
+
+class Folders(NamedTuple):
+    """Where the results of an image go."""
+
+    mri: str
+    surf: str
+    report: str
+    label: str
+
+
+def _folders(outdir0: Path, use_subfolder: bool, bids: bool) -> Folders:
+    """The folders of CAT12, or one for everything with BIDS."""
+    if bids or not use_subfolder:
+        return Folders(*4 * [str(outdir0)])
+    return Folders(*(str(outdir0 / name) for name in Folders._fields))
 
 
 # ---------------------------------------------------------------------------
-# Surface-estimation helper
+# The processes of the two stages
 # ---------------------------------------------------------------------------
 
-def _build_surface_cmd(
-    bname: str,
-    side: str,
-    mri_dir: str,
-    surf_dir: str,
-    report_log: str,
-    *,
-    estimate_spherereg: bool = True,
-    save_pial_white: bool = True,
-    pre_fwhm: float = 2.0,
-    median_filter: int = 1,
-    vessel: float = 1.0,
-    amap: bool = False,
-    correct_folding: bool = True,
-    debug: bool = False,
-    gz: bool = False,
-    use_bids: bool = False,
-    atlas_surf: str = "",
-    initial_surf: str = "",
-    fmriprep: bool = False,
-) -> List[str]:
-    """Return the argument list for invoking ``surface_estimation`` as a subprocess.
+def _segment_cmd(image: str, name: str, folders: Folders, opts: Options,
+                 end_count: int = 0) -> List[str]:
+    """The command of the segmentation.
 
-    Uses ``-m t1prep.surface_estimation`` because the module uses relative
-    imports which require it to run as part of a package, not as a bare script.
+    Args:
+        image: The volume to segment.
+        name: What the outputs are called after: the input file, also where
+            ``long_data`` stands for it.  The surfaces look for that name.
+        folders: Where the outputs go.
+        opts: The settings.
+        end_count: Number of steps of the progress bar.
+    """
+    flags = {
+        "--amap": opts.amap, "--unified-seg": opts.unified_seg,
+        "--mwp": not opts.no_mwp, "--wp": opts.wp, "--rp": opts.rp, "--p": opts.p,
+        "--csf": opts.csf, "--lesions": opts.lesions,
+        # the label maps of the hemispheres, which the surfaces start from
+        "--surf": not opts.no_surf or opts.hemisphere,
+        "--gz": opts.gz, "--bids": opts.bids, "--save-fmriprep": opts.fmriprep,
+        "--save-h5": opts.save_h5, "--verbose": opts.verbose, "--debug": opts.debug,
+        "--skullstrip-only": opts.skullstrip_only,
+        "--skip-skullstrip": opts.skip_skullstrip,
+    }
+    return [
+        sys.executable, "-m", "t1prep.segment",
+        *(flag for flag, on in flags.items() if on),
+        "--seed", str(opts.seed), "--vessel", str(opts.vessel),
+        "--input", image, "--name", name, "--atlas", opts.atlas,
+        "--mri-dir", folders.mri, "--report-dir", folders.report,
+        "--label-dir", folders.label, "--count", str(end_count),
+    ]
+
+
+def _surface_cmd(name: str, side: str, folders: Folders, log: str, opts: Options,
+                 steps: Sequence[int] = (0, 0)) -> List[str]:
+    """The command of the surfaces of one hemisphere.
+
+    Args:
+        name: Base name of the label map and the outputs.
+        side: ``left`` or ``right``.
+        folders: Where the label map is, and where the outputs go.
+        log: Its steps and their run times are added to this file.
+        opts: The settings.
+        steps: Where the progress bar starts, and its number of steps.
     """
     from ._names import _resolve_names_tsv
     from .templates import folder
 
-    return [
-        sys.executable, "-m", "t1prep.surface_estimation",
-        "--bname",               bname,
-        "--side",                side,
-        "--mri-dir",             mri_dir,
-        "--surf-dir",            surf_dir,
-        "--estimate-spherereg",  str(int(estimate_spherereg)),
-        "--save-pial-white",     str(int(save_pial_white)),
-        "--pre-fwhm",            str(pre_fwhm),
-        "--median-filter",       str(int(median_filter)),
-        "--vessel",              str(int(vessel > 0)),
-        "--amap",                str(int(amap)),
-        "--correct-folding",     str(int(correct_folding)),
-        "--debug",               str(int(debug)),
-        "--multi",               "0",
-        "--nii-ext",             "nii.gz" if gz else "nii",
-        "--names-tsv",           str(_resolve_names_tsv()),
-        "--bids-naming",         str(int(use_bids)),
-        "--report-log",          report_log,
-        "--surf-templates-dir",  str(folder("templates_surfaces_32k")),
-        "--atlas-templates-dir", str(folder("atlases_surfaces_32k")),
-        "--fslr-templates-dir",  str(folder("templates_surfaces_fsLR")) if fmriprep else "",
-        "--atlas-surf",          atlas_surf,
-        "--initial-surface",     initial_surf or "",
-        "--fmriprep",            str(int(fmriprep)),
-    ]
+    values = {
+        "--bname": name, "--side": side,
+        "--mri-dir": folders.mri, "--surf-dir": folders.surf, "--report-log": log,
+        "--estimate-spherereg": not opts.no_sphere_reg,
+        "--save-pial-white": opts.pial_white,
+        "--correct-folding": not opts.no_correct_folding,
+        "--pre-fwhm": opts.pre_fwhm, "--median-filter": opts.median_filter,
+        "--vessel": opts.vessel > 0, "--amap": opts.amap,
+        "--fmriprep": opts.fmriprep, "--debug": opts.debug, "--verbose": opts.show_steps,
+        "--nii-ext": "nii.gz" if opts.gz else "nii", "--bids-naming": opts.bids,
+        "--names-tsv": _resolve_names_tsv(), "--atlas-surf": opts.atlas_surf,
+        "--surf-templates-dir": folder("templates_surfaces_32k"),
+        "--atlas-templates-dir": folder("atlases_surfaces_32k"),
+        "--fslr-templates-dir": folder("templates_surfaces_fsLR") if opts.fmriprep else "",
+        "--initial-surface": opts.initial_surf,
+        "--quiet": not opts.verbose,
+        "--progress-start-count": steps[0], "--progress-end-count": steps[1],
+    }
+    return [sys.executable, "-m", "t1prep.surface_estimation",
+            *(str(int(word) if isinstance(word, bool) else word)
+              for pair in values.items() for word in pair)]
+
+
+def _environment(opts: Options) -> dict:
+    """The environment of the two stages."""
+    env = os.environ.copy()
+    # the package this file belongs to, also where another one is installed
+    paths = [str(Path(__file__).resolve().parents[1]), env.get("PYTHONPATH", "")]
+    env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
+    if not opts.track:
+        env[NO_TRACK_ENV] = "1"         # segment.py reports a crash unless this is set
+    if opts.nn_backend:
+        env[BACKEND_ENV] = opts.nn_backend
+    return env
+
+
+def _run_segmentation(cmd: List[str], log: str, opts: Options) -> bool:
+    """Run the segmentation; whether it succeeded.
+
+    One of several jobs (not ``verbose``) shares the console with the others,
+    so what it prints goes to the log of the image as well.
+    """
+    if opts.verbose:
+        return subprocess.call(cmd, env=_environment(opts)) == 0
+    with open(log, "a", encoding="utf-8") as file, subprocess.Popen(
+            cmd, env=_environment(opts), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace") as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            file.write(line)
+    return process.returncode == 0
+
+
+def _run_surfaces(name: str, folders: Folders, log: str, opts: Options,
+                  steps: Sequence[int]) -> bool:
+    """Make the surfaces of both hemispheres at once; whether both succeeded."""
+    hemispheres = [subprocess.Popen(_surface_cmd(name, side, folders, log, opts, steps),
+                                    env=_environment(opts)) for side in ("left", "right")]
+    return not any([process.wait() for process in hemispheres])
 
 
 # ---------------------------------------------------------------------------
-# Single-subject pipeline
+# One image
 # ---------------------------------------------------------------------------
 
-
-def _remove_hemi_volumes(mri_dir: str, bname: str, bids: bool, gz: bool) -> None:
-    """Remove the hemisphere label maps surface estimation started from.
-
-    Mirrors the clean-up after the surfaces in ``scripts/T1Prep``.
-    """
-    from .utils import get_filenames
-
-    ext = "nii.gz" if gz else "nii"
-    for side in ("left", "right"):
-        name = get_filenames(bids, bname, side, "", "", ext).get("Hemi_volume")
-        if not name:
-            continue
-        try:
-            os.remove(os.path.join(mri_dir, name))
-        except OSError:
-            pass
+def _device() -> str:
+    """The device the networks run on, asked in a process of its own: this
+    one waits for the others and needs no torch in memory."""
+    ask = "from t1prep._device import resolve_device; print(resolve_device().type)"
+    done = subprocess.run([sys.executable, "-c", ask], env=_environment(Options()),
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return done.stdout.strip() or "cpu"
 
 
-def _process_single(
-    input_file: str,
-    *,
-    out_dir: Optional[str] = None,
-    long_data: Optional[str] = None,
-    no_overwrite: Optional[str] = None,
-    pre_fwhm: float = 2.0,
-    median_filter: int = 1,
-    vessel: float = 1.0,
-    seed: int = 0,
-    atlas: str = "",
-    atlas_surf: str = "",
-    no_atlas: bool = False,
-    gz: bool = False,
-    hemisphere: bool = False,
-    estimate_surf: bool = True,
-    skullstrip_only: bool = False,
-    skip_skullstrip: bool = False,
-    estimate_seg: bool = True,
-    estimate_spherereg: bool = True,
-    pial_white: bool = True,
-    lesions: bool = False,
-    save_mwp: bool = True,
-    wp: bool = False,
-    rp: bool = False,
-    p: bool = False,
-    csf: bool = False,
-    amap: bool = False,
-    unified_seg: bool = False,
-    bids: bool = False,
-    correct_folding: bool = True,
-    fmriprep: bool = False,
-    save_h5: bool = False,
-    debug: bool = False,
-    verbose: bool = True,
-    initial_surf: str = "",
-    retry: bool = False,
-    track: bool = True,
-    nn_backend: Optional[str] = None,
-) -> int:
-    """Process one NIfTI file through the T1Prep pipeline.
-
-    Returns 0 on success, 1 on failure.
-    """
+def _begin_log(log: str, opts: Options) -> None:
+    """Start the log of an image.  A run for the surfaces alone goes on with
+    that of the segmentation: ``--multi`` makes them in two phases."""
     from . import __version__
 
-    # ------------------------------------------------------------------ dirs
-    outdir0, use_subfolder, bname = _resolve_output_dirs(
-        input_file, out_dir, __version__, amap
-    )
+    with open(log, "a" if opts.no_seg else "w", encoding="utf-8") as file:
+        print(f"T1Prep version {__version__}", time.strftime("%c"), platform.system(),
+              sep="\n", file=file)
+        if not opts.no_seg:
+            print(f"Use {_device()} for the networks", file=file)
 
-    if bids or not use_subfolder:
-        mri_dir = surf_dir = report_dir = label_dir = outdir0
-    else:
-        mri_dir    = outdir0 / "mri"
-        surf_dir   = outdir0 / "surf"
-        report_dir = outdir0 / "report"
-        label_dir  = outdir0 / "label"
 
-    os.makedirs(mri_dir, exist_ok=True)
-    os.makedirs(report_dir, exist_ok=True)
-    os.makedirs(label_dir, exist_ok=True)
-    if estimate_surf:
-        os.makedirs(surf_dir, exist_ok=True)
+def _steps(opts: Options) -> tuple:
+    """Number of steps of the progress bar: ``(segmentation, surfaces)``."""
+    volume = 0
+    if not opts.no_seg:
+        # STEPS of _segmentation.py; the unified segmentation strips no skull,
+        # and its deformation is part of it
+        volume = 1 if opts.skullstrip_only else 5 if opts.unified_seg else 7
+    surface = 0
+    if not opts.no_surf:
+        # BAR_LABELS of surface_estimation.py and the thickness; with fMRIPrep
+        # the registration to fsLR
+        surface = (4 if opts.no_sphere_reg else 6 + opts.fmriprep) + opts.pial_white
+    return volume, surface
 
-    # ---------------------------------------------------- --no-overwrite skip
-    # Look for this subject's results only: the old "*PATTERN*" over the whole
-    # folder skipped every subject once the first one was done
-    if no_overwrite and _already_processed(outdir0, bname, no_overwrite, bids):
-        if verbose:
-            print(f"Skip processing of {input_file}")
-        return 0
 
-    # ------------------------------------------- --long-data input override
-    # The file processed in place of the input (the realigned copy that
-    # process_longitudinal.sh passes); folders and names stay with the input.
-    # It used to be searched as a folder here, and a file silently fell back
-    # to the non-realigned input.
-    actual_input = input_file
-    if long_data:
-        if not os.path.isfile(long_data):
-            print(f"ERROR: --long-data {long_data} is not a file", file=sys.stderr)
-            return 1
-        actual_input = str(long_data)
-
-    # The log of scripts/T1Prep; a run for the surfaces alone goes on with it
+def _remove_hemi_volumes(mri_dir: str, name: str, opts: Options) -> None:
+    """Remove the label maps of the hemispheres, which were only the input of
+    the surfaces.  Not in surface_estimation: each hemisphere reads the map of
+    the other one, and a second attempt needs both."""
     from .utils import get_filenames
 
-    report_log = str(
-        report_dir / get_filenames(bids, bname, "", "", "", "")["Log_file"]
-    )
-    if estimate_seg and os.path.exists(report_log):
-        os.remove(report_log)
+    for side in ("left", "right"):
+        names = get_filenames(opts.bids, name, side, "", "", "nii.gz" if opts.gz else "nii")
+        Path(mri_dir, names["Hemi_volume"]).unlink(missing_ok=True)
 
-    start = time.perf_counter()
 
-    # ------------------------------------------------------------------ segmentation
-    if estimate_seg:
-        atlas_arg = "" if no_atlas else atlas
-        # --surf: segment.py writes the hemisphere partition maps, which only
-        # the surfaces and --hemi use; warped and atlas outputs come
-        # without them.
-        need_surf_outputs = estimate_surf or hemisphere
-        seg_cmd = _build_segment_cmd(
-            actual_input,
-            str(mri_dir), str(report_dir), str(label_dir),
-            name=bname,
-            atlas=atlas_arg,
-            need_surf_outputs=need_surf_outputs,
-            save_mwp=save_mwp,
-            save_wp=wp,
-            save_rp=rp,
-            save_p=p,
-            save_csf=csf,
-            save_lesions=lesions,
-            save_fmriprep=fmriprep,
-            save_h5=save_h5,
-            use_amap=amap,
-            use_unified_seg=unified_seg,
-            use_bids=bids,
-            gz=gz,
-            verbose=verbose,
-            debug=debug,
-            vessel=vessel,
-            skullstrip_only=skullstrip_only,
-            skip_skullstrip=skip_skullstrip,
-            seed=seed,
-        )
-        seg_env = _segment_env(track, nn_backend)
+def _process_single(image: str, opts: Options) -> bool:
+    """Process one image; whether it succeeded."""
+    from . import __version__
+    from .report import merge_surface_measures
+    from .utils import get_filenames, progress_bar
 
-        seg_status = subprocess.call(seg_cmd, env=seg_env)
-        if seg_status != 0 and retry:
-            if verbose:
-                print(f"Segmentation failed \u2014 retrying {actual_input}\u2026")
-            seg_status = subprocess.call(seg_cmd, env=seg_env)
-        if seg_status != 0:
-            print(f"ERROR: Segmentation failed for {input_file}", file=sys.stderr)
-            return 1
+    outdir0, use_subfolder, name = _resolve_output_dirs(image, opts.out_dir, __version__, opts.amap)
+    folders = _folders(outdir0, use_subfolder, opts.bids)
+    for folder in folders:
+        if folder != folders.surf or not opts.no_surf or opts.bids:
+            os.makedirs(folder, exist_ok=True)
+    log = os.path.join(folders.report,
+                       get_filenames(opts.bids, name, "", "", "", "")["Log_file"])
+    _begin_log(log, opts)
+    began = time.monotonic()
 
-        if skullstrip_only:
-            return 0
+    volume_steps, surface_steps = _steps(opts)
+    total = volume_steps + surface_steps + 1
+    # t1prep-gui follows each stage on its own: a header names it, and its
+    # steps count from zero.  The step that has started is the one shown, so
+    # each stage ends with one more
+    stages = opts.verbose and bool(os.environ.get("T1PREP_WEBUI"))
 
-    # ------------------------------------------------------------------ surfaces
-    if estimate_surf:
-        # --no-atlas is about the ROI volumes only, as in scripts/T1Prep; the
-        # surface atlases are switched off with --no-atlas-surf, which
-        # run_t1prep() turns into an empty list.  (no_atlas used to empty
-        # this list as well, so t1prep-run and T1Prep disagreed.)
-        surf_kwargs = dict(
-            estimate_spherereg=estimate_spherereg,
-            save_pial_white=pial_white,
-            pre_fwhm=pre_fwhm,
-            median_filter=median_filter,
-            vessel=vessel,
-            amap=amap,
-            correct_folding=correct_folding,
-            debug=debug,
-            gz=gz,
-            use_bids=bids,
-            atlas_surf=atlas_surf,
-            initial_surf=initial_surf,
-            fmriprep=fmriprep,
-        )
+    def attempt(stage: str, run, *args) -> bool:
+        """Run a stage, and once more with ``retry``."""
+        for again in (False, True)[:1 + opts.retry]:
+            if again:
+                with open(log, "a", encoding="utf-8") as file:
+                    print(f"Retrying {stage.lower()} of {image}...", file=file)
+                print(f"{stage} failed: retrying {image}...")
+            if run(*args):
+                return True
+        if opts.verbose:
+            progress_bar(1, 1, f"{stage} failed", failed=True)
+        print(f"Error in {image}", flush=True)
+        return False
 
-        def _run_surf_parallel(
-            bname: str, mri_dir: str, surf_dir: str, report_log: str,
-            **kw,
-        ) -> int:
-            """Launch both hemispheres concurrently; return 0 only if both succeed."""
-            # surface_estimation.py uses relative imports so it must be run as
-            # '-m t1prep.surface_estimation'.  PYTHONPATH must point to the
-            # package *parent* (src/) so Python can find the t1prep package.
-            # Do NOT add src/t1prep/ itself — that would shadow t1prep.py.
-            surf_env = os.environ.copy()
-            src_dir = str(Path(__file__).resolve().parents[1])
-            existing_pp = surf_env.get("PYTHONPATH", "")
-            surf_env["PYTHONPATH"] = (
-                src_dir + os.pathsep + existing_pp if existing_pp else src_dir
-            )
-            procs = {
-                side: subprocess.Popen(
-                    _build_surface_cmd(
-                        bname, side, mri_dir, surf_dir, report_log, **kw
-                    ),
-                    env=surf_env,
-                )
-                for side in ("left", "right")
-            }
-            failed = [s for s, p in procs.items() if p.wait() != 0]
-            if failed and verbose:
-                for s in failed:
-                    print(
-                        f"Surface estimation failed for {s} hemisphere"
-                        f" of {bname}",
-                        file=sys.stderr,
-                    )
-            return 0 if not failed else 1
+    if not opts.no_seg:
+        if stages:
+            print("Volume Segmentation", flush=True)
+        end = volume_steps + 1 if stages else total
+        cmd = _segment_cmd(opts.long_data or image, name, folders, opts, end)
+        with open(log, "a", encoding="utf-8") as file:
+            print(shlex.join(cmd), file=file)
+        if opts.show_steps:
+            print(shlex.join(cmd), flush=True)
+        if not attempt("Segmentation", _run_segmentation, cmd, log, opts):
+            return False
+        if stages:
+            progress_bar(end, end, "Volume segmentation finished")
 
-        surf_status = _run_surf_parallel(
-            bname, str(mri_dir), str(surf_dir), report_log, **surf_kwargs
-        )
-        if surf_status != 0 and retry:
-            if verbose:
-                print(f"Surface estimation failed — retrying {bname}…")
-            surf_status = _run_surf_parallel(
-                bname, str(mri_dir), str(surf_dir), report_log, **surf_kwargs
-            )
-        if surf_status != 0:
-            print(
-                f"ERROR: Surface estimation failed for {bname}",
-                file=sys.stderr,
-            )
-            return 1
+    if not opts.no_surf:
+        if stages:
+            print("Surface Estimation", flush=True)
+            volume_steps, total = 0, surface_steps + 1
+        surfaces_began = time.monotonic()
+        if not attempt("Surface estimation", _run_surfaces, name, folders, log, opts,
+                       (volume_steps, total)):
+            return False
+        merge_surface_measures(folders.report, name)
+        if not (opts.hemisphere or opts.debug):
+            _remove_hemi_volumes(folders.mri, name, opts)
+        with open(log, "a", encoding="utf-8") as file:
+            print(f"\nExecution time surface pipeline: {time.monotonic() - surfaces_began:.0f}s",
+                  f"Finished after {format_duration(time.monotonic() - began)}", sep="\n", file=file)
 
-        # imported here: the launcher, which only asks this module where the
-        # results of an image are, needs no nibabel and cat_surf for that
-        from .report import merge_surface_measures
+    if opts.verbose:
+        progress_bar(total, total, "")
+        print(f"Finished after {format_duration(time.monotonic() - began)}", flush=True)
+    return True
 
-        merge_surface_measures(str(report_dir), bname)
 
-        # The hemisphere label maps were only the input of the surfaces:
-        # kept with --hemi or --debug.  Removed here, not by
-        # surface_estimation, because each hemisphere reads the other one's
-        # map and a retry needs both.
-        if not (hemisphere or debug):
-            _remove_hemi_volumes(str(mri_dir), bname, bids, gz)
+def _run(images: List[str], opts: Options) -> tuple:
+    """Process the images one after another: ``(processed, failed)``."""
+    from . import __version__
 
-    # ------------------------------------------------------------------ timing
-    elapsed = time.perf_counter() - start
-    if verbose:
-        h = int(elapsed // 3600)
-        m = int((elapsed % 3600) // 60)
-        s = int(elapsed % 60)
-        parts: List[str] = []
-        if h:
-            parts.append(f"{h}hrs")
-        if m:
-            parts.append(f"{m}min")
-        parts.append(f"{s}s")
-        print(f"Finished after {' '.join(parts)}")
+    # The templates and atlases of the surfaces, downloaded on the first run:
+    # before the minutes of segmentation rather than after them
+    if not opts.no_surf:
+        from .templates import prepare_template_files
 
-    return 0
+        try:
+            prepare_template_files("templates_surfaces_32k", "atlases_surfaces_32k",
+                                   *(["templates_surfaces_fsLR"] if opts.fmriprep else []))
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return len(images), len(images)
+
+    processed = failed = 0
+    began = time.monotonic()
+    for number, image in enumerate(images, 1):
+        if not os.path.isfile(image):
+            print(f"ERROR: {image} not found", file=sys.stderr)
+            processed, failed = processed + 1, failed + 1
+            continue
+        # Asked when it is the turn of an image: another job may have finished it
+        if opts.no_overwrite:
+            outdir0, _, name = _resolve_output_dirs(image, opts.out_dir, __version__, opts.amap)
+            if _already_processed(outdir0, name, opts.no_overwrite, opts.bids):
+                print(f"Skip processing of {image}", flush=True)
+                continue
+        if opts.verbose:
+            print("-" * 58)
+            print((f"{number}/{len(images)} " if len(images) > 1 else "") + f"Processing {image}",
+                  flush=True)
+        processed += 1
+        failed += not _process_single(image, opts)
+    if opts.verbose and processed > 1:
+        print(f"T1Prep finished after {format_duration(time.monotonic() - began)}")
+    return processed, failed
 
 
 # ---------------------------------------------------------------------------
@@ -612,17 +555,17 @@ def run_t1prep(
     no_seg: bool = False,
     skullstrip_only: bool = False,
     skip_skullstrip: bool = False,
-    no_sphere_reg: bool = False,
+    no_sphere_reg: Optional[bool] = None,
     # surface options
-    pial_white: bool = True,
+    pial_white: Optional[bool] = None,
     no_correct_folding: bool = False,
     # tissue maps
-    no_mwp: bool = False,
+    no_mwp: Optional[bool] = None,
     wp: bool = False,
     rp: bool = False,
     p: bool = False,
     csf: bool = False,
-    hemisphere: bool = False,
+    hemisphere: Optional[bool] = None,
     # extra outputs
     lesions: bool = False,
     amap: bool = False,
@@ -634,6 +577,7 @@ def run_t1prep(
     # misc
     debug: bool = False,
     verbose: bool = True,
+    show_steps: bool = False,
     retry: bool = False,
     no_retry: bool = False,
     track: bool = True,
@@ -700,7 +644,8 @@ def run_t1prep(
     no_sphere_reg:
         Skip spherical surface registration.
     pial_white:
-        Estimate pial and white matter surfaces (default ``True``).
+        Estimate pial and white matter surfaces (default ``True``, with
+        *fast* ``False``).
     no_correct_folding:
         Disable folding-based thickness correction.
     no_mwp:
@@ -733,12 +678,16 @@ def run_t1prep(
         Gauss-Newton iteration and half of CAT12's regularisation, more
         accurate for moving data and labels but not meant for VBM.
     fast:
-        Fast mode: skip spherical registration, pial/white surfaces,
-        modulated warped maps, and atlas labelling.
+        Fast mode: no spherical registration, pial and white surfaces,
+        modulated warped maps and atlases, unless they are asked for.  This
+        preset and *fmriprep* change the defaults only.
     debug:
         Retain the temporary files of the surface pipeline.
     verbose:
-        Print progress messages (default ``True``).
+        Print progress messages (default ``True``).  Without them, what the
+        segmentation prints goes to the log of the image as well.
+    show_steps:
+        Print every step of the surfaces and its run time.
     retry:
         Retry a failed processing step once before reporting it as an error
         (default ``False``).
@@ -760,138 +709,26 @@ def run_t1prep(
     int
         Number of files that failed to process (0 = all succeeded).
     """
-    if isinstance(inputs, (str, os.PathLike)):
-        input_list = [str(inputs)]
-    else:
-        input_list = [str(i) for i in inputs]
-    if not input_list:
+    images = [inputs] if isinstance(inputs, (str, os.PathLike)) else inputs
+    images = [str(image) for image in images]
+    if not images:
         raise ValueError("No input files provided.")
-    if long_data is not None:
-        if len(input_list) > 1:
-            raise ValueError(
-                f"long_data stands for one input file, but {len(input_list)} were given."
-            )
-        if not os.path.isfile(long_data):
-            raise ValueError(f"long_data {long_data} is not a file.")
-    if nn_backend and nn_backend not in backend_names():
-        raise ValueError(
-            f"nn_backend {nn_backend!r}: expected one of {', '.join(backend_names())}"
-        )
-
-    if skullstrip_only:
-        no_seg, no_surf = False, True
-    if no_seg and no_surf:
-        raise ValueError("no_surf and no_seg cannot be used together.")
-
-    # --fast shortcut
-    if fast:
-        no_sphere_reg = True
-        pial_white = False
-        no_mwp = True
-        hemisphere = False
-        if atlas is None:
-            atlas = ""
-        if atlas_surf is None:
-            atlas_surf = ""
-
-    # --fmriprep: what fMRIPrep reads, as in scripts/T1Prep
-    if fmriprep:
-        bids = gz = csf = p = True
-        no_mwp = True
-        hemisphere = False
-        no_sphere_reg = False
-        if atlas is None:
-            atlas = ""
-
-    # --bids: BIDS derivatives are compressed, as scripts/T1Prep writes them.
-    # (t1prep-run kept .nii with --bids, so the same option gave .nii from
-    # one entry point and .nii.gz from the other.)
-    if bids:
-        gz = True
-
-    # --no-atlas-surf: no surface atlas, whatever --atlas-surf says
-    if no_atlas_surf:
-        atlas_surf = ""
-
-    # Resolve atlas strings
-    if atlas is None:
-        atlas_str = "'neuromorphometrics', 'cobra'"
-    else:
-        atlas_str = _as_atlas_str(atlas)
-
-    if atlas_surf is None:
-        atlas_surf_str = "'aparc_DK40.freesurfer','aparc_a2009s.freesurfer'"
-    else:
-        atlas_surf_str = _as_atlas_str(atlas_surf)
-
-    # The templates and atlases of the surfaces, downloaded on the first run:
-    # before the minutes of segmentation rather than after them
-    if not no_surf:
-        from .templates import prepare_template_files
-
-        try:
-            prepare_template_files(
-                "templates_surfaces_32k", "atlases_surfaces_32k",
-                *(["templates_surfaces_fsLR"] if fmriprep else []),
-            )
-        except RuntimeError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return len(input_list)
-
-    errors = 0
-    total = len(input_list)
-    for idx, input_file in enumerate(input_list, 1):
-        if not os.path.isfile(input_file):
-            print(f"ERROR: {input_file} not found — skipping.", file=sys.stderr)
-            errors += 1
-            continue
-
-        if verbose and total > 1:
-            print("-" * 58)
-            print(f"{idx}/{total} Processing {input_file}")
-
-        rc = _process_single(
-            input_file,
-            out_dir=str(out_dir) if out_dir else None,
-            long_data=str(long_data) if long_data else None,
-            no_overwrite=no_overwrite,
-            pre_fwhm=float(pre_fwhm),
-            median_filter=int(median_filter),
-            vessel=float(vessel),
-            seed=int(seed),
-            atlas=atlas_str,
-            atlas_surf=atlas_surf_str,
-            no_atlas=no_atlas,
-            gz=bool(gz),
-            hemisphere=bool(hemisphere),
-            estimate_surf=not no_surf,
-            skullstrip_only=bool(skullstrip_only),
-            skip_skullstrip=bool(skip_skullstrip),
-            estimate_seg=not no_seg,
-            estimate_spherereg=not no_sphere_reg,
-            pial_white=bool(pial_white),
-            lesions=bool(lesions),
-            save_mwp=not no_mwp,
-            wp=bool(wp),
-            rp=bool(rp),
-            p=bool(p),
-            csf=bool(csf),
-            amap=bool(amap),
-            unified_seg=bool(unified_seg),
-            bids=bool(bids),
-            correct_folding=not no_correct_folding,
-            fmriprep=bool(fmriprep),
-            save_h5=bool(save_h5),
-            debug=bool(debug),
-            verbose=bool(verbose),
-            initial_surf=str(initial_surf) if initial_surf else "",
-            retry=bool(retry) and not no_retry,
-            track=bool(track),
-            nn_backend=nn_backend,
-        )
-        errors += rc
-
-    return errors
+    if long_data is not None and len(images) > 1:
+        raise ValueError(f"long_data stands for one input file, but {len(images)} were given.")
+    opts = _decide(
+        out_dir=out_dir, long_data=long_data, initial_surf=initial_surf,
+        no_overwrite=no_overwrite, pre_fwhm=pre_fwhm, median_filter=median_filter,
+        vessel=vessel, seed=seed, atlas=atlas, atlas_surf=atlas_surf, no_atlas=no_atlas,
+        no_atlas_surf=no_atlas_surf, gz=gz, bids=bids, no_surf=no_surf, no_seg=no_seg,
+        skullstrip_only=skullstrip_only, skip_skullstrip=skip_skullstrip,
+        no_sphere_reg=no_sphere_reg, pial_white=pial_white,
+        no_correct_folding=no_correct_folding, no_mwp=no_mwp, wp=wp, rp=rp, p=p, csf=csf,
+        hemisphere=hemisphere, lesions=lesions, amap=amap, unified_seg=unified_seg,
+        fmriprep=fmriprep, save_h5=save_h5, fast=fast, debug=debug, verbose=verbose,
+        show_steps=show_steps, retry=retry, no_retry=no_retry, track=track,
+        nn_backend=nn_backend,
+    )
+    return _run(images, opts)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -902,7 +739,8 @@ def _build_parser() -> ArgumentParser:
     p = ArgumentParser(
         prog="t1prep-run",
         description=(
-            "T1Prep – pure-Python single-subject pipeline.\n\n"
+            "The run of T1Prep without its bash script: one image after another,\n"
+            "no defaults file and no --multi.\n\n"
             "Preprocesses T1-weighted MRI data: skull-stripping, segmentation,\n"
             "cortical surface reconstruction, and atlas labelling."
         ),
@@ -929,9 +767,10 @@ def _build_parser() -> ArgumentParser:
                    help="Skip cortical surface estimation")
     g.add_argument("--no-seg", action="store_true",
                    help="Skip tissue segmentation")
-    g.add_argument("--no-sphere-reg", action="store_true",
+    # None: not given, so that --fast and --fmriprep may decide
+    g.add_argument("--no-sphere-reg", action="store_true", default=None,
                    help="Skip spherical surface registration")
-    g.add_argument("--no-mwp", action="store_true",
+    g.add_argument("--no-mwp", action="store_true", default=None,
                    help="Do not save modulated warped tissue maps")
     g.add_argument("--wp", action="store_true",
                    help="Save warped (non-modulated) tissue maps")
@@ -942,7 +781,7 @@ def _build_parser() -> ArgumentParser:
     g.add_argument("--csf", action="store_true",
                    help="Include CSF in the native-space and affine-registered tissue maps")
     g.add_argument("--hemi", "--hemisphere", dest="hemisphere",
-                   action="store_true",
+                   action="store_true", default=None,
                    help="Save hemispheric (lh/rh) partitions of the label map "
                         "(removed after the surfaces otherwise)")
     g.add_argument("--lesions", action="store_true",
@@ -953,7 +792,8 @@ def _build_parser() -> ArgumentParser:
     g.add_argument("--fmriprep", action="store_true",
                    help="Save fMRIPrep-compatible outputs")
     g.add_argument("--fast", action="store_true",
-                   help="Fast mode: skip sphere reg, pial/white, MWP and atlases")
+                   help="Fast mode: skip sphere reg, pial/white, MWP and atlases, "
+                        "unless they are asked for")
 
     # skull-strip (mutually exclusive)
     ss = p.add_mutually_exclusive_group()
@@ -965,8 +805,6 @@ def _build_parser() -> ArgumentParser:
 
     # atlas
     g2 = p.add_argument_group("Atlas options")
-    # No argparse defaults: run_t1prep() applies them, so that --fast and
-    # --fmriprep can switch the atlases off unless they are given explicitly
     g2.add_argument("--atlas", metavar="LIST",
                     help="Comma-separated volumetric atlas list "
                          "(default: 'neuromorphometrics', 'cobra')")
@@ -997,10 +835,10 @@ def _build_parser() -> ArgumentParser:
     g3.add_argument("--no-correct-folding", action="store_true",
                     help="Disable folding-based thickness correction")
     g3.add_argument("--pial-white", dest="pial_white", action="store_true",
-                    default=True,
+                    default=None,
                     help="Estimate pial and white matter surfaces (default)")
     g3.add_argument("--no-pial-white", dest="pial_white",
-                    action="store_false", default=True,
+                    action="store_false",
                     help="Skip pial and white matter surface estimation")
     g3.add_argument("--amap", action="store_true",
                     help="Refine the DeepMRIPrep segmentation with CAT12's AMAP")
@@ -1030,10 +868,12 @@ def _build_parser() -> ArgumentParser:
                          "(only its type and code location are sent)")
     g3.add_argument("--debug", action="store_true",
                     help="Retain the temporary files of the surface pipeline")
-    g3.add_argument("--verbose", action="store_true", default=True,
-                    help="Print progress messages (default: on)")
+    g3.add_argument("--verbose", dest="show_steps", action="store_true",
+                    help="Print every step of the surfaces and its run time")
     g3.add_argument("--quiet", dest="verbose", action="store_false",
                     help="Suppress progress messages")
+    # scripts/T1Prep reports how many images it processed, t1prep-run does not
+    g3.add_argument("--count-images", action="store_true", help=argparse.SUPPRESS)
 
     return p
 
@@ -1045,56 +885,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Called with nothing at all: the synopsis says what the pipeline takes,
     # '--help' then gives the full description
     parser.exit_without_arguments(argv)
-    args = parser.parse_args(argv)
-    if args.long_data is not None:
-        if len(args.inputs) > 1:
-            parser.error("--long-data stands for one input file, "
-                         f"but {len(args.inputs)} were given")
-        if not os.path.isfile(args.long_data):
-            parser.error(f"--long-data {args.long_data} is not a file")
-
-    return run_t1prep(
-        args.inputs,
-        out_dir=args.out_dir,
-        long_data=args.long_data,
-        initial_surf=args.initial_surf,
-        no_overwrite=args.no_overwrite,
-        pre_fwhm=args.pre_fwhm,
-        median_filter=args.median_filter,
-        vessel=args.vessel,
-        seed=args.seed,
-        atlas=args.atlas,
-        atlas_surf=args.atlas_surf,
-        no_atlas=args.no_atlas,
-        no_atlas_surf=args.no_atlas_surf,
-        gz=args.gz,
-        bids=args.bids,
-        no_surf=args.no_surf,
-        no_seg=args.no_seg,
-        skullstrip_only=args.skullstrip_only,
-        skip_skullstrip=args.skip_skullstrip,
-        no_sphere_reg=args.no_sphere_reg,
-        pial_white=args.pial_white,
-        no_correct_folding=args.no_correct_folding,
-        no_mwp=args.no_mwp,
-        wp=args.wp,
-        rp=args.rp,
-        p=args.p,
-        csf=args.csf,
-        hemisphere=args.hemisphere,
-        lesions=args.lesions,
-        amap=args.amap,
-        unified_seg=args.unified_seg,
-        fmriprep=args.fmriprep,
-        save_h5=args.save_h5,
-        fast=args.fast,
-        debug=args.debug,
-        verbose=args.verbose,
-        retry=args.retry,
-        no_retry=args.no_retry,
-        track=args.track,
-        nn_backend=args.nn_backend,
-    )
+    args = vars(parser.parse_args(argv))
+    images, count_images = args.pop("inputs"), args.pop("count_images")
+    del args["thickness_method"]
+    if args["long_data"] is not None and len(images) > 1:
+        parser.error(f"--long-data stands for one input file, but {len(images)} were given")
+    try:
+        opts = _decide(**args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    processed, failed = _run(images, opts)
+    if count_images and opts.track:
+        report_counts(processed - failed, failed)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

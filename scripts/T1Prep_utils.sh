@@ -3,7 +3,6 @@
 # PURPOSE: Move utility functions from T1Prep for better code structure
 #
 # FUNCTIONS (in the order they are defined):
-# - indent02, indent04: Indent piped text by two or four spaces.
 # - print_usage: The synopsis every tool prints when called without an argument.
 # - print_version: The answer to --version.
 # - exit_if_empty: Checks if a command line argument is empty and exits with an error message if it is.
@@ -13,19 +12,15 @@
 # - filter_arguments: Filter arguments so that filenames are removed
 # - check_python_cmd: Finds and validates the Python interpreter (3.9-3.14).
 # - activate_t1prep_env: Interpreter, PYTHONPATH and venv for the wrapper scripts.
+# - run_t1prep_module: The longitudinal wrapper scripts: usage() or a Python module.
 # - check_python_module: Checks for python modules.
 # - logo: The start-up banner (T1Prep or PyCAT), with the pixel cat beside it.
-# - get_pattern: Get the pattern from the desired column in namefile
-# - substitute_pattern: Substitute variables in the pattern
 # - check_venv_prerequisites: Whether the interpreter can create a venv.
 # - check_python_libraries: Checks for python libraries.
-# - merge_surface_report: Folds the surface measures of both hemispheres into the report.
 # - has_python_libraries: Whether the interpreter has the libraries of requirements.txt.
 # - repair_venv: Re-links a venv whose interpreter has moved.
 # - install_python_libraries: Installs requirements.txt and T1Prep into the venv.
-# - t1prep_output_folder_from_input, get_output_folder: Where the results of an input go.
-# - already_processed: Whether the results of an input exist (--no-overwrite).
-# - telemetry_allowed, send_sentry: Opt-out check and the anonymous run statistics.
+# - t1prep_output_folder_from_input: Where the results of an input go.
 #
 # ______________________________________________________________________
 #
@@ -247,10 +242,6 @@ fi
 
 progress_pid= # This will hold the PID of the progress bar monitor
 pids=()
-
-# indent, x spaces
-function indent02() { sed 's/^/  /'; }
-function indent04() { sed 's/^/    /'; }
 
 # ----------------------------------------------------------------------
 # Unified command-line behaviour
@@ -548,6 +539,28 @@ activate_t1prep_env()
 }
 
 # ----------------------------------------------------------------------
+# Run a module of the package as the tool the user called
+# ----------------------------------------------------------------------
+# Usage: run_t1prep_module <module> "$@"
+#
+# For the scripts that do nothing else (realign_, warp_ and
+# modulate_longitudinal.sh).  A call without arguments gets the usage() of the
+# script, which needs no Python package; the module answers everything else,
+# --help and --version included.
+
+run_t1prep_module()
+{
+  local module="$1"
+  shift
+  if [ $# -eq 0 ]; then
+    usage
+    exit 1
+  fi
+  activate_t1prep_env
+  exec "${python}" -m "t1prep.${module}" "$@"
+}
+
+# ----------------------------------------------------------------------
 # Check for python modules (e.g. pip)
 # ----------------------------------------------------------------------
 # Only for modules that run as "python -m <module> --help" (venv and pip):
@@ -816,41 +829,6 @@ aka as PyCat
 }
 
 # ----------------------------------------------------------------------
-# Get the pattern from the desired column in name_file
-# ----------------------------------------------------------------------
-
-get_pattern() {
-  local code="$1"
-  local colnum="$2"
-  awk -v c="$code" -v n="$colnum" '$1 == c {print $n}' "${name_file}"
-}
-
-# ----------------------------------------------------------------------
-# Substitute variables in the pattern
-# ----------------------------------------------------------------------
-
-substitute_pattern() {
-  local pattern="$1"
-  local hemi="$2"
-  local desc="$3"
-  local space="$4"
-  local atlas_surf="$5"
-  # BIDS names end in a suffix of their own, so the _T1w of the input goes;
-  # CAT12 names keep the name of the image.  Mirrors output_bname() in
-  # src/t1prep/_names.py.
-  local bname_clean="${bname}"
-  [ "${use_bids_naming:-0}" -eq 1 ] && bname_clean="${bname%_T1w}"
-  pattern="${pattern//\{bname\}/$bname_clean}"
-  pattern="${pattern//\{side\}/$hemi}"
-  pattern="${pattern//\{space\}/$space}"
-  pattern="${pattern//\{desc\}/$desc}"
-  pattern="${pattern//\{atlas\}/$atlas_surf}"
-  pattern="${pattern//\{nii_ext\}/$nii_ext}"
-  pattern="${pattern//\../.}"
-  echo $pattern
-}
-
-# ----------------------------------------------------------------------
 # Verify that the selected Python can create a venv (ensurepip available).
 # Prints a precise install hint and exits if not.
 # ----------------------------------------------------------------------
@@ -922,26 +900,6 @@ check_python_libraries()
     echo "${YELLOW}The Python libraries in ${T1prep_env} are incomplete or older than requirements.txt.${NC}"
     install_python_libraries
   fi
-}
-
-# ----------------------------------------------------------------------
-# Fold the surface measures of the two hemispheres into the report
-# ----------------------------------------------------------------------
-# Usage: merge_surface_report <report_dir> <bname>
-#
-# Each hemisphere writes its measures (glued sulci, thickness distribution,
-# barrier reference) to a file of its own, <bname>_glued-lh.json and -rh.json,
-# because both run at once and share the report.  t1prep-run merges them once
-# both are done; T1Prep did not, so its reports lacked them and the two files
-# stayed behind.  Never fatal: the report is complete without the measures.
-
-merge_surface_report()
-{
-  local -a _py
-  read -r -a _py <<< "${python}"
-  "${_py[@]}" -c 'import sys
-from t1prep.report import merge_surface_measures
-merge_surface_measures(sys.argv[1], sys.argv[2])' "$1" "$2" || true
 }
 
 # ----------------------------------------------------------------------
@@ -1168,104 +1126,5 @@ t1prep_output_folder_from_input()
     else
       outdir0="${outdir_override}"
     fi
-  fi
-}
-
-get_output_folder()
-{
-  local FILE=$1
-  t1prep_output_folder_from_input "$FILE" "${outdir:-}" "${T1PREP_VERSION}" "${use_amap}"
-}
-
-already_processed()
-{
-  # Usage: already_processed <outdir0> <bname> <pattern> <use_bids_naming>
-  # Succeeds when the subject's results exist (--no-overwrite <pattern>):
-  #   CAT12 names: <outdir0>/<pattern><bname>*, e.g. pattern surf/lh.thickness.
-  #   BIDS names:  <outdir0>/<bname without _T1w>*<pattern>*, e.g. label-GM_probseg
-  # Mirrors _already_processed() in src/t1prep/t1prep.py.
-  local outdir0="$1" bname="$2" pattern="$3" bids="${4:-0}"
-  local matches
-  if [ "${bids}" -eq 1 ]; then
-    matches=$(ls -d "${outdir0}/${bname%_T1w}"*"${pattern}"* 2>/dev/null)
-  else
-    matches=$(ls -d "${outdir0}/${pattern}${bname}"* 2>/dev/null)
-  fi
-  [ -n "${matches}" ]
-}
-
-telemetry_allowed()
-{
-  # Usage: telemetry_allowed
-  # Fails when T1PREP_NO_TRACK or DO_NOT_TRACK is set to anything but
-  # 0/false/no/off; mirrors telemetry_enabled() in src/t1prep/_telemetry.py.
-  local value
-  for value in "${T1PREP_NO_TRACK:-}" "${DO_NOT_TRACK:-}"; do
-    case "$(printf '%s' "${value}" | tr '[:upper:]' '[:lower:]')" in
-      ""|0|false|no|off) ;;
-      *) return 1 ;;
-    esac
-  done
-  return 0
-}
-
-_send_sentry_event()
-{
-  # Usage: _send_sentry_event <host> <project_id> <dsn> <level> <message> <n_success> <n_errors>
-  # Sends a single Sentry event envelope (feeds issues-timeseries and release tracking).
-  local host="$1" project_id="$2" dsn="$3" level="$4" message="$5"
-  local n_success="$6" n_errors="$7"
-
-  local EVENT_ID
-  EVENT_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  local SENT_AT
-  SENT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-  # The "system" tag, e.g. Darwin-arm64 (cpu_arch used to be unset, so empty)
-  local cpu_arch
-  cpu_arch="${os_type:-$(uname -s)}-$(uname -m)"
-
-  local event
-  event=$(printf \
-    '{"event_id":"%s","timestamp":"%s","platform":"other","release":"%s","level":"%s","logger":"t1prep","message":"%s","tags":[["version","%s"],["system","%s"]],"extra":{"n_success":%d,"n_errors":%d}}' \
-    "${EVENT_ID}" "${SENT_AT}" "${T1PREP_VERSION}" "${level}" "${message}" \
-    "${T1PREP_VERSION}" "${cpu_arch}" "${n_success}" "${n_errors}")
-
-  local event_len=${#event}
-
-  printf '{"event_id":"%s","dsn":"%s","sent_at":"%s"}\n{"type":"event","length":%d}\n%s' \
-    "${EVENT_ID}" "${dsn}" "${SENT_AT}" "${event_len}" "${event}" \
-    | curl -sS -o /dev/null -X POST "https://${host}/api/${project_id}/envelope/" \
-        -H "Content-Type: application/x-sentry-envelope" \
-        --data-binary @- 2>/dev/null &
-}
-
-send_sentry()
-{
-  # Usage: send_sentry <n_success> <n_errors>
-  # Sends Sentry events so they appear in the Sentry issues-timeseries dashboard
-  # with per-release/version breakdowns:
-  #   info event  – one per invocation (total calls + processed count)
-  #   error event – only when n_errors > 0 (feeds "Errors Over Time" widget)
-  local n_success="${1:-0}"
-  local n_errors="${2:-0}"
-
-  telemetry_allowed || return 0
-
-  local DSN="https://ca6089ed5dc4326c6c69afc3684c5fc1@o4511309449068544.ingest.de.sentry.io/4511309454311504"
-  local HOST
-  HOST=$(echo "$DSN" | sed -E 's#https://[^@]+@([^/]+)/.*#\1#')
-  local PROJECT_ID
-  PROJECT_ID=$(echo "$DSN" | sed -E 's#.*/([0-9]+)$#\1#')
-
-  # Always send a summary info event (counts as a "Total Event" in the dashboard)
-  _send_sentry_event "${HOST}" "${PROJECT_ID}" "${DSN}" \
-    "info" "T1Prep run: ${n_success} succeeded, ${n_errors} failed" \
-    "${n_success}" "${n_errors}"
-
-  # Send an error-level event only when there were failures
-  if [ "${n_errors}" -gt 0 ]; then
-    _send_sentry_event "${HOST}" "${PROJECT_ID}" "${DSN}" \
-      "error" "T1Prep: ${n_errors} file(s) failed to process" \
-      "${n_success}" "${n_errors}"
   fi
 }
