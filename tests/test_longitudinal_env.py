@@ -53,6 +53,12 @@ def python_without_pip(folder):
     return python
 
 
+def _version():
+    """The version of the checkout: a t1prep that is installed may be older."""
+    init = (_ROOT / "src" / "t1prep" / "__init__.py").read_text()
+    return re.search(r'^__version__ = "(.+)"', init, re.M).group(1)
+
+
 class TestASourceCheckoutWithoutAVenv(unittest.TestCase):
     """A checkout whose <repo>/env was never created still has to work."""
 
@@ -356,8 +362,6 @@ class TestTheWrappersUseIt(unittest.TestCase):
                 self.assertNotIn('ENV_DIR="$PROJECT_DIR/env"', text)
 
     def test_every_wrapper_answers_version_with_the_release(self):
-        from t1prep import __version__
-
         for name in WRAPPERS:
             with self.subTest(script=name):
                 done = subprocess.run(
@@ -367,7 +371,7 @@ class TestTheWrappersUseIt(unittest.TestCase):
                     timeout=180,
                 )
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertEqual(done.stdout.strip(), f"{name} {__version__}")
+                self.assertEqual(done.stdout.strip(), f"{name} {_version()}")
 
 
 class TestDiceChecksTheImportItRuns(unittest.TestCase):
@@ -430,11 +434,9 @@ class TestDiceChecksTheImportItRuns(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stdout, module.stdout)
 
-        init = (_ROOT / "src" / "t1prep" / "__init__.py").read_text()
-        version = re.search(r'^__version__ = "(.+)"', init, re.M).group(1)
         done = self.run_dice(_ROOT / "scripts", "--version")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(done.stdout.strip(), f"dice.sh {version}")
+        self.assertEqual(done.stdout.strip(), f"dice.sh {_version()}")
 
 
 class TestTheLauncherWrapperNeedsNoVenv(unittest.TestCase):
@@ -468,11 +470,9 @@ class TestTheLauncherWrapperNeedsNoVenv(unittest.TestCase):
         self.assertNotIn("env/bin/activate", text)
 
     def test_it_runs_with_only_a_python3_on_path(self):
-        from t1prep import __version__
-
         done = self.run_wrapper("--version")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(done.stdout.strip(), f"t1prep-gui {__version__}")
+        self.assertEqual(done.stdout.strip(), f"t1prep-gui {_version()}")
 
     def test_it_is_the_launcher_of_the_checkout(self):
         done = self.run_wrapper("--help")
